@@ -90,8 +90,9 @@ export default function SoloScreen() {
   const urgencyAnim  = useRef(new Animated.Value(0)).current; // red overlay on timer bar
 
   // ── Task 3: urgency animation values ──────────────────────────
-  // JS driver (borderWidth is not natively animatable)
-  const cardBorderAnim  = useRef(new Animated.Value(1)).current;
+  // Native driver (borderWidth itself is not natively animatable, so we
+  // fade the opacity of a static-border overlay instead)
+  const cardBorderAnim  = useRef(new Animated.Value(0)).current;
   // native driver (transform, opacity)
   const cardScaleAnim   = useRef(new Animated.Value(1)).current;
   const edgeGlowOpacity = useRef(new Animated.Value(0)).current;
@@ -151,8 +152,8 @@ export default function SoloScreen() {
   useEffect(() => {
     if (isUrgent) {
       cardBorderLoopRef.current = Animated.loop(Animated.sequence([
-        Animated.timing(cardBorderAnim, { toValue: 2.5, duration: 300, useNativeDriver: false }),
-        Animated.timing(cardBorderAnim, { toValue: 1,   duration: 300, useNativeDriver: false }),
+        Animated.timing(cardBorderAnim, { toValue: 1, duration: 300, useNativeDriver: true }),
+        Animated.timing(cardBorderAnim, { toValue: 0, duration: 300, useNativeDriver: true }),
       ]));
       cardBorderLoopRef.current.start();
       cardScaleLoopRef.current = Animated.loop(Animated.sequence([
@@ -165,7 +166,7 @@ export default function SoloScreen() {
       cardScaleLoopRef.current?.stop();
       cardBorderLoopRef.current = null;
       cardScaleLoopRef.current = null;
-      cardBorderAnim.setValue(1);
+      cardBorderAnim.setValue(0);
       cardScaleAnim.setValue(1);
     }
   }, [isUrgent]);
@@ -218,7 +219,7 @@ export default function SoloScreen() {
     cardScaleLoopRef.current?.stop();
     cardBorderLoopRef.current = null;
     cardScaleLoopRef.current = null;
-    cardBorderAnim.setValue(1);
+    cardBorderAnim.setValue(0);
     cardScaleAnim.setValue(1);
   };
 
@@ -412,12 +413,11 @@ export default function SoloScreen() {
             {/* ── Question card ─────────────────────────────── */}
             {/* Outer: native scale (transform only) */}
             <Animated.View style={{ transform: [{ scale: cardScaleAnim }], marginBottom: Spacing.lg }}>
-              {/* Inner: JS borderWidth/borderColor/shadow */}
+              {/* Inner: animated borderColor/shadow (color IS natively animatable; borderWidth is not) */}
               <Animated.View style={[
                 styles.questionCard,
                 {
                   marginBottom: 0,
-                  borderWidth: cardBorderAnim,
                   borderColor: accentColor,
                   shadowColor:   accentColor,
                   shadowOffset:  { width: 0, height: 0 },
@@ -428,6 +428,11 @@ export default function SoloScreen() {
               ]}>
                 {/* Animated accent bar */}
                 <Animated.View style={[styles.accentBar, { backgroundColor: accentColor }]} />
+                {/* Urgency pulse: fixed-width border overlay, opacity-animated */}
+                <Animated.View pointerEvents="none" style={[
+                  styles.cardBorderPulse,
+                  { borderColor: accentColor, opacity: cardBorderAnim },
+                ]} />
                 <Text style={[styles.qLabel, isRtl && styles.rtl]}>{t.solo.roundLabel}</Text>
                 <Text style={[styles.qText, isRtl && styles.rtl]}>{t.solo.question}</Text>
               </Animated.View>
@@ -711,6 +716,7 @@ const styles = StyleSheet.create({
   langTxtOn: { color: "#fff" },
 
   questionCard: { backgroundColor: Colors.surface, borderRadius: BorderRadius.xl, padding: Spacing.lg, marginBottom: Spacing.lg, borderWidth: 1, borderColor: Colors.border, overflow: "hidden" },
+  cardBorderPulse: { ...StyleSheet.absoluteFillObject, borderRadius: BorderRadius.xl, borderWidth: 2.5 },
   accentBar:    { position: "absolute", top: 0, left: 0, right: 0, height: 3 },
   qLabel:       { ...Typography.label, color: Colors.accent, textTransform: "uppercase", letterSpacing: 1.5, marginBottom: Spacing.sm, marginTop: 2 },
   qText:        { fontSize: 20, fontWeight: "700", color: Colors.text, lineHeight: 28, letterSpacing: -0.2 },
