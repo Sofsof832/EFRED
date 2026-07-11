@@ -17,7 +17,10 @@
     ],
     "ios": {
       "supportsTablet": true,
-      "bundleIdentifier": "app.efred.mobile"
+      "bundleIdentifier": "app.efred.mobile",
+      "infoPlist": {
+        "ITSAppUsesNonExemptEncryption": false
+      }
     },
     "android": {
       "package": "app.efred.mobile",
@@ -33,6 +36,15 @@
       "expo-router",
       "expo-splash-screen",
       "expo-notifications"
-    ]
+    ],
+    "extra": {
+      "router": {
+        "origin": false
+      },
+      "eas": {
+        "projectId": "3690a293-48eb-48aa-a8a1-4f20e47cdc4c"
+      }
+    },
+    "owner": "mira-sofsof"
   }
 }

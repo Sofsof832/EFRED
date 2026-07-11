@@ -1,3 +1,4 @@
+import "react-native-url-polyfill/auto";
 import { useEffect, useRef, useState } from "react";
 import { View } from "react-native";
 import { Stack, useRouter, useRootNavigationState } from "expo-router";
