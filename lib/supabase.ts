@@ -2,23 +2,35 @@
 // Single source of truth for all Supabase interactions
 
 import AsyncStorage from "@react-native-async-storage/async-storage";
-import { createClient } from "@supabase/supabase-js";
+import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import type { Database } from "./database.types";
 
 const SUPABASE_URL = process.env.EXPO_PUBLIC_SUPABASE_URL!;
 const SUPABASE_ANON_KEY = process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY!;
 
-export const supabase = createClient<Database>(SUPABASE_URL, SUPABASE_ANON_KEY, {
-  auth: {
-    storage: AsyncStorage,
-    autoRefreshToken: true,
-    persistSession: true,
-    detectSessionInUrl: false,
-  },
-  realtime: {
-    params: { eventsPerSecond: 10 },
-  },
-});
+// Deliberately not rethrown: throwing here happens at module-eval time,
+// before the root layout's ErrorBoundary has mounted, which would crash
+// the app silently instead of showing the on-screen error. Leaving
+// `client` undefined lets the failure surface later, inside the component
+// tree, where the boundary can catch and display it.
+let client: SupabaseClient<Database> | undefined;
+try {
+  client = createClient<Database>(SUPABASE_URL, SUPABASE_ANON_KEY, {
+    auth: {
+      storage: AsyncStorage,
+      autoRefreshToken: true,
+      persistSession: true,
+      detectSessionInUrl: false,
+    },
+    realtime: {
+      params: { eventsPerSecond: 10 },
+    },
+  });
+} catch (error) {
+  console.error("Failed to initialize Supabase client:", error);
+}
+
+export const supabase = client as SupabaseClient<Database>;
 
 // ── AUTH ──────────────────────────────────────────────────────
 

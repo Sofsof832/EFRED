@@ -1,13 +1,47 @@
 import "react-native-url-polyfill/auto";
-import { useEffect, useRef, useState } from "react";
-import { View } from "react-native";
+import { Component, useEffect, useRef, useState, type ReactNode } from "react";
+import { ScrollView, Text, View } from "react-native";
 import { Stack, useRouter, useRootNavigationState } from "expo-router";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { Colors } from "../constants/design";
 import { ONBOARDED_KEY } from "./onboarding";
 
-export default function RootLayout() {
+// Kept dependency-free (no Colors/theme import) so it still renders even if
+// something else in the startup chain is what's broken.
+class ErrorBoundary extends Component<{ children: ReactNode }, { error: Error | null }> {
+  state: { error: Error | null } = { error: null };
+
+  static getDerivedStateFromError(error: Error) {
+    return { error };
+  }
+
+  componentDidCatch(error: Error, info: { componentStack: string }) {
+    console.error("Startup error:", error, info.componentStack);
+  }
+
+  render() {
+    if (this.state.error) {
+      return (
+        <ScrollView
+          contentContainerStyle={{ flexGrow: 1, padding: 24, paddingTop: 80, backgroundColor: "#1a0000" }}
+        >
+          <Text style={{ color: "#ff6b6b", fontSize: 18, fontWeight: "700", marginBottom: 12 }}>
+            App failed to start
+          </Text>
+          <Text style={{ color: "#fff", fontFamily: "monospace", fontSize: 13 }}>
+            {this.state.error.message}
+            {"\n\n"}
+            {this.state.error.stack}
+          </Text>
+        </ScrollView>
+      );
+    }
+    return this.props.children;
+  }
+}
+
+function RootLayout() {
   const [ready, setReady] = useState(false);
   const [needsOnboarding, setNeedsOnboarding] = useState(false);
   const didRedirect = useRef(false);
@@ -43,5 +77,13 @@ export default function RootLayout() {
         <Stack screenOptions={{ headerShown: false, contentStyle: { backgroundColor: Colors.bg } }} />
       )}
     </SafeAreaProvider>
+  );
+}
+
+export default function RootLayoutWithErrorBoundary() {
+  return (
+    <ErrorBoundary>
+      <RootLayout />
+    </ErrorBoundary>
   );
 }
