@@ -2,7 +2,6 @@
 .expo/
 dist/
 web-build/
-expo-env.d.ts
 
 # Native
 .kotlin/
@@ -45,3 +44,6 @@ coverage/
 
 # Logs
 *.log
+
+# Supabase CLI local state
+supabase/.temp/

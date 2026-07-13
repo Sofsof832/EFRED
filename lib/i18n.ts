@@ -1,5 +1,5 @@
 export type Lang = "DE" | "AR" | "EN";
-export const LANGS: Lang[] = ["DE", "AR", "EN"];
+export const LANGS: Lang[] = ["EN", "DE", "AR"];
 
 type StyleKey = "funny" | "honest" | "brave" | "empathy";
 
@@ -18,6 +18,7 @@ interface Translations {
   };
   tabs: {
     heute: string;
+    feed: string;
     party: string;
     profil: string;
   };
@@ -87,9 +88,21 @@ interface Translations {
     placeholder: string;
     submit: string;
     playerLabel: (n: number) => string;
-    revealed: string;
     scoreboard: string;
     leaveLobby: string;
+    notLoggedInTitle: string;
+    notLoggedInMsg: string;
+    createNotLoggedInMsg: string;
+    createFailedTitle: string;
+    createFailedMsg: string;
+    nextRoundBtn: string;
+    endVotingBtn: string;
+    continueBtn: string;
+    gameOverTitle: string;
+    waitingForHost: string;
+    tieTitle: string;
+    tieMsg: string;
+    tieXpToast: string;
   };
   fanstage: {
     subLabel: string;
@@ -134,6 +147,43 @@ interface Translations {
     answersLabel: string;
     winsLabel: string;
     logout: string;
+    totalScore: string;
+    historyTitle: string;
+    historyEmpty: string;
+    wonBadge: string;
+    avatarUploadFailedMsg: string;
+    deleteAccountBtn: string;
+    deleteAccountConfirmTitle: string;
+    deleteAccountConfirmMsg: string;
+    deleteAccountConfirmBtn: string;
+    deleteAccountCancelBtn: string;
+    deleteAccountFailedMsg: string;
+  };
+  player: {
+    levelLabel: string;
+    streakSingular: string;
+    streakPlural: string;
+    xpLabel: string;
+    identityTitle: string;
+    identityEmpty: string;
+    historyTitle: string;
+    historyEmpty: string;
+    wonBadge: string;
+    notFoundTitle: string;
+    notFoundMsg: string;
+    followersLabel: string;
+    followingLabel: string;
+    followBtn: string;
+    followingBtn: string;
+  };
+  feed: {
+    empty: string;
+    giftToast: string;
+  };
+  search: {
+    placeholder: string;
+    prompt: string;
+    noResults: string;
   };
 }
 
@@ -153,6 +203,7 @@ export const translations: Record<Lang, Translations> = {
     },
     tabs: {
       heute:  "Heute",
+      feed:   "Feed",
       party:  "Party",
       profil: "Profil",
     },
@@ -222,9 +273,21 @@ export const translations: Record<Lang, Translations> = {
       placeholder:      "Deine Antwort… (max. 80 Zeichen)",
       submit:           "Antwort senden",
       playerLabel:      (n) => `Spieler ${n}`,
-      revealed:         "enthüllt",
       scoreboard:       "🏆 Bestenliste",
       leaveLobby:       "Lobby verlassen",
+      notLoggedInTitle: "Anmeldung erforderlich",
+      notLoggedInMsg:   "Melde dich an, um den Party-Modus zu spielen.",
+      createNotLoggedInMsg: "Du musst eingeloggt sein um einen Raum zu erstellen.",
+      createFailedTitle:    "Raum konnte nicht erstellt werden",
+      createFailedMsg:      "Bitte versuche es erneut.",
+      nextRoundBtn:     "Runde beenden",
+      endVotingBtn:     "Abstimmung beenden",
+      continueBtn:      "Neue Runde",
+      gameOverTitle:    "🏁 Spiel beendet",
+      waitingForHost:   "Warte auf den Host …",
+      tieTitle:         "Unentschieden! 🤝",
+      tieMsg:           "Gleichstand — alle gewinnen!",
+      tieXpToast:       "+50 XP alle",
     },
     fanstage: {
       subLabel:        "Frage von Sara Talks",
@@ -269,6 +332,43 @@ export const translations: Record<Lang, Translations> = {
       answersLabel:        "Antworten",
       winsLabel:           "Wins",
       logout:              "Ausloggen",
+      totalScore:          "Punkte",
+      historyTitle:        "Meine Antworten",
+      historyEmpty:        "Noch keine Antworten — spiel deine erste Runde!",
+      wonBadge:            "Gewonnen",
+      avatarUploadFailedMsg:     "Foto konnte nicht hochgeladen werden.",
+      deleteAccountBtn:          "Konto löschen",
+      deleteAccountConfirmTitle: "Bist du sicher?",
+      deleteAccountConfirmMsg:   "Dies löscht dein Konto und alle deine Daten dauerhaft.",
+      deleteAccountConfirmBtn:   "Löschen",
+      deleteAccountCancelBtn:    "Abbrechen",
+      deleteAccountFailedMsg:    "Konto konnte nicht gelöscht werden. Bitte versuch es erneut.",
+    },
+    player: {
+      levelLabel:    "Level",
+      streakSingular:"Tag Streak",
+      streakPlural:  "Tage Streak",
+      xpLabel:       "Gesamt-XP",
+      identityTitle: "Antwortstil",
+      identityEmpty: "Noch nicht genug Antworten für ein Stilprofil.",
+      historyTitle:  "Öffentliche Antworten",
+      historyEmpty:  "Noch keine öffentlichen Antworten.",
+      wonBadge:      "Gewonnen",
+      notFoundTitle: "Profil nicht gefunden",
+      notFoundMsg:   "Dieses Profil existiert nicht oder ist nicht öffentlich.",
+      followersLabel:"Follower",
+      followingLabel:"Gefolgt",
+      followBtn:     "Folgen",
+      followingBtn:  "Folgt ✓",
+    },
+    feed: {
+      empty:     "Folge anderen Spielern um ihren Feed zu sehen.",
+      giftToast: "Bald verfügbar",
+    },
+    search: {
+      placeholder: "Nach Nutzername suchen…",
+      prompt:      "Suche nach anderen Spielern",
+      noResults:   "Keine Spieler gefunden",
     },
   },
 
@@ -287,6 +387,7 @@ export const translations: Record<Lang, Translations> = {
     },
     tabs: {
       heute:  "اليوم",
+      feed:   "المتابَعون",
       party:  "بارتي",
       profil: "الملف الشخصي",
     },
@@ -356,9 +457,21 @@ export const translations: Record<Lang, Translations> = {
       placeholder:      "إجابتك… (٨٠ حرفاً)",
       submit:           "إرسال",
       playerLabel:      (n) => `لاعب ${n}`,
-      revealed:         "مكشوف",
       scoreboard:       "🏆 قائمة المتصدرين",
       leaveLobby:       "مغادرة اللوبي",
+      notLoggedInTitle: "تسجيل الدخول مطلوب",
+      notLoggedInMsg:   "سجّل الدخول للعب وضع الحفلة.",
+      createNotLoggedInMsg: "يجب تسجيل الدخول لإنشاء غرفة.",
+      createFailedTitle:    "تعذّر إنشاء الغرفة",
+      createFailedMsg:      "يرجى المحاولة مرة أخرى.",
+      nextRoundBtn:     "إنهاء الجولة",
+      endVotingBtn:     "إنهاء التصويت",
+      continueBtn:      "جولة جديدة",
+      gameOverTitle:    "🏁 انتهت اللعبة",
+      waitingForHost:   "في انتظار المضيف …",
+      tieTitle:         "تعادل! 🤝",
+      tieMsg:           "تعادل — الجميع يفوز!",
+      tieXpToast:       "+50 XP للجميع",
     },
     fanstage: {
       subLabel:        "سؤال من سارة توكس",
@@ -403,6 +516,43 @@ export const translations: Record<Lang, Translations> = {
       answersLabel:        "إجابات",
       winsLabel:           "فوز",
       logout:              "تسجيل الخروج",
+      totalScore:          "النقاط",
+      historyTitle:        "إجاباتي",
+      historyEmpty:        "لا إجابات بعد — العب جولتك الأولى!",
+      wonBadge:            "فائز",
+      avatarUploadFailedMsg:     "تعذر رفع الصورة.",
+      deleteAccountBtn:          "حذف الحساب",
+      deleteAccountConfirmTitle: "هل أنت متأكد؟",
+      deleteAccountConfirmMsg:   "سيؤدي هذا إلى حذف حسابك وجميع بياناتك نهائياً.",
+      deleteAccountConfirmBtn:   "حذف",
+      deleteAccountCancelBtn:    "إلغاء",
+      deleteAccountFailedMsg:    "تعذر حذف الحساب. حاول مرة أخرى.",
+    },
+    player: {
+      levelLabel:    "المستوى",
+      streakSingular:"يوم متواصل",
+      streakPlural:  "أيام متواصلة",
+      xpLabel:       "إجمالي نقاط الخبرة",
+      identityTitle: "أسلوب الإجابات",
+      identityEmpty: "لا توجد إجابات كافية بعد لعرض الأسلوب.",
+      historyTitle:  "الإجابات العامة",
+      historyEmpty:  "لا إجابات عامة بعد.",
+      wonBadge:      "فائز",
+      notFoundTitle: "الملف الشخصي غير موجود",
+      notFoundMsg:   "هذا الملف الشخصي غير موجود أو غير عام.",
+      followersLabel:"متابعون",
+      followingLabel:"يتابع",
+      followBtn:     "متابعة",
+      followingBtn:  "متابَع ✓",
+    },
+    feed: {
+      empty:     "تابع لاعبين آخرين لرؤية موجزهم.",
+      giftToast: "قريباً",
+    },
+    search: {
+      placeholder: "ابحث عن اسم مستخدم…",
+      prompt:      "ابحث عن لاعبين آخرين",
+      noResults:   "لا يوجد لاعبون",
     },
   },
 
@@ -421,6 +571,7 @@ export const translations: Record<Lang, Translations> = {
     },
     tabs: {
       heute:  "Today",
+      feed:   "Feed",
       party:  "Party",
       profil: "Profile",
     },
@@ -490,9 +641,21 @@ export const translations: Record<Lang, Translations> = {
       placeholder:      "Your answer… (max 80 characters)",
       submit:           "Submit",
       playerLabel:      (n) => `Player ${n}`,
-      revealed:         "revealed",
       scoreboard:       "🏆 Scoreboard",
       leaveLobby:       "Leave lobby",
+      notLoggedInTitle: "Sign in required",
+      notLoggedInMsg:   "Sign in to play Party mode.",
+      createNotLoggedInMsg: "You must be signed in to create a room.",
+      createFailedTitle:    "Couldn't create room",
+      createFailedMsg:      "Please try again.",
+      nextRoundBtn:     "End round",
+      endVotingBtn:     "End voting",
+      continueBtn:      "New round",
+      gameOverTitle:    "🏁 Game over",
+      waitingForHost:   "Waiting for host …",
+      tieTitle:         "Tie! 🤝",
+      tieMsg:           "Tie — everyone wins!",
+      tieXpToast:       "+50 XP each",
     },
     fanstage: {
       subLabel:        "Question by Sara Talks",
@@ -537,6 +700,43 @@ export const translations: Record<Lang, Translations> = {
       answersLabel:        "Answers",
       winsLabel:           "Wins",
       logout:              "Log out",
+      totalScore:          "Score",
+      historyTitle:        "My Answers",
+      historyEmpty:        "No answers yet — play your first round!",
+      wonBadge:            "Won",
+      avatarUploadFailedMsg:     "Couldn't upload photo.",
+      deleteAccountBtn:          "Delete Account",
+      deleteAccountConfirmTitle: "Are you sure?",
+      deleteAccountConfirmMsg:   "This will permanently delete your account and all your data.",
+      deleteAccountConfirmBtn:   "Delete",
+      deleteAccountCancelBtn:    "Cancel",
+      deleteAccountFailedMsg:    "Failed to delete account. Please try again.",
+    },
+    player: {
+      levelLabel:    "Level",
+      streakSingular:"Day Streak",
+      streakPlural:  "Day Streak",
+      xpLabel:       "Total XP",
+      identityTitle: "Style Identity",
+      identityEmpty: "Not enough answers yet for a style profile.",
+      historyTitle:  "Public Answers",
+      historyEmpty:  "No public answers yet.",
+      wonBadge:      "Won",
+      notFoundTitle: "Profile not found",
+      notFoundMsg:   "This profile doesn't exist or isn't public.",
+      followersLabel:"Followers",
+      followingLabel:"Following",
+      followBtn:     "Follow",
+      followingBtn:  "Following ✓",
+    },
+    feed: {
+      empty:     "Follow other players to see their feed.",
+      giftToast: "Coming soon",
+    },
+    search: {
+      placeholder: "Search by username…",
+      prompt:      "Search for other players",
+      noResults:   "No players found",
     },
   },
 };

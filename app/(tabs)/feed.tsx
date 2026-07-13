@@ -1,0 +1,244 @@
+import React, { useEffect, useRef, useState } from "react";
+import { View, Text, ScrollView, TouchableOpacity, ActivityIndicator, StyleSheet, Animated } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { useRouter } from "expo-router";
+import { Colors, Spacing, Typography, BorderRadius, StyleColors, type StyleKey } from "../../constants/design";
+import { social } from "../../lib/supabase";
+import { useLangStore, useAuthStore } from "../../store";
+import { translations } from "../../lib/i18n";
+import { flexRow } from "../../lib/rtl";
+import { Avatar } from "../../components/Avatar";
+
+const STYLE_EMOJI: Record<StyleKey, string> = { funny: "😂", honest: "💙", brave: "🔥", empathy: "🤝" };
+
+interface FeedEntry {
+  id: string;
+  text: string;
+  style: string | null;
+  created_at: string;
+  userId: string | null;
+  username: string | null;
+  avatarUrl: string | null;
+  question: string | null;
+}
+
+export default function FeedScreen() {
+  const insets = useSafeAreaInsets();
+  const router = useRouter();
+  const { lang } = useLangStore();
+  const t = translations[lang];
+  const isRtl = lang === "AR";
+  const user = useAuthStore((s) => s.user);
+
+  const [loading, setLoading] = useState(true);
+  const [entries, setEntries] = useState<FeedEntry[]>([]);
+
+  const [toastVisible, setToastVisible] = useState(false);
+  const toastAnim = useRef(new Animated.Value(0)).current;
+
+  useEffect(() => {
+    let cancelled = false;
+    if (!user) { setEntries([]); setLoading(false); return; }
+    (async () => {
+      setLoading(true);
+      try {
+        const rows = await social.getFeed(user.id);
+        if (cancelled) return;
+        setEntries(
+          (rows ?? []).map((row: any) => {
+            const q = Array.isArray(row.questions) ? row.questions[0] : row.questions;
+            const u = Array.isArray(row.users) ? row.users[0] : row.users;
+            return {
+              id: row.id,
+              text: row.text,
+              style: row.style,
+              created_at: row.created_at,
+              userId: row.user_id ?? null,
+              username: u?.username ?? null,
+              avatarUrl: u?.avatar_url ?? null,
+              question: q?.text_de ?? q?.text_ar ?? null,
+            };
+          })
+        );
+      } catch {
+        if (!cancelled) setEntries([]);
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [user?.id]);
+
+  const showToast = () => {
+    setToastVisible(true);
+    toastAnim.setValue(0);
+    Animated.sequence([
+      Animated.timing(toastAnim, { toValue: 1, duration: 200, useNativeDriver: true }),
+      Animated.delay(1600),
+      Animated.timing(toastAnim, { toValue: 0, duration: 200, useNativeDriver: true }),
+    ]).start(() => setToastVisible(false));
+  };
+
+  if (loading) {
+    return (
+      <View style={[styles.center, { paddingTop: insets.top }]}>
+        <ActivityIndicator size="large" color={Colors.accent} />
+      </View>
+    );
+  }
+
+  return (
+    <View style={styles.root}>
+      <ScrollView
+        contentContainerStyle={[styles.content, { paddingTop: insets.top + 16, paddingBottom: insets.bottom + 40 }]}
+        showsVerticalScrollIndicator={false}
+      >
+        <View style={[styles.header, flexRow(isRtl)]}>
+          <Text style={[styles.title, isRtl && styles.rtl]}>{t.tabs.feed}</Text>
+          <TouchableOpacity style={styles.searchBtn} onPress={() => router.push("/search")} activeOpacity={0.7}>
+            <Text style={styles.searchIcon}>🔍</Text>
+          </TouchableOpacity>
+        </View>
+
+        {entries.length === 0 ? (
+          <View style={styles.emptyCard}>
+            <Text style={styles.emptyIcon}>👥</Text>
+            <Text style={[styles.emptyTxt, isRtl && styles.rtl]}>{t.feed.empty}</Text>
+          </View>
+        ) : (
+          entries.map((entry) => {
+            const meta = entry.style && (entry.style as StyleKey) in StyleColors
+              ? { emoji: STYLE_EMOJI[entry.style as StyleKey], color: StyleColors[entry.style as StyleKey] }
+              : { emoji: "💭", color: Colors.muted };
+            const styleLabel = entry.style
+              ? (t.common.styles as Record<string, string>)[entry.style] ?? entry.style
+              : "";
+            const dateLabel = new Date(entry.created_at).toLocaleDateString(
+              lang === "AR" ? "ar" : lang === "DE" ? "de" : "en",
+              { day: "2-digit", month: "short" }
+            );
+            return (
+              <View key={entry.id} style={styles.card}>
+                <TouchableOpacity
+                  style={[styles.userRow, flexRow(isRtl)]}
+                  onPress={() => entry.userId && router.push(`/player/${entry.userId}`)}
+                  activeOpacity={0.7}
+                  disabled={!entry.userId}
+                >
+                  <Avatar uri={entry.avatarUrl} label={entry.username ?? "?"} size={30} />
+                  <Text style={styles.username}>@{entry.username ?? "?"}</Text>
+                </TouchableOpacity>
+
+                {entry.question && (
+                  <Text style={[styles.question, isRtl && styles.rtl]} numberOfLines={2}>
+                    {entry.question}
+                  </Text>
+                )}
+                <Text style={[styles.answer, isRtl && styles.rtl]}>{entry.text}</Text>
+
+                <View style={[styles.metaRow, flexRow(isRtl)]}>
+                  <View style={[styles.styleBadge, { backgroundColor: meta.color + "22" }]}>
+                    <Text style={styles.styleBadgeEmoji}>{meta.emoji}</Text>
+                    {!!styleLabel && <Text style={[styles.styleBadgeTxt, { color: meta.color }]}>{styleLabel}</Text>}
+                  </View>
+                  <View style={[styles.metaRight, flexRow(isRtl)]}>
+                    <Text style={styles.date}>{dateLabel}</Text>
+                    <TouchableOpacity style={styles.giftBtn} onPress={showToast} activeOpacity={0.7}>
+                      <Text style={styles.giftIcon}>🎁</Text>
+                    </TouchableOpacity>
+                  </View>
+                </View>
+              </View>
+            );
+          })
+        )}
+      </ScrollView>
+
+      {toastVisible && (
+        <Animated.View
+          pointerEvents="none"
+          style={[
+            styles.toast,
+            {
+              bottom: insets.bottom + 24,
+              opacity: toastAnim,
+              transform: [{ translateY: toastAnim.interpolate({ inputRange: [0, 1], outputRange: [10, 0] }) }],
+            },
+          ]}
+        >
+          <Text style={styles.toastTxt}>{t.feed.giftToast}</Text>
+        </Animated.View>
+      )}
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  root:    { flex: 1, backgroundColor: Colors.bg },
+  center:  { flex: 1, backgroundColor: Colors.bg, justifyContent: "center", alignItems: "center" },
+  content: { paddingHorizontal: Spacing.md, paddingBottom: 40 },
+
+  header: { alignItems: "center", justifyContent: "space-between", marginBottom: Spacing.lg },
+  title:  { fontSize: 22, fontWeight: "800", color: Colors.text, letterSpacing: -0.5 },
+  searchBtn:  { width: 36, height: 36, borderRadius: 18, backgroundColor: Colors.surface, borderWidth: 1, borderColor: Colors.border, justifyContent: "center", alignItems: "center" },
+  searchIcon: { fontSize: 16 },
+
+  emptyCard: {
+    backgroundColor: Colors.surface,
+    borderRadius: BorderRadius.xl,
+    borderWidth: 1,
+    borderColor: Colors.border,
+    padding: Spacing.xl,
+    alignItems: "center",
+    gap: Spacing.sm,
+    marginTop: Spacing.xl,
+  },
+  emptyIcon: { fontSize: 36 },
+  emptyTxt:  { ...Typography.body, color: Colors.muted, textAlign: "center" },
+
+  card: {
+    backgroundColor: Colors.surface,
+    borderRadius: BorderRadius.xl,
+    borderWidth: 1,
+    borderColor: Colors.border,
+    padding: Spacing.md,
+    marginBottom: Spacing.sm,
+    gap: Spacing.sm,
+  },
+  userRow:  { alignItems: "center", gap: Spacing.sm, alignSelf: "flex-start" },
+  username: { ...Typography.body, fontWeight: "700", color: Colors.text },
+
+  question: { ...Typography.caption, color: Colors.muted },
+  answer:   { ...Typography.body, color: Colors.text, fontWeight: "700", lineHeight: 20 },
+
+  metaRow:   { alignItems: "center", justifyContent: "space-between", marginTop: 2 },
+  metaRight: { alignItems: "center", gap: Spacing.sm },
+
+  styleBadge:      { flexDirection: "row", alignItems: "center", gap: 4, borderRadius: BorderRadius.full, paddingHorizontal: 8, paddingVertical: 3 },
+  styleBadgeEmoji: { fontSize: 12 },
+  styleBadgeTxt:   { fontSize: 11, fontWeight: "700" },
+
+  date: { ...Typography.caption, color: Colors.muted },
+
+  giftBtn:  { width: 28, height: 28, borderRadius: 14, backgroundColor: Colors.surfaceHigh, justifyContent: "center", alignItems: "center", borderWidth: 1, borderColor: Colors.border },
+  giftIcon: { fontSize: 14 },
+
+  toast: {
+    position: "absolute",
+    alignSelf: "center",
+    backgroundColor: Colors.surfaceHigh,
+    borderWidth: 1,
+    borderColor: Colors.border,
+    borderRadius: BorderRadius.full,
+    paddingHorizontal: Spacing.lg,
+    paddingVertical: 10,
+    shadowColor: "#000",
+    shadowOffset: { width: 0, height: 6 },
+    shadowOpacity: 0.3,
+    shadowRadius: 12,
+    elevation: 8,
+  },
+  toastTxt: { ...Typography.body, color: Colors.text, fontWeight: "600" },
+
+  rtl: { textAlign: "right", writingDirection: "rtl" },
+});

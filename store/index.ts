@@ -54,6 +54,10 @@ export interface Room {
   is_active: boolean;
   is_live_event: boolean;
   creator_handle: string | null;
+  // 'lobby' before the host starts the game, 'playing' for the duration of
+  // the match, 'ended' once the final round's close_round has run. Host-
+  // driven only (see rooms.startGame / rooms.closeRound in lib/supabase.ts).
+  phase: "lobby" | "playing" | "ended";
 }
 
 export interface Participant {
@@ -63,34 +67,134 @@ export interface Participant {
   guest_name: string | null;
   score: number;
   is_ready: boolean;
+  // Joined from users — not columns on room_participants itself.
+  username?: string | null;
+  avatar_url?: string | null;
+}
+
+// ── Date helpers ────────────────────────────────────────────
+// Calendar days in local time, not raw ms/86400000, so DST transitions
+// can't shift a streak by a day. Shared by the Auth Store's answerHistory
+// streak calc below and the Progress Store's streak calc further down.
+
+function todayStr(d: Date = new Date()): string {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
+
+function daysBetween(a: string, b: string): number {
+  const [ay, am, ad] = a.split("-").map(Number);
+  const [by, bm, bd] = b.split("-").map(Number);
+  const da = new Date(ay, am - 1, ad).getTime();
+  const db = new Date(by, bm - 1, bd).getTime();
+  return Math.round((db - da) / 86400000);
 }
 
 // ── Auth Store ───────────────────────────────────────────────
 
+export interface AnswerHistoryEntry {
+  question: string;
+  answer: string;
+  style: string;
+  xp: number;
+  date: string;
+  won: boolean;
+}
+
+// Current streak computed from answerHistory alone (not Supabase) — the
+// count of consecutive local calendar days, ending at the most recent
+// entry, that have at least one answer. Gated to today/yesterday: if the
+// most recent entry is older than that, the streak has lapsed and this
+// returns 0 (matches the flame-icon semantics used elsewhere).
+export function computeStreakDays(history: AnswerHistoryEntry[]): number {
+  const days = Array.from(new Set(history.map((e) => todayStr(new Date(e.date))))).sort().reverse();
+  if (days.length === 0) return 0;
+  if (daysBetween(days[0], todayStr()) > 1) return 0;
+
+  let streak = 1;
+  for (let i = 1; i < days.length; i++) {
+    if (daysBetween(days[i], days[i - 1]) === 1) streak++;
+    else break;
+  }
+  return streak;
+}
+
 interface AuthState {
   user: User | null;
   isLoading: boolean;
+  hasHydrated: boolean;
+  answerHistory: AnswerHistoryEntry[];
+  // Ids of questions this user has already submitted an answer to
+  // (Today screen) — persisted so the same question can't be answered
+  // twice, even across app restarts / different sessions.
+  answeredQuestionIds: string[];
   setUser: (user: User | null) => void;
   setLoading: (loading: boolean) => void;
   updateXP: (xp: number, level: number) => void;
+  setHasHydrated: (hasHydrated: boolean) => void;
+  addAnswerToHistory: (entry: AnswerHistoryEntry) => void;
+  // Patches the most recently added entry once a round's vote outcome is
+  // known — entries are saved at submit time, before that's decided.
+  updateLatestAnswer: (patch: { xpDelta?: number; won?: boolean }) => void;
+  addAnsweredQuestionId: (questionId: string) => void;
+  // Account deletion: wipes local auth state so no stale user/history
+  // survives the account being gone server-side.
+  resetAuth: () => void;
 }
 
+// AsyncStorage reads are async even on web, so `user` briefly reads as null
+// on load before a persisted session rehydrates. `hasHydrated` lets UI that
+// must never flash a logged-out state (e.g. ProfileBanner) wait for the
+// real answer instead of the default one.
 export const useAuthStore = create<AuthState>()(
   persist(
     (set) => ({
       user: null,
       isLoading: true,
+      hasHydrated: false,
+      answerHistory: [],
+      answeredQuestionIds: [],
       setUser: (user) => set({ user }),
       setLoading: (isLoading) => set({ isLoading }),
       updateXP: (xp, level) =>
         set((state) => ({
           user: state.user ? { ...state.user, xp, level } : null,
         })),
+      setHasHydrated: (hasHydrated) => set({ hasHydrated }),
+      addAnswerToHistory: (entry) =>
+        set((state) => ({ answerHistory: [entry, ...state.answerHistory] })),
+      updateLatestAnswer: (patch) =>
+        set((state) => {
+          if (state.answerHistory.length === 0) return state;
+          const [latest, ...rest] = state.answerHistory;
+          return {
+            answerHistory: [
+              { ...latest, xp: latest.xp + (patch.xpDelta ?? 0), won: patch.won ?? latest.won },
+              ...rest,
+            ],
+          };
+        }),
+      addAnsweredQuestionId: (questionId) =>
+        set((state) =>
+          state.answeredQuestionIds.includes(questionId)
+            ? state
+            : { answeredQuestionIds: [...state.answeredQuestionIds, questionId] }
+        ),
+      resetAuth: () => set({ user: null, answerHistory: [], answeredQuestionIds: [] }),
     }),
     {
       name: "efred-auth",
       storage: createJSONStorage(() => AsyncStorage),
-      partialize: (state) => ({ user: state.user }),
+      partialize: (state) => ({
+        user: state.user,
+        answerHistory: state.answerHistory,
+        answeredQuestionIds: state.answeredQuestionIds,
+      }),
+      onRehydrateStorage: () => (state) => {
+        state?.setHasHydrated(true);
+      },
     }
   )
 );
@@ -168,7 +272,7 @@ interface LangState {
 export const useLangStore = create<LangState>()(
   persist(
     (set) => ({
-      lang: "DE",
+      lang: "EN",
       setLang: (lang) => set({ lang }),
     }),
     {
@@ -179,23 +283,8 @@ export const useLangStore = create<LangState>()(
 );
 
 // ── Progress Store (XP, level, streak) ────────────────────────
-// Date helpers use calendar days in local time, not raw ms/86400000,
-// so DST transitions can't shift a streak by a day.
-
-function todayStr(d: Date = new Date()): string {
-  const y = d.getFullYear();
-  const m = String(d.getMonth() + 1).padStart(2, "0");
-  const day = String(d.getDate()).padStart(2, "0");
-  return `${y}-${m}-${day}`;
-}
-
-function daysBetween(a: string, b: string): number {
-  const [ay, am, ad] = a.split("-").map(Number);
-  const [by, bm, bd] = b.split("-").map(Number);
-  const da = new Date(ay, am - 1, ad).getTime();
-  const db = new Date(by, bm - 1, bd).getTime();
-  return Math.round((db - da) / 86400000);
-}
+// todayStr/daysBetween are defined above, shared with the Auth Store's
+// computeStreakDays.
 
 interface AddXPResult {
   xpGained: number;
@@ -213,6 +302,10 @@ interface ProgressState {
   addXP: (amount: number) => AddXPResult;
   recordAnswerSubmitted: () => { days: number; changed: boolean };
   checkStreakOnOpen: () => { broken: boolean };
+  // Account deletion: this device's local XP/level/streak belong to the
+  // account that's gone now — don't leave them dangling for whatever
+  // account signs in next.
+  reset: () => void;
 }
 
 export const useProgressStore = create<ProgressState>()(
@@ -253,6 +346,8 @@ export const useProgressStore = create<ProgressState>()(
         }
         return { broken: false };
       },
+
+      reset: () => set({ xp: 0, level: 1, streakDays: 0, streakLastDate: null }),
     }),
     {
       name: "efred-progress",

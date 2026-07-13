@@ -11,6 +11,7 @@ import {
   Platform,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { useRouter } from "expo-router";
 import { Colors, Spacing, Typography, BorderRadius } from "../../../constants/design";
 import { useLangStore } from "../../../store";
 import { translations, LANGS, type Lang } from "../../../lib/i18n";
@@ -25,6 +26,10 @@ interface FanAnswer {
   isPicked?: boolean;
   avatar: string;
   anonLabel: Record<Lang, string>;
+  // Real Supabase user id, when this fan is backed by a real account (not
+  // yet wired up — SEED/local submissions below have none). Gates the
+  // tap-to-profile link so it never points at a fake/nonexistent user.
+  userId?: string | null;
 }
 
 // ── Rotating questions ─────────────────────────────────────────
@@ -112,6 +117,7 @@ const AVATARS = ["💜", "🌟", "🔥", "✨", "💙", "🎭", "🌈", "⚡", "
 // ── Component ──────────────────────────────────────────────────
 export default function FanStageScreen() {
   const insets = useSafeAreaInsets();
+  const router = useRouter();
   const { lang, setLang } = useLangStore();
   const t = translations[lang];
 
@@ -324,12 +330,25 @@ export default function FanStageScreen() {
                     {a.isPicked && <View style={styles.pickedBar} />}
 
                     <View style={[styles.answerHeader, flexRow(isRtl)]}>
-                      <View style={[styles.answerAuthorRow, flexRow(isRtl)]}>
-                        <Text style={styles.answerAvatar}>{a.avatar}</Text>
-                        <Text style={[styles.answerAuthor, a.isOwn && styles.answerAuthorYou]}>
-                          {displayName}
-                        </Text>
-                      </View>
+                      {/* Only real, backend-linked fans are tappable — local/seed
+                          submissions have no userId yet, so this is currently inert. */}
+                      {a.userId && !a.isOwn ? (
+                        <TouchableOpacity
+                          style={[styles.answerAuthorRow, flexRow(isRtl)]}
+                          onPress={() => router.push(`/player/${a.userId}`)}
+                          activeOpacity={0.7}
+                        >
+                          <Text style={styles.answerAvatar}>{a.avatar}</Text>
+                          <Text style={[styles.answerAuthor, styles.answerAuthorLink]}>{displayName}</Text>
+                        </TouchableOpacity>
+                      ) : (
+                        <View style={[styles.answerAuthorRow, flexRow(isRtl)]}>
+                          <Text style={styles.answerAvatar}>{a.avatar}</Text>
+                          <Text style={[styles.answerAuthor, a.isOwn && styles.answerAuthorYou]}>
+                            {displayName}
+                          </Text>
+                        </View>
+                      )}
                       {a.isPicked && (
                         <View style={styles.pickedBadge}>
                           <Text style={styles.pickedStar}>★</Text>
@@ -475,6 +494,7 @@ const styles = StyleSheet.create({
   answerAuthorRow:  { flexDirection: "row", alignItems: "center", gap: 6 },
   answerAvatar:     { fontSize: 18 },
   answerAuthor:     { ...Typography.caption, color: Colors.muted, fontWeight: "600" },
+  answerAuthorLink: { color: Colors.accent, textDecorationLine: "underline" },
   answerAuthorYou:  { color: Colors.accent },
   pickedBadge:      { flexDirection: "row", alignItems: "center", gap: 4, backgroundColor: "rgba(217,119,6,0.2)", borderRadius: BorderRadius.full, paddingHorizontal: 8, paddingVertical: 3 },
   pickedStar:       { fontSize: 11, color: Colors.amber },

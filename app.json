@@ -19,7 +19,8 @@
       "supportsTablet": true,
       "bundleIdentifier": "app.efred.mobile",
       "infoPlist": {
-        "ITSAppUsesNonExemptEncryption": false
+        "ITSAppUsesNonExemptEncryption": false,
+        "NSPhotoLibraryUsageDescription": "efred uses your photo library so you can set a profile picture."
       }
     },
     "android": {
@@ -27,7 +28,10 @@
       "adaptiveIcon": {
         "foregroundImage": "./assets/icon.png",
         "backgroundColor": "#6D28D9"
-      }
+      },
+      "permissions": [
+        "READ_EXTERNAL_STORAGE"
+      ]
     },
     "web": {
       "favicon": "./assets/icon.png"
@@ -35,7 +39,13 @@
     "plugins": [
       "expo-router",
       "expo-splash-screen",
-      "expo-notifications"
+      "expo-notifications",
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "efred uses your photo library so you can set a profile picture."
+        }
+      ]
     ],
     "extra": {
       "router": {

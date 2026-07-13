@@ -84,7 +84,7 @@ create index idx_questions_category on public.questions(category);
 -- ============================================================
 create table public.rooms (
   id            uuid primary key default uuid_generate_v4(),
-  code          text unique not null, -- 6-char human-readable code (e.g. WWF-447)
+  code          text unique not null, -- 6-char alphanumeric code (e.g. ST6U17) — see generate_room_code() in supabase/sql/party_rooms.sql for the current (dash-free) definition
   host_id       uuid not null references public.users(id),
   question_id   uuid references public.questions(id),
   mode          game_mode not null default 'party',

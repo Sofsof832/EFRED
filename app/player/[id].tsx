@@ -1,0 +1,394 @@
+import React, { useEffect, useState } from "react";
+import { View, Text, ScrollView, TouchableOpacity, ActivityIndicator, StyleSheet } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { useLocalSearchParams, useRouter } from "expo-router";
+import { Colors, Spacing, Typography, BorderRadius, StyleColors, type StyleKey } from "../../constants/design";
+import { auth, answers as answersApi, social } from "../../lib/supabase";
+import { useLangStore, useAuthStore } from "../../store";
+import { translations } from "../../lib/i18n";
+import { flexRow } from "../../lib/rtl";
+import { Avatar } from "../../components/Avatar";
+
+const STYLE_ORDER: StyleKey[] = ["funny", "honest", "brave", "empathy"];
+const STYLE_EMOJI: Record<StyleKey, string> = { funny: "😂", honest: "💙", brave: "🔥", empathy: "🤝" };
+
+interface PublicProfile {
+  id: string;
+  username: string;
+  display_name: string | null;
+  avatar_url: string | null;
+  level: number | null;
+  xp: number | null;
+  streak_days: number | null;
+}
+
+interface PublicAnswer {
+  id: string;
+  text: string;
+  style: string | null;
+  vote_count: number | null;
+  is_winner: boolean | null;
+  created_at: string;
+  question: string | null;
+}
+
+function computeStylePercents(rows: { style: string | null }[]): Record<StyleKey, number> {
+  const counts: Record<StyleKey, number> = { funny: 0, honest: 0, brave: 0, empathy: 0 };
+  let total = 0;
+  rows.forEach((r) => {
+    if (r.style && (r.style as StyleKey) in counts) {
+      counts[r.style as StyleKey] += 1;
+      total += 1;
+    }
+  });
+  const pct: Record<StyleKey, number> = { funny: 0, honest: 0, brave: 0, empathy: 0 };
+  if (total === 0) return pct;
+  STYLE_ORDER.forEach((k) => { pct[k] = Math.round((counts[k] / total) * 100); });
+  return pct;
+}
+
+export default function PlayerProfileScreen() {
+  const insets = useSafeAreaInsets();
+  const router = useRouter();
+  const { id } = useLocalSearchParams<{ id: string }>();
+  const { lang } = useLangStore();
+  const t = translations[lang];
+  const isRtl = lang === "AR";
+  const currentUser = useAuthStore((s) => s.user);
+  const isOwnProfile = !!currentUser && currentUser.id === id;
+
+  const [loading, setLoading]   = useState(true);
+  const [profile, setProfile]   = useState<PublicProfile | null>(null);
+  const [stylePct, setStylePct] = useState<Record<StyleKey, number>>({ funny: 0, honest: 0, brave: 0, empathy: 0 });
+  const [history, setHistory]   = useState<PublicAnswer[]>([]);
+
+  const [followerCount, setFollowerCount]   = useState(0);
+  const [followingCount, setFollowingCount] = useState(0);
+  const [isFollowingUser, setIsFollowingUser] = useState(false);
+  const [followBusy, setFollowBusy] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    if (!id) { setLoading(false); return; }
+    (async () => {
+      try {
+        const [profileRow, styleRows, historyRows] = await Promise.all([
+          auth.getPublicProfile(id),
+          answersApi.getStyleCounts(id),
+          answersApi.getPublicForUser(id, 10),
+        ]);
+        if (cancelled) return;
+        setProfile(profileRow as PublicProfile | null);
+        setStylePct(computeStylePercents((styleRows ?? []) as { style: string | null }[]));
+        setHistory(
+          ((historyRows ?? []) as any[]).map((row) => {
+            const q = Array.isArray(row.questions) ? row.questions[0] : row.questions;
+            return {
+              id: row.id,
+              text: row.text,
+              style: row.style,
+              vote_count: row.vote_count,
+              is_winner: row.is_winner,
+              created_at: row.created_at,
+              question: q?.text_de ?? q?.text_ar ?? null,
+            };
+          })
+        );
+      } catch {
+        if (!cancelled) setProfile(null);
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [id]);
+
+  // Separate from the profile/history load above so switching auth state
+  // (e.g. logging in while viewing this screen) doesn't re-fetch everything.
+  useEffect(() => {
+    let cancelled = false;
+    if (!id) return;
+    (async () => {
+      try {
+        const [followers, following, followingFlag] = await Promise.all([
+          social.getFollowers(id),
+          social.getFollowing(id),
+          currentUser && currentUser.id !== id ? social.isFollowing(id) : Promise.resolve(false),
+        ]);
+        if (cancelled) return;
+        setFollowerCount(followers);
+        setFollowingCount(following);
+        setIsFollowingUser(followingFlag);
+      } catch {
+        // Best-effort; counts/button just keep their previous values.
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [id, currentUser?.id]);
+
+  const handleToggleFollow = async () => {
+    if (!id || followBusy) return;
+    const next = !isFollowingUser;
+    setFollowBusy(true);
+    setIsFollowingUser(next);
+    setFollowerCount((c) => Math.max(0, c + (next ? 1 : -1)));
+    try {
+      if (next) await social.followUser(id);
+      else await social.unfollowUser(id);
+    } catch {
+      // Roll back the optimistic update on failure.
+      setIsFollowingUser(!next);
+      setFollowerCount((c) => Math.max(0, c + (next ? -1 : 1)));
+    } finally {
+      setFollowBusy(false);
+    }
+  };
+
+  if (loading) {
+    return (
+      <View style={[styles.center, { paddingTop: insets.top }]}>
+        <ActivityIndicator size="large" color={Colors.accent} />
+      </View>
+    );
+  }
+
+  if (!profile) {
+    return (
+      <View style={[styles.center, { paddingTop: insets.top, paddingHorizontal: Spacing.xl }]}>
+        <TouchableOpacity
+          style={[styles.backBtn, { top: insets.top + 12 }, isRtl ? { right: Spacing.md } : { left: Spacing.md }]}
+          onPress={() => router.back()}
+          activeOpacity={0.7}
+        >
+          <Text style={styles.backIcon}>{isRtl ? "→" : "←"}</Text>
+        </TouchableOpacity>
+        <Text style={[styles.notFoundTitle, isRtl && styles.rtl]}>{t.player.notFoundTitle}</Text>
+        <Text style={[styles.notFoundMsg, isRtl && styles.rtl]}>{t.player.notFoundMsg}</Text>
+      </View>
+    );
+  }
+
+  const streak = profile.streak_days ?? 0;
+  const hasStyleData = STYLE_ORDER.some((k) => stylePct[k] > 0);
+
+  return (
+    <ScrollView
+      style={styles.root}
+      contentContainerStyle={[styles.content, { paddingTop: insets.top + 8, paddingBottom: insets.bottom + 40 }]}
+      showsVerticalScrollIndicator={false}
+    >
+      <TouchableOpacity
+        style={[styles.backBtnInline, { alignSelf: isRtl ? "flex-end" : "flex-start" }]}
+        onPress={() => router.back()}
+        activeOpacity={0.7}
+      >
+        <Text style={styles.backIcon}>{isRtl ? "→" : "←"}</Text>
+      </TouchableOpacity>
+
+      {/* ── Avatar + identity ─────────────────────────────── */}
+      <View style={styles.avatarSection}>
+        <View style={styles.avatarRing}>
+          <View style={styles.avatarCircle}>
+            <Avatar uri={profile.avatar_url} label={profile.display_name ?? profile.username} size={80} />
+          </View>
+        </View>
+        <Text style={styles.displayName}>{profile.display_name ?? profile.username}</Text>
+        <Text style={styles.handle}>@{profile.username}</Text>
+
+        <Text style={[styles.followCounts, isRtl && styles.rtl]}>
+          {followerCount} {t.player.followersLabel} · {followingCount} {t.player.followingLabel}
+        </Text>
+
+        {!isOwnProfile && (
+          <TouchableOpacity
+            style={[styles.followBtn, isFollowingUser && styles.followBtnOn]}
+            onPress={handleToggleFollow}
+            disabled={followBusy}
+            activeOpacity={0.85}
+          >
+            {followBusy ? (
+              <ActivityIndicator size="small" color={isFollowingUser ? Colors.accent : "#fff"} />
+            ) : (
+              <Text style={[styles.followBtnTxt, isFollowingUser && styles.followBtnTxtOn]}>
+                {isFollowingUser ? t.player.followingBtn : t.player.followBtn}
+              </Text>
+            )}
+          </TouchableOpacity>
+        )}
+      </View>
+
+      {/* ── Stats: level / streak / XP ──────────────────────── */}
+      <View style={styles.statsGrid}>
+        <View style={[styles.statCard, styles.statCardAccent]}>
+          <Text style={styles.statIcon}>⚡</Text>
+          <Text style={styles.statVal}>{profile.level ?? 1}</Text>
+          <Text style={styles.statLbl}>{t.player.levelLabel}</Text>
+        </View>
+        <View style={[styles.statCard, streak > 0 && styles.statCardAmber]}>
+          <Text style={styles.statIcon}>🔥</Text>
+          <Text style={[styles.statVal, streak > 0 && styles.statValAmber]}>{streak}</Text>
+          <Text style={styles.statLbl}>{streak === 1 ? t.player.streakSingular : t.player.streakPlural}</Text>
+        </View>
+        <View style={styles.statCard}>
+          <Text style={styles.statIcon}>🏆</Text>
+          <Text style={styles.statVal}>{(profile.xp ?? 0).toLocaleString()}</Text>
+          <Text style={styles.statLbl}>{t.player.xpLabel}</Text>
+        </View>
+      </View>
+
+      {/* ── Style identity bar ──────────────────────────────── */}
+      <View style={styles.section}>
+        <Text style={[styles.sectionTitle, isRtl && styles.rtl]}>{t.player.identityTitle}</Text>
+        {!hasStyleData ? (
+          <View style={styles.emptyCard}>
+            <Text style={[styles.emptyTxt, isRtl && styles.rtl]}>{t.player.identityEmpty}</Text>
+          </View>
+        ) : (
+          <View style={styles.identityCard}>
+            <View style={[styles.identityTrack, flexRow(isRtl)]}>
+              {STYLE_ORDER.map((k) => stylePct[k] > 0 && (
+                <View key={k} style={{ width: `${stylePct[k]}%`, backgroundColor: StyleColors[k] }} />
+              ))}
+            </View>
+            <View style={styles.identityLegend}>
+              {STYLE_ORDER.map((k) => (
+                <View key={k} style={[styles.legendItem, flexRow(isRtl)]}>
+                  <View style={[styles.legendDot, { backgroundColor: StyleColors[k] }]} />
+                  <Text style={[styles.legendTxt, isRtl && styles.rtl]}>
+                    {stylePct[k]}% {t.common.styles[k]}
+                  </Text>
+                </View>
+              ))}
+            </View>
+          </View>
+        )}
+      </View>
+
+      {/* ── Public answers ──────────────────────────────────── */}
+      <View style={styles.section}>
+        <Text style={[styles.sectionTitle, isRtl && styles.rtl]}>{t.player.historyTitle}</Text>
+        {history.length === 0 ? (
+          <View style={styles.emptyCard}>
+            <Text style={[styles.emptyTxt, isRtl && styles.rtl]}>{t.player.historyEmpty}</Text>
+          </View>
+        ) : (
+          history.map((entry) => {
+            const meta = entry.style && (entry.style as StyleKey) in StyleColors
+              ? { emoji: STYLE_EMOJI[entry.style as StyleKey], color: StyleColors[entry.style as StyleKey] }
+              : { emoji: "💭", color: Colors.muted };
+            const styleLabel = entry.style
+              ? (t.common.styles as Record<string, string>)[entry.style] ?? entry.style
+              : "";
+            const dateLabel = new Date(entry.created_at).toLocaleDateString(
+              lang === "AR" ? "ar" : lang === "DE" ? "de" : "en",
+              { day: "2-digit", month: "short" }
+            );
+            return (
+              <View key={entry.id} style={styles.historyCard}>
+                {entry.question && (
+                  <Text style={[styles.historyQuestion, isRtl && styles.rtl]} numberOfLines={2}>
+                    {entry.question}
+                  </Text>
+                )}
+                <Text style={[styles.historyAnswer, isRtl && styles.rtl]} numberOfLines={3}>
+                  {entry.text}
+                </Text>
+                <View style={[styles.historyMetaRow, flexRow(isRtl)]}>
+                  <View style={[styles.historyStyleBadge, { backgroundColor: meta.color + "22" }]}>
+                    <Text style={styles.historyStyleEmoji}>{meta.emoji}</Text>
+                    {!!styleLabel && <Text style={[styles.historyStyleTxt, { color: meta.color }]}>{styleLabel}</Text>}
+                  </View>
+                  <View style={[styles.historyMetaRight, flexRow(isRtl)]}>
+                    {entry.is_winner && <Text style={styles.historyTrophy}>🏆</Text>}
+                    <Text style={styles.historyDate}>{dateLabel}</Text>
+                  </View>
+                </View>
+              </View>
+            );
+          })
+        )}
+      </View>
+    </ScrollView>
+  );
+}
+
+const styles = StyleSheet.create({
+  root:   { flex: 1, backgroundColor: Colors.bg },
+  center: { flex: 1, backgroundColor: Colors.bg, justifyContent: "center", alignItems: "center" },
+  content:{ paddingHorizontal: Spacing.md, gap: Spacing.lg },
+
+  backBtn: { position: "absolute", width: 36, height: 36, borderRadius: 18, backgroundColor: Colors.surface, borderWidth: 1, borderColor: Colors.border, justifyContent: "center", alignItems: "center" },
+  backBtnInline: { width: 36, height: 36, borderRadius: 18, backgroundColor: Colors.surface, borderWidth: 1, borderColor: Colors.border, justifyContent: "center", alignItems: "center" },
+  backIcon: { fontSize: 16, color: Colors.text, fontWeight: "700" },
+
+  notFoundTitle: { fontSize: 22, fontWeight: "800", color: Colors.text, textAlign: "center", marginBottom: Spacing.sm },
+  notFoundMsg:   { ...Typography.body, color: Colors.muted, textAlign: "center" },
+
+  avatarSection: { alignItems: "center", gap: Spacing.sm, paddingVertical: Spacing.sm },
+  avatarRing:    { width: 92, height: 92, borderRadius: 46, padding: 3, backgroundColor: Colors.accent, justifyContent: "center", alignItems: "center", shadowColor: Colors.accent, shadowOffset: { width: 0, height: 8 }, shadowOpacity: 0.4, shadowRadius: 20, elevation: 8 },
+  avatarCircle:  { width: 86, height: 86, borderRadius: 43, backgroundColor: Colors.surfaceHigh, justifyContent: "center", alignItems: "center", overflow: "hidden" },
+  displayName:   { fontSize: 24, fontWeight: "800", color: Colors.text, letterSpacing: -0.5 },
+  handle:        { ...Typography.body, color: Colors.muted },
+
+  followCounts: { ...Typography.body, color: Colors.sub, fontWeight: "600", marginTop: 2 },
+
+  followBtn: {
+    marginTop: Spacing.xs,
+    minWidth: 150,
+    alignItems: "center",
+    justifyContent: "center",
+    backgroundColor: Colors.accent,
+    borderRadius: BorderRadius.full,
+    paddingHorizontal: Spacing.xl,
+    paddingVertical: 11,
+    shadowColor: Colors.accent,
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.35,
+    shadowRadius: 10,
+    elevation: 5,
+  },
+  followBtnOn: {
+    backgroundColor: Colors.surfaceHigh,
+    borderWidth: 1,
+    borderColor: Colors.accent + "55",
+    shadowOpacity: 0,
+    elevation: 0,
+  },
+  followBtnTxt:   { ...Typography.button, color: "#fff" },
+  followBtnTxtOn: { color: Colors.accent },
+
+  statsGrid: { flexDirection: "row", flexWrap: "wrap", gap: Spacing.sm },
+  statCard:  { flex: 1, minWidth: "30%", backgroundColor: Colors.surface, borderRadius: BorderRadius.lg, padding: Spacing.md, alignItems: "center", gap: 4, borderWidth: 1, borderColor: Colors.border },
+  statCardAccent:{ borderColor: Colors.accent + "55", backgroundColor: Colors.accentDim },
+  statCardAmber: { borderColor: Colors.amber + "55", backgroundColor: Colors.amberDim },
+  statIcon:  { fontSize: 20 },
+  statVal:   { fontSize: 22, fontWeight: "900", color: Colors.text, letterSpacing: -1 },
+  statValAmber:{ color: Colors.amber },
+  statLbl:   { ...Typography.caption, color: Colors.muted, textAlign: "center" },
+
+  section:      { gap: Spacing.sm },
+  sectionTitle: { ...Typography.label, color: Colors.muted, textTransform: "uppercase", letterSpacing: 1.2 },
+
+  emptyCard: { backgroundColor: Colors.surface, borderRadius: BorderRadius.xl, borderWidth: 1, borderColor: Colors.border, padding: Spacing.lg, alignItems: "center" },
+  emptyTxt:  { ...Typography.body, color: Colors.muted, textAlign: "center" },
+
+  identityCard:  { backgroundColor: Colors.surface, borderRadius: BorderRadius.xl, borderWidth: 1, borderColor: Colors.border, padding: Spacing.md, gap: Spacing.sm },
+  identityTrack: { height: 12, borderRadius: BorderRadius.full, overflow: "hidden", backgroundColor: Colors.surfaceHigh },
+  identityLegend:{ gap: 6 },
+  legendItem:    { alignItems: "center", gap: 6 },
+  legendDot:     { width: 8, height: 8, borderRadius: 4 },
+  legendTxt:     { ...Typography.caption, color: Colors.sub },
+
+  historyCard:       { backgroundColor: Colors.surface, borderRadius: BorderRadius.lg, borderWidth: 1, borderColor: Colors.border, padding: Spacing.md, marginBottom: Spacing.sm, gap: 6 },
+  historyQuestion:   { ...Typography.caption, color: Colors.muted },
+  historyAnswer:     { ...Typography.body, color: Colors.text, fontWeight: "700", lineHeight: 20 },
+  historyMetaRow:    { flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginTop: 2 },
+  historyStyleBadge: { flexDirection: "row", alignItems: "center", gap: 4, borderRadius: BorderRadius.full, paddingHorizontal: 8, paddingVertical: 3 },
+  historyStyleEmoji: { fontSize: 12 },
+  historyStyleTxt:   { fontSize: 11, fontWeight: "700" },
+  historyMetaRight:  { flexDirection: "row", alignItems: "center", gap: 6 },
+  historyDate:       { ...Typography.caption, color: Colors.muted },
+  historyTrophy:     { fontSize: 14 },
+
+  rtl: { textAlign: "right", writingDirection: "rtl" },
+});

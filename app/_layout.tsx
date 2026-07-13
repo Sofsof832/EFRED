@@ -6,6 +6,8 @@ import { SafeAreaProvider } from "react-native-safe-area-context";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { Colors } from "../constants/design";
 import { ONBOARDED_KEY } from "./onboarding";
+import { supabase, auth } from "../lib/supabase";
+import { useAuthStore, type User } from "../store";
 
 // Kept dependency-free (no Colors/theme import) so it still renders even if
 // something else in the startup chain is what's broken.
@@ -54,6 +56,33 @@ function RootLayout() {
       setNeedsOnboarding(v !== "true");
       setReady(true);
     });
+  }, []);
+
+  // Keeps useAuthStore's `user` in sync with the real Supabase session,
+  // independent of which tab (e.g. Today vs Profile) happens to mount
+  // first — screens like ProfileBanner in app/(tabs)/index.tsx read from
+  // this store and must never see a stale/never-set null while logged in.
+  useEffect(() => {
+    const syncUser = async () => {
+      try {
+        const data = await auth.getUser();
+        useAuthStore.getState().setUser(data as User | null);
+      } catch {
+        useAuthStore.getState().setUser(null);
+      }
+    };
+
+    supabase.auth.getSession().then(({ data: { session } }) => {
+      if (session?.user) syncUser();
+      else useAuthStore.getState().setUser(null);
+    });
+
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, session) => {
+      if (session?.user) syncUser();
+      else useAuthStore.getState().setUser(null);
+    });
+
+    return () => subscription.unsubscribe();
   }, []);
 
   // One-shot redirect on cold start only. URL resolution (esp. on web)

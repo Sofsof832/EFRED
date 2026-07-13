@@ -12,7 +12,7 @@ import {
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Colors, Spacing, Typography, BorderRadius } from "../../../constants/design";
-import { useLangStore } from "../../../store";
+import { useLangStore, useAuthStore } from "../../../store";
 import { translations, LANGS, type Lang } from "../../../lib/i18n";
 import { flexRow } from "../../../lib/rtl";
 import { useAccentColor } from "../../../lib/useAccentColor";
@@ -71,6 +71,7 @@ export default function SoloScreen() {
   const insets = useSafeAreaInsets();
   const { lang, setLang } = useLangStore();
   const t = translations[lang];
+  const { addAnswerToHistory, updateLatestAnswer } = useAuthStore();
 
   const [phase,    setPhase]    = useState<Phase>("style");
   const [style,    setStyle]    = useState<Style | null>(null);
@@ -269,6 +270,14 @@ export default function SoloScreen() {
         };
         setAnswers((prev) => [newAnswer, ...prev]);
         setInput("");
+        addAnswerToHistory({
+          question: t.solo.question,
+          answer: newAnswer.text,
+          style: newAnswer.style,
+          xp: 10,
+          date: new Date().toISOString(),
+          won: false,
+        });
       }
       setPhase("voting");
     });
@@ -330,17 +339,26 @@ export default function SoloScreen() {
     setAnswers((prev) => [newAnswer, ...prev]);
     setInput("");
     setPhase("voting");
+    addAnswerToHistory({
+      question: t.solo.question,
+      answer: newAnswer.text,
+      style: newAnswer.style,
+      xp: 10,
+      date: new Date().toISOString(),
+      won: false,
+    });
   };
 
   // ── Vote ──────────────────────────────────────────────────────
   const handleVote = (id: number) => {
     if (voted !== null) return;
     setVoted(id);
-    setAnswers((prev) =>
-      [...prev]
-        .map((a) => (a.id === id ? { ...a, votes: a.votes + 1 } : a))
-        .sort((a, b) => b.votes - a.votes)
-    );
+    const updated = [...answers]
+      .map((a) => (a.id === id ? { ...a, votes: a.votes + 1 } : a))
+      .sort((a, b) => b.votes - a.votes);
+    setAnswers(updated);
+    const won = !!updated[0]?.isOwn;
+    updateLatestAnswer({ xpDelta: 25 + (won ? 100 : 0), won });
     setTimeout(() => { setPhase("results"); animateXP(); }, 800);
   };
 

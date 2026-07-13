@@ -9,16 +9,18 @@ import {
   Animated,
   KeyboardAvoidingView,
   Platform,
+  ActivityIndicator,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
 import * as Notifications from "expo-notifications";
 import { Colors, Spacing, Typography, BorderRadius } from "../../constants/design";
-import { useLangStore, useProgressStore } from "../../store";
+import { useLangStore, useProgressStore, useAuthStore } from "../../store";
 import { translations, LANGS, type Lang } from "../../lib/i18n";
 import { flexRow } from "../../lib/rtl";
 import { useAccentColor } from "../../lib/useAccentColor";
-import { supabase, auth, questions as questionsApi, answers as answersApi, stats as statsApi } from "../../lib/supabase";
+import { supabase, auth, questions as questionsApi, answers as answersApi, stats as statsApi, social } from "../../lib/supabase";
+import { Avatar } from "../../components/Avatar";
 
 // Wrap once at module level
 const AnimatedTouchable = Animated.createAnimatedComponent(TouchableOpacity);
@@ -33,6 +35,11 @@ interface Answer {
   style: Style;
   votes: number;
   isOwn?: boolean;
+  // Only set for real backend answers (see syncAnswerToBackend) — used to
+  // reveal a tappable public-profile link once voting is over.
+  userId?: string | null;
+  username?: string | null;
+  avatarUrl?: string | null;
 }
 
 // ── Static content ─────────────────────────────────────────────
@@ -68,6 +75,78 @@ const SEED_ANSWERS: Record<Lang, Omit<Answer, "id">[]> = {
 };
 
 const ANSWER_TIME = 45;
+
+// Extra local "what if" prompts for bonus rounds after today's question —
+// the backend only ever provides one question per day. usedQuestionIds
+// tracks which of these have already been shown this session so "Neue
+// Runde" never repeats one back-to-back.
+const EXTRA_QUESTIONS: { id: string; text: Record<Lang, string> }[] = [
+  {
+    id: "extra-1",
+    text: {
+      DE: "Was wäre wenn du für einen Tag unsichtbar wärst?",
+      AR: "ماذا لو كنت غير مرئي ليوم واحد؟",
+      EN: "What if you were invisible for a day?",
+    },
+  },
+  {
+    id: "extra-2",
+    text: {
+      DE: "Was wäre wenn Tiere sprechen könnten?",
+      AR: "ماذا لو استطاعت الحيوانات التحدث؟",
+      EN: "What if animals could talk?",
+    },
+  },
+  {
+    id: "extra-3",
+    text: {
+      DE: "Was wäre wenn du in die Zukunft reisen könntest?",
+      AR: "ماذا لو استطعت السفر إلى المستقبل؟",
+      EN: "What if you could travel to the future?",
+    },
+  },
+  {
+    id: "extra-4",
+    text: {
+      DE: "Was wäre wenn es kein Geld mehr gäbe?",
+      AR: "ماذا لو لم يعد هناك مال؟",
+      EN: "What if money no longer existed?",
+    },
+  },
+  {
+    id: "extra-5",
+    text: {
+      DE: "Was wäre wenn du jede Sprache der Welt sprechen könntest?",
+      AR: "ماذا لو استطعت التحدث بكل لغات العالم؟",
+      EN: "What if you could speak every language in the world?",
+    },
+  },
+];
+
+// Fixed, stable UUIDs for every hardcoded/local prompt (the 5 bonus
+// questions above, plus the static per-language fallback shown when no
+// real daily question is configured — see `questionText` below). answers
+// has a NOT NULL FK to questions.id, so these ids must exist as real rows
+// — seeded once via supabase/sql/hardcoded_questions_seed.sql — before an
+// answer against them can be inserted. Using a fixed id per prompt (instead
+// of generating one per submission) is what lets everyone's answers to the
+// same local prompt land on the same question_id, which is what makes them
+// show up together in results/feed queries.
+const HARDCODED_QUESTION_IDS: Record<string, string> = {
+  fallback: "00000000-0000-4000-8000-000000000000",
+  "extra-1": "00000000-0000-4000-8000-000000000001",
+  "extra-2": "00000000-0000-4000-8000-000000000002",
+  "extra-3": "00000000-0000-4000-8000-000000000003",
+  "extra-4": "00000000-0000-4000-8000-000000000004",
+  "extra-5": "00000000-0000-4000-8000-000000000005",
+};
+
+function pickNextExtraQuestion(usedIds: string[], excludeId: string | null) {
+  let pool = EXTRA_QUESTIONS.filter((q) => !usedIds.includes(q.id));
+  if (pool.length === 0) pool = EXTRA_QUESTIONS.filter((q) => q.id !== excludeId);
+  if (pool.length === 0) pool = EXTRA_QUESTIONS;
+  return pool[Math.floor(Math.random() * pool.length)];
+}
 
 // Mock fallback for the world-mood bar: derive a style breakdown from
 // whatever answers are already on screen instead of a separate random generator.
@@ -107,21 +186,98 @@ export default function HomeScreen() {
 
   // ── Progress: XP / level / streak ──
   const { streakDays, addXP, recordAnswerSubmitted, checkStreakOnOpen } = useProgressStore();
+  const { addAnswerToHistory, updateLatestAnswer, answeredQuestionIds, addAnsweredQuestionId } = useAuthStore();
+  const currentUser = useAuthStore((s) => s.user);
   const [levelUpValue, setLevelUpValue] = useState<number | null>(null);
   const [streakBrokenVisible, setStreakBrokenVisible] = useState(false);
   const goldFlashAnim = useRef(new Animated.Value(0)).current;
   const goldTextOpacity = useRef(new Animated.Value(0)).current;
   const goldTextScale   = useRef(new Animated.Value(0.6)).current;
 
-  // ── Supabase: daily question + live answers/votes, mock fallback ──
+  // ── Supabase: random question + live answers/votes, mock fallback ──
   // backendLiveRef is true only once this round's OWN answer has actually
   // been persisted — from then on the displayed answers/votes for this
   // round are real DB rows; otherwise everything stays on the local mock
   // path (seeded answers, in-memory vote counts) with zero behavior change.
-  const [realQuestion, setRealQuestion] = useState<{ id: string; text: string } | null>(null);
+  //
+  // supaQuestion holds the raw row (both languages) so switching lang just
+  // re-derives questionText below — it never triggers a second fetch, so
+  // toggling DE/AR/EN doesn't change which question is on screen.
+  const [supaQuestion, setSupaQuestion] = useState<{ id: string; text_de: string; text_ar: string; text_en: string | null } | null>(null);
+  const [questionLoading, setQuestionLoading] = useState(true);
   const backendLiveRef = useRef(false);
   const [worldStats, setWorldStats] = useState<Record<Style, number> | null>(null);
-  const questionText = realQuestion?.text ?? t.home.question;
+  // Real Supabase question ids already shown this session — passed to
+  // questionsApi.getRandom() so "Neue Runde" never repeats one.
+  const usedRealIdsRef = useRef<string[]>([]);
+
+  // ── Local hardcoded pool: only used if Supabase fetch fails ────
+  const [usedQuestionIds, setUsedQuestionIds] = useState<string[]>([]);
+  const [extraQuestion, setExtraQuestion] = useState<{ id: string; text: Record<Lang, string> } | null>(null);
+
+  const pickQuestionText = (
+    row: { text_de: string; text_ar: string; text_en: string | null } | null,
+    l: Lang
+  ): string | null => {
+    if (!row) return null;
+    if (l === "DE") return row.text_de;
+    if (l === "AR") return row.text_ar;
+    // text_en is only populated on some rows (e.g. the debate seed) —
+    // fall back to German rather than dropping to the hardcoded prompt.
+    return row.text_en ?? row.text_de;
+  };
+
+  const questionText = extraQuestion?.text[lang] ?? pickQuestionText(supaQuestion, lang) ?? t.home.question;
+  // Same priority as questionText above — always the question_id for
+  // whatever prompt is actually on screen, real or hardcoded.
+  const effectiveQuestionId = extraQuestion
+    ? HARDCODED_QUESTION_IDS[extraQuestion.id]
+    : supaQuestion?.id ?? HARDCODED_QUESTION_IDS.fallback;
+
+  // ── Follow buttons on results-phase answer cards ───────────────
+  const [followingIds, setFollowingIds] = useState<Set<string>>(new Set());
+  const [followBusyId, setFollowBusyId] = useState<string | null>(null);
+
+  // One answer per question per user: if this question's id is already in
+  // answeredQuestionIds (persisted across sessions), skip style/answering
+  // entirely and land on the voting phase with the question's real
+  // answers loaded, instead of letting the same question be answered
+  // again. Returns whether it took over the phase, so the caller (mount
+  // fetch / handleNewRound / lang reset) can skip its own "style" reset.
+  const enterQuestion = async (questionId: string): Promise<boolean> => {
+    if (!useAuthStore.getState().answeredQuestionIds.includes(questionId)) return false;
+    try {
+      const rows = await answersApi.getForQuestion(questionId, undefined, 10);
+      const mapped: Answer[] = (rows ?? []).map((r: any) => ({
+        id: r.id,
+        text: r.text,
+        style: (r.style ?? "honest") as Style,
+        votes: r.vote_count ?? 0,
+        isOwn: r.user_id != null && r.user_id === useAuthStore.getState().user?.id,
+        userId: r.user_id ?? null,
+        username: r.users?.username ?? null,
+        avatarUrl: r.users?.avatar_url ?? null,
+      }));
+      // No rows found for a question we supposedly already answered —
+      // data inconsistency (e.g. the answer was deleted server-side).
+      // Fall through to the normal style-phase flow rather than stranding
+      // the player on an empty voting screen they can't get out of.
+      if (mapped.length === 0) return false;
+
+      setAnswers(mapped);
+      backendLiveRef.current = true;
+      submittedAnswerId.current = mapped.find((a) => a.isOwn)?.id ?? null;
+      // Voting only makes sense if there's at least one non-own answer to
+      // vote on — otherwise every card is disabled (isOwn) and, unlike a
+      // fresh voting phase, there's no timer/skip to move the player out.
+      // Land on results instead, which always has a working "Neue Runde" exit.
+      const hasVotable = mapped.some((a) => !a.isOwn);
+      setPhase(hasVotable ? "voting" : "results");
+      return true;
+    } catch {
+      return false;
+    }
+  };
 
   const timerRef    = useRef<ReturnType<typeof setInterval> | null>(null);
   const progressAnim = useRef(new Animated.Value(1)).current;
@@ -174,23 +330,34 @@ export default function HomeScreen() {
     if (checkStreakOnOpen().broken) setStreakBrokenVisible(true);
   }, []);
 
-  // ── Load today's real daily question, mock fallback ───────────
-  // `questions.text_de`/`text_ar` are the only backed languages — if the
-  // row or this language's text is missing, stay on the local mock prompt
-  // (and this round submits/votes stay local too; see backendLiveRef).
+  // ── Load a random Supabase question on mount, mock fallback ────
+  // Previously used questions.getDaily() (is_daily=true AND
+  // daily_date=today) — with no row ever flagged that way, this always
+  // returned null and silently fell back to the hardcoded prompt, which
+  // is why the app "still showed hardcoded local questions." Fetches
+  // once per mount (not per lang switch — pickQuestionText re-derives the
+  // display text from the same row instead of re-fetching a new one).
   useEffect(() => {
     let cancelled = false;
     (async () => {
+      setQuestionLoading(true);
       try {
-        const row = await questionsApi.getDaily();
-        const text = !row ? null : lang === "DE" ? row.text_de : lang === "AR" ? row.text_ar : null;
-        if (!cancelled) setRealQuestion(row && text ? { id: row.id, text } : null);
-      } catch {
-        if (!cancelled) setRealQuestion(null);
+        const rows = await questionsApi.getRandom([]);
+        const row = rows?.[0] ?? null;
+        if (cancelled) return;
+        setSupaQuestion(row);
+        if (row) usedRealIdsRef.current = [row.id];
+        await enterQuestion(row?.id ?? HARDCODED_QUESTION_IDS.fallback);
+      } catch (err) {
+        console.error("[Home] initial random question fetch failed, using hardcoded fallback:", err);
+        if (!cancelled) setSupaQuestion(null);
+      } finally {
+        if (!cancelled) setQuestionLoading(false);
       }
     })();
     return () => { cancelled = true; };
-  }, [lang]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   // ── Load daily_stats for the world-mood bar, mock fallback ────
   useEffect(() => {
@@ -199,7 +366,7 @@ export default function HomeScreen() {
     (async () => {
       let derived: Record<Style, number> | null = null;
       try {
-        const row = realQuestion ? await statsApi.getToday() : null;
+        const row = supaQuestion ? await statsApi.getToday() : null;
         if (row && row.total_answers > 0) {
           const total = row.total_answers;
           derived = {
@@ -218,6 +385,93 @@ export default function HomeScreen() {
     return () => { cancelled = true; };
   }, [phase]);
 
+  // ── Refresh real answers/votes on entering results ────────────
+  // The right-after-submit fetch in syncAnswerToBackend only sees the
+  // answers/votes that existed at that instant — other real players may
+  // have answered or voted since. Re-fetch the top 10 by vote_count once
+  // voting is done so results reflect everyone, not a stale snapshot.
+  // Guarded to backendLiveRef so this never touches the local mock/bonus
+  // round flow, and only replaces state on a non-empty result.
+  useEffect(() => {
+    if (phase !== "results" || !backendLiveRef.current) return;
+    const questionId = effectiveQuestionId;
+    let cancelled = false;
+    (async () => {
+      try {
+        const rows = await answersApi.getForQuestion(questionId, undefined, 10);
+        if (cancelled || !rows || rows.length === 0) return;
+        const mapped: Answer[] = rows.map((r: any) => ({
+          id: r.id,
+          text: r.text,
+          style: (r.style ?? "honest") as Style,
+          votes: r.vote_count ?? 0,
+          isOwn: r.id === submittedAnswerId.current,
+          userId: r.user_id ?? null,
+          username: r.users?.username ?? null,
+          avatarUrl: r.users?.avatar_url ?? null,
+        }));
+        // Own answer may have fallen outside the top 10 by votes — keep it
+        // visible rather than letting the player lose sight of their own
+        // submission, same merge shape as syncAnswerToBackend.
+        if (mapped.some((a) => a.isOwn)) {
+          setAnswers(mapped);
+        } else {
+          setAnswers((prev) => {
+            const own = prev.find((a) => a.isOwn);
+            return own ? [own, ...mapped] : mapped;
+          });
+        }
+      } catch {
+        // Best-effort; the snapshot from right after submit stays on screen.
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [phase]);
+
+  // ── Follow buttons: batch-check once per results view ──────────
+  // One query for every other user on screen (social.getFollowingAmong)
+  // instead of one social.isFollowing() round trip per answer card.
+  useEffect(() => {
+    if (phase !== "results" || !currentUser) { setFollowingIds(new Set()); return; }
+    const otherIds = Array.from(new Set(
+      answers.filter((a) => !a.isOwn && a.userId).map((a) => a.userId as string)
+    ));
+    if (otherIds.length === 0) { setFollowingIds(new Set()); return; }
+    let cancelled = false;
+    (async () => {
+      try {
+        const following = await social.getFollowingAmong(currentUser.id, otherIds);
+        if (!cancelled) setFollowingIds(following);
+      } catch {
+        // Best-effort; buttons just default to "Follow" if this fails.
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [phase, answers, currentUser?.id]);
+
+  const handleToggleFollow = async (userId: string) => {
+    if (followBusyId) return;
+    const isFollowing = followingIds.has(userId);
+    setFollowBusyId(userId);
+    setFollowingIds((prev) => {
+      const next = new Set(prev);
+      if (isFollowing) next.delete(userId); else next.add(userId);
+      return next;
+    });
+    try {
+      if (isFollowing) await social.unfollowUser(userId);
+      else await social.followUser(userId);
+    } catch {
+      setFollowingIds((prev) => {
+        const next = new Set(prev);
+        if (isFollowing) next.add(userId); else next.delete(userId);
+        return next;
+      });
+    } finally {
+      setFollowBusyId(null);
+    }
+  };
+
   // ── Best-effort sync to Supabase — local UI never waits on these ──
   const syncXPToBackend = async (amount: number) => {
     try {
@@ -228,16 +482,31 @@ export default function HomeScreen() {
     }
   };
 
-  // Submits the just-created local answer to the real `answers` table (when
-  // a real daily question is loaded) and, on success, swaps in the 5 most
-  // recent real answers excluding this one. Any failure at any step leaves
-  // the local mock answers/flow completely untouched.
+  // Called once per submitted answer, independent of whether this round
+  // is backed by a real `answers` row (see syncAnswerToBackend) — total_answers
+  // and streak should reflect all play, not just rounds tied to a live daily question.
+  const syncStatsToBackend = async () => {
+    try {
+      const { data: { user } } = await supabase.auth.getUser();
+      if (user) await auth.recordAnswerStats();
+    } catch {
+      // Local useProgressStore streak already reflects this; server sync is best-effort.
+    }
+  };
+
+  // Submits the just-created local answer to the real `answers` table —
+  // always, regardless of whether the on-screen question is today's real
+  // daily question or a hardcoded/local one (see effectiveQuestionId above)
+  // — so real users' answers always land in Supabase and show up in
+  // results/feed. On success, swaps in the 5 most recent real answers for
+  // this question excluding this one. Any failure at any step leaves the
+  // local mock answers/flow completely untouched.
   const submittedAnswerId = useRef<string | null>(null);
   const syncAnswerToBackend = async (localAnswer: Answer) => {
-    if (!realQuestion) return;
+    const questionId = effectiveQuestionId;
     try {
       const real = await answersApi.submit({
-        question_id: realQuestion.id,
+        question_id: questionId,
         text: localAnswer.text,
         style: localAnswer.style,
         language: lang.toLowerCase(),
@@ -246,18 +515,30 @@ export default function HomeScreen() {
       backendLiveRef.current = true;
       setAnswers((prev) => prev.map((a) => (a.id === localAnswer.id ? { ...a, id: real.id } : a)));
 
-      const recent = await answersApi.getRecent(realQuestion.id, real.id, 5);
+      const recent = await answersApi.getRecent(questionId, real.id, 5);
       const others: Answer[] = (recent ?? []).map((r: any) => ({
         id: r.id,
         text: r.text,
         style: (r.style ?? "honest") as Style,
         votes: r.vote_count ?? 0,
         isOwn: false,
+        userId: r.user_id ?? null,
+        username: r.users?.username ?? null,
+        avatarUrl: r.users?.avatar_url ?? null,
       }));
-      setAnswers((prev) => {
-        const own = prev.find((a) => a.id === real.id);
-        return own ? [own, ...others] : others;
-      });
+      // Only swap in the real list once there's at least one other real
+      // answer to vote on — being first to answer a hardcoded/bonus
+      // question (very common right after seeding) would otherwise
+      // collapse the voting screen down to a single disabled "own" card
+      // with nothing left to tap, stranding the player mid-round. Keep
+      // the local seed answers on screen until real ones exist; the
+      // results-phase refetch still picks up real data afterward.
+      if (others.length > 0) {
+        setAnswers((prev) => {
+          const own = prev.find((a) => a.id === real.id);
+          return own ? [own, ...others] : others;
+        });
+      }
     } catch {
       backendLiveRef.current = false;
     }
@@ -436,8 +717,18 @@ export default function HomeScreen() {
         setInput("");
         const xpResult = addXP(10);
         recordAnswerSubmitted();
+        addAnswerToHistory({
+          question: questionText,
+          answer: newAnswer.text,
+          style: newAnswer.style,
+          xp: 10,
+          date: new Date().toISOString(),
+          won: false,
+        });
+        addAnsweredQuestionId(effectiveQuestionId);
         if (xpResult.leveledUp) triggerLevelUp(xpResult.newLevel);
         syncXPToBackend(10);
+        syncStatsToBackend();
         syncAnswerToBackend(newAnswer);
       }
       setPhase("voting");
@@ -460,6 +751,7 @@ export default function HomeScreen() {
     backendLiveRef.current = false;
     submittedAnswerId.current = null;
     setWorldStats(null);
+    setFollowingIds(new Set());
     progressAnim.setValue(1);
     xpAnim.setValue(0);
     xpSlide.setValue(30);
@@ -469,6 +761,12 @@ export default function HomeScreen() {
     charShakeAnim.setValue(0);
     flashAnim.setValue(0);
     lastCharLenRef.current = 0;
+    // The default reset above always lands on "style" — override back to
+    // "voting" with real answers if this question was already answered
+    // (otherwise a lang toggle would let the same question be answered
+    // again, undoing the whole point of answeredQuestionIds).
+    enterQuestion(effectiveQuestionId);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [lang]);
 
   // ── Lang switch ───────────────────────────────────────────────
@@ -506,8 +804,18 @@ export default function HomeScreen() {
     setPhase("voting");
     const xpResult = addXP(10);
     recordAnswerSubmitted();
+    addAnswerToHistory({
+      question: questionText,
+      answer: newAnswer.text,
+      style: newAnswer.style,
+      xp: 10,
+      date: new Date().toISOString(),
+      won: false,
+    });
+    addAnsweredQuestionId(effectiveQuestionId);
     if (xpResult.leveledUp) triggerLevelUp(xpResult.newLevel);
     syncXPToBackend(10);
+    syncStatsToBackend();
     syncAnswerToBackend(newAnswer);
   };
 
@@ -529,6 +837,7 @@ export default function HomeScreen() {
     const leveledUp = voteXp.leveledUp || winXp?.leveledUp || false;
     const finalLevel = winXp?.leveledUp ? winXp.newLevel : voteXp.newLevel;
 
+    updateLatestAnswer({ xpDelta: totalXp, won: !!winnerNow?.isOwn });
     syncXPToBackend(totalXp);
     syncVoteToBackend(id);
 
@@ -548,18 +857,48 @@ export default function HomeScreen() {
     ]).start();
   };
 
-  // ── Reset ─────────────────────────────────────────────────────
-  const handleReset = () => {
+  // ── New round: load the next bonus question, never repeat the last one ──
+  const handleNewRound = async () => {
     stopTimer();
-    setPhase("style");
-    setStyle(null);
-    setInput("");
+    setQuestionLoading(true);
+    let resolvedId: string;
+    try {
+      const rows = await questionsApi.getRandom(usedRealIdsRef.current);
+      const row = rows?.[0] ?? null;
+      if (!row) throw new Error("no more random questions available");
+      usedRealIdsRef.current = [...usedRealIdsRef.current, row.id];
+      setSupaQuestion(row);
+      setExtraQuestion(null);
+      resolvedId = row.id;
+    } catch (err) {
+      console.error("[Home] Neue Runde: random question fetch failed, using local pool:", err);
+      const next = pickNextExtraQuestion(usedQuestionIds, extraQuestion?.id ?? null);
+      setUsedQuestionIds((prev) => [...prev, next.id]);
+      setExtraQuestion(next);
+      setSupaQuestion(null);
+      resolvedId = HARDCODED_QUESTION_IDS[next.id];
+    } finally {
+      setQuestionLoading(false);
+    }
+
+    setFollowingIds(new Set());
+    // Land on "voting" with real answers instead of "style" if this
+    // question (possibly a repeat from a previous session, though
+    // usedRealIdsRef makes that unlikely within one session) was already
+    // answered.
+    const alreadyAnswered = await enterQuestion(resolvedId);
+    if (!alreadyAnswered) {
+      setPhase("style");
+      setStyle(null);
+      setInput("");
+      setVoted(null);
+      setXpShown(false);
+      setXpGained(0);
+      setAnswers(SEED_ANSWERS[lang].map((a, i) => ({ ...a, id: `seed-${i}` })));
+      backendLiveRef.current = false;
+      submittedAnswerId.current = null;
+    }
     setTimeLeft(ANSWER_TIME);
-    setVoted(null);
-    setXpShown(false);
-    setXpGained(0);
-    setAnswers(SEED_ANSWERS[lang].map((a, i) => ({ ...a, id: `seed-${i}` })));
-    backendLiveRef.current = false;
     progressAnim.setValue(1);
     xpAnim.setValue(0);
     xpSlide.setValue(30);
@@ -640,7 +979,11 @@ export default function HomeScreen() {
                   { borderColor: accentColor, opacity: cardBorderAnim },
                 ]} />
                 <Text style={[styles.qLabel, isRtl && styles.rtl]}>{t.home.questionLabel}</Text>
-                <Text style={[styles.qText, isRtl && styles.rtl]}>{questionText}</Text>
+                {questionLoading ? (
+                  <ActivityIndicator style={styles.qLoading} size="small" color={Colors.accent} />
+                ) : (
+                  <Text style={[styles.qText, isRtl && styles.rtl]}>{questionText}</Text>
+                )}
               </Animated.View>
             </Animated.View>
 
@@ -863,6 +1206,40 @@ export default function HomeScreen() {
                             <Text style={[styles.styleBadgeTxt, { color: m.color }]}>{t.common.styles[a.style]}</Text>
                           </View>
                           {a.isOwn && <Text style={styles.ownTag}>{t.common.ownTag}</Text>}
+                          {/* Names only ever appear here, in the post-vote results view —
+                              never during "voting" phase, where answers stay anonymous. */}
+                          {!a.isOwn && a.userId && a.username && (
+                            <View style={[styles.playerFollowGroup, flexRow(isRtl)]}>
+                              <TouchableOpacity
+                                style={[styles.playerLinkRow, flexRow(isRtl)]}
+                                onPress={() => router.push(`/player/${a.userId}`)}
+                                activeOpacity={0.7}
+                              >
+                                <Avatar uri={a.avatarUrl} label={a.username} size={18} />
+                                <Text style={styles.playerLink}>@{a.username}</Text>
+                              </TouchableOpacity>
+                              {currentUser && (() => {
+                                const uid = a.userId as string;
+                                const isFollowing = followingIds.has(uid);
+                                return (
+                                  <TouchableOpacity
+                                    style={[styles.miniFollowBtn, isFollowing && styles.miniFollowBtnOn]}
+                                    onPress={() => handleToggleFollow(uid)}
+                                    disabled={followBusyId === uid}
+                                    activeOpacity={0.85}
+                                  >
+                                    {followBusyId === uid ? (
+                                      <ActivityIndicator size="small" color={isFollowing ? Colors.accent : "#fff"} />
+                                    ) : (
+                                      <Text style={[styles.miniFollowBtnTxt, isFollowing && styles.miniFollowBtnTxtOn]}>
+                                        {isFollowing ? t.player.followingBtn : t.player.followBtn}
+                                      </Text>
+                                    )}
+                                  </TouchableOpacity>
+                                );
+                              })()}
+                            </View>
+                          )}
                         </View>
                         <Text style={[styles.answerTxt, isRtl && styles.rtl]}>{a.text}</Text>
                         <View style={[styles.resultBarRow, flexRow(isRtl)]}>
@@ -884,10 +1261,10 @@ export default function HomeScreen() {
                       styles.playAgainBtn,
                       { backgroundColor: accentColor, shadowColor: accentColor },
                     ]}
-                    onPress={handleReset}
+                    onPress={handleNewRound}
                     activeOpacity={0.85}
                   >
-                    <Text style={styles.playAgainTxt}>{t.solo.playAgain}</Text>
+                    <Text style={styles.playAgainTxt}>{t.common.newRound}</Text>
                   </AnimatedTouchable>
                 </View>
 
@@ -1233,9 +1610,16 @@ const liveBannerStyles = StyleSheet.create({
 
 // ── Profile Banner ─────────────────────────────────────────────
 function ProfileBanner({ lang }: { lang: Lang }) {
-  const router = useRouter();
+  const router      = useRouter();
+  const user        = useAuthStore((s) => s.user);
+  const hasHydrated = useAuthStore((s) => s.hasHydrated);
   const isRtl  = lang === "AR";
   const t = translations[lang];
+
+  // Wait for the persisted session to rehydrate before deciding — otherwise
+  // a logged-in user briefly sees the banner while `user` still reads null.
+  if (!hasHydrated || user) return null;
+
   return (
     <View style={bannerStyles.outer}>
       <View style={bannerStyles.card}>
@@ -1312,6 +1696,7 @@ const styles = StyleSheet.create({
   accentBar:    { position: "absolute", top: 0, left: 0, right: 0, height: 3 },
   qLabel:       { ...Typography.label, color: Colors.accent, textTransform: "uppercase", letterSpacing: 1.5, marginBottom: Spacing.sm, marginTop: 2 },
   qText:        { fontSize: 20, fontWeight: "700", color: Colors.text, lineHeight: 28, letterSpacing: -0.2 },
+  qLoading:     { alignSelf: "flex-start", marginVertical: 6 },
 
   timerRow:   { flexDirection: "row", alignItems: "center", gap: Spacing.sm, marginBottom: Spacing.md },
   timerTrack: { flex: 1, height: 10, backgroundColor: Colors.border, borderRadius: BorderRadius.full, overflow: "hidden", position: "relative" },
@@ -1357,6 +1742,17 @@ const styles = StyleSheet.create({
   styleBadgeEmoji: { fontSize: 13 },
   styleBadgeTxt:   { ...Typography.caption, fontWeight: "600" },
   ownTag:          { ...Typography.caption, color: Colors.accent, fontWeight: "700" },
+  playerFollowGroup: { alignItems: "center", gap: 8 },
+  playerLinkRow:   { alignItems: "center", gap: 4 },
+  playerLink:      { ...Typography.caption, color: Colors.accent, fontWeight: "700", textDecorationLine: "underline" },
+  miniFollowBtn: {
+    minWidth: 74, alignItems: "center", justifyContent: "center",
+    backgroundColor: Colors.accent, borderRadius: BorderRadius.full,
+    paddingHorizontal: 10, paddingVertical: 4,
+  },
+  miniFollowBtnOn: { backgroundColor: Colors.surfaceHigh, borderWidth: 1, borderColor: Colors.accent + "55" },
+  miniFollowBtnTxt: { fontSize: 11, fontWeight: "700", color: "#fff" },
+  miniFollowBtnTxtOn: { color: Colors.accent },
   voteHint:        { ...Typography.caption, color: Colors.muted },
   voteHintHidden:  { opacity: 0 },
   answerTxt:       { ...Typography.body, color: Colors.text, lineHeight: 22 },

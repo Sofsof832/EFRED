@@ -10,13 +10,25 @@ import {
   ActivityIndicator,
   KeyboardAvoidingView,
   Platform,
+  Alert,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { useRouter } from "expo-router";
+import * as ImagePicker from "expo-image-picker";
 import { Colors, Spacing, Typography, BorderRadius } from "../../constants/design";
-import { auth, supabase } from "../../lib/supabase";
-import { useLangStore } from "../../store";
+import { auth, supabase, social } from "../../lib/supabase";
+import { useLangStore, useAuthStore, useProgressStore, computeStreakDays, type AnswerHistoryEntry, type User } from "../../store";
 import { translations, LANGS, type Lang } from "../../lib/i18n";
 import { flexRow } from "../../lib/rtl";
+import { xpForLevel, levelForXP } from "../../lib/leveling";
+import { Avatar } from "../../components/Avatar";
+
+const HISTORY_STYLE_META: Record<string, { emoji: string; color: string }> = {
+  funny:   { emoji: "😂", color: Colors.amber },
+  honest:  { emoji: "💙", color: "#0F766E" },
+  brave:   { emoji: "🔥", color: Colors.red },
+  empathy: { emoji: "🤝", color: Colors.accent },
+};
 
 // ── Types ──────────────────────────────────────────────────────
 type Phase    = "loading" | "auth" | "confirm" | "profile";
@@ -26,7 +38,7 @@ interface UserProfile {
   id:            string;
   username:      string;
   display_name?: string;
-  avatar_url?:   string;
+  avatar_url?:   string | null;
   level?:        number;
   xp?:           number;
   streak_days?:  number;
@@ -34,18 +46,31 @@ interface UserProfile {
   total_wins?:   number;
 }
 
-const xpForLevel = (lvl: number) => (lvl + 1) * 500;
-
 // ── Component ──────────────────────────────────────────────────
 export default function ProfileScreen() {
   const insets = useSafeAreaInsets();
+  const router = useRouter();
   const { lang, setLang } = useLangStore();
   const t = translations[lang];
   const isRtl = lang === "AR";
+  // Stats grid (Level, Streak, Antworten, Wins) and the XP bar all derive
+  // from this one array — never from Supabase — so they can't disagree
+  // with what the answer-history list below actually shows.
+  const answerHistory = useAuthStore((s) => s.answerHistory);
+  const totalScore    = answerHistory.reduce((sum, e) => sum + e.xp, 0);
+  const level         = levelForXP(totalScore);
+  const streakDays    = computeStreakDays(answerHistory);
+  const totalAnswers  = answerHistory.length;
+  const totalWins     = answerHistory.filter((e) => e.won).length;
+  const nextLevelXp   = xpForLevel(level + 1);
 
   const [phase,    setPhase]    = useState<Phase>("loading");
   const [mode,     setMode]     = useState<AuthMode>("login");
   const [profile,  setProfile]  = useState<UserProfile | null>(null);
+  const [followerCount, setFollowerCount]   = useState(0);
+  const [followingCount, setFollowingCount] = useState(0);
+  const [avatarUploading, setAvatarUploading] = useState(false);
+  const [deleting, setDeleting] = useState(false);
 
   const [email,          setEmail]          = useState("");
   const [password,       setPassword]       = useState("");
@@ -87,8 +112,8 @@ export default function ProfileScreen() {
       const data = await auth.getUser();
       if (data) {
         setProfile(data as UserProfile);
+        useAuthStore.getState().setUser(data as User);
         setPhase("profile");
-        animateXP(data as UserProfile);
       } else {
         setPhase("auth");
       }
@@ -97,11 +122,32 @@ export default function ProfileScreen() {
     }
   };
 
-  const animateXP = (p: UserProfile) => {
-    const lvl  = p.level ?? 1;
-    const xp   = p.xp   ?? 0;
-    const next = xpForLevel(lvl);
-    const fill = Math.min(xp / next, 1);
+  // Follower/following counts — same source (social.*) as the public
+  // profile screen, fetched once we know who's logged in.
+  useEffect(() => {
+    let cancelled = false;
+    if (!profile?.id) { setFollowerCount(0); setFollowingCount(0); return; }
+    (async () => {
+      try {
+        const [followers, following] = await Promise.all([
+          social.getFollowers(profile.id),
+          social.getFollowing(profile.id),
+        ]);
+        if (cancelled) return;
+        setFollowerCount(followers);
+        setFollowingCount(following);
+      } catch {
+        // Best-effort; counts just keep their previous values.
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [profile?.id]);
+
+  // Bar fill tracks the local totalScore/level (not Supabase) — re-animates
+  // whenever answerHistory changes, e.g. right after a new answer is added.
+  useEffect(() => {
+    if (phase !== "profile") return;
+    const fill = nextLevelXp > 0 ? Math.min(totalScore / nextLevelXp, 1) : 1;
     xpAnim.setValue(0);
     Animated.timing(xpAnim, {
       toValue: fill,
@@ -109,7 +155,7 @@ export default function ProfileScreen() {
       delay: 200,
       useNativeDriver: false,
     }).start();
-  };
+  }, [phase, level, totalScore, nextLevelXp]);
 
   // ── Auth actions ────────────────────────────────────────────
   const handleLogin = async () => {
@@ -150,10 +196,70 @@ export default function ProfileScreen() {
 
   const handleLogout = async () => {
     await auth.signOut();
+    useAuthStore.getState().setUser(null);
     setEmail("");
     setPassword("");
     setUsername("");
     setMode("login");
+  };
+
+  // ── Avatar upload ────────────────────────────────────────────
+  const handlePickAvatar = async () => {
+    if (!profile?.id || avatarUploading) return;
+    try {
+      const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
+      if (!perm.granted) return;
+
+      const result = await ImagePicker.launchImageLibraryAsync({
+        mediaTypes: ImagePicker.MediaTypeOptions.Images,
+        allowsEditing: true,
+        aspect: [1, 1],
+        quality: 0.7,
+        base64: true,
+      });
+      if (result.canceled) return;
+      const base64 = result.assets?.[0]?.base64;
+      if (!base64) return;
+
+      setAvatarUploading(true);
+      const url = await auth.uploadAvatar(profile.id, base64);
+      setProfile((prev) => (prev ? { ...prev, avatar_url: url } : prev));
+      const current = useAuthStore.getState().user;
+      if (current) useAuthStore.getState().setUser({ ...current, avatar_url: url });
+    } catch {
+      Alert.alert(t.profile.avatarUploadFailedMsg);
+    } finally {
+      setAvatarUploading(false);
+    }
+  };
+
+  // ── Delete account ───────────────────────────────────────────
+  const handleDeleteAccount = () => {
+    Alert.alert(
+      t.profile.deleteAccountConfirmTitle,
+      t.profile.deleteAccountConfirmMsg,
+      [
+        { text: t.profile.deleteAccountCancelBtn, style: "cancel" },
+        {
+          text: t.profile.deleteAccountConfirmBtn,
+          style: "destructive",
+          onPress: async () => {
+            setDeleting(true);
+            try {
+              await auth.deleteAccount();
+              await auth.signOut();
+              useAuthStore.getState().resetAuth();
+              useProgressStore.getState().reset();
+              router.replace("/onboarding");
+            } catch {
+              Alert.alert(t.profile.deleteAccountConfirmTitle, t.profile.deleteAccountFailedMsg);
+            } finally {
+              setDeleting(false);
+            }
+          },
+        },
+      ]
+    );
   };
 
   const switchMode = (m: AuthMode) => {
@@ -332,14 +438,9 @@ export default function ProfileScreen() {
   }
 
   // ── Render: profile ────────────────────────────────────────
-  const p       = profile!;
-  const lvl     = p.level        ?? 1;
-  const xp      = p.xp           ?? 0;
-  const next    = xpForLevel(lvl);
-  const streak  = p.streak_days  ?? 0;
-  const answers = p.total_answers ?? 0;
-  const wins    = p.total_wins   ?? 0;
-  const initial = (p.display_name ?? p.username ?? "?")[0].toUpperCase();
+  // Identity (name/handle/avatar) still comes from Supabase (`p`); every
+  // stat below comes from the local answerHistory computed above.
+  const p = profile!;
 
   const xpWidth = xpAnim.interpolate({
     inputRange:  [0, 1],
@@ -354,31 +455,49 @@ export default function ProfileScreen() {
     >
       {/* ── Avatar + identity ─────────────────────────────── */}
       <View style={styles.avatarSection}>
-        <View style={styles.avatarRing}>
+        <TouchableOpacity style={styles.avatarRing} onPress={handlePickAvatar} activeOpacity={0.8} disabled={avatarUploading}>
           <View style={styles.avatarCircle}>
-            <Text style={styles.avatarInitial}>{initial}</Text>
+            <Avatar uri={p.avatar_url} label={p.display_name ?? p.username} size={80} />
+            {avatarUploading && (
+              <View style={styles.avatarUploadOverlay}>
+                <ActivityIndicator color="#fff" />
+              </View>
+            )}
           </View>
-        </View>
+          <View style={styles.avatarEditBadge}>
+            <Text style={styles.avatarEditIcon}>📷</Text>
+          </View>
+        </TouchableOpacity>
         <Text style={styles.displayName}>{p.display_name ?? p.username}</Text>
         <Text style={styles.handle}>@{p.username}</Text>
+        <Text style={[styles.followCounts, isRtl && styles.rtl]}>
+          {followerCount} {t.player.followersLabel} · {followingCount} {t.player.followingLabel}
+        </Text>
       </View>
 
       {/* ── Level + XP bar ───────────────────────────────── */}
       <View style={styles.xpCard}>
         <View style={[styles.xpHeader, flexRow(isRtl)]}>
-          <View style={[styles.levelBadge, flexRow(isRtl)]}>
-            <Text style={styles.levelIcon}>⚡</Text>
-            <Text style={styles.levelTxt}>Level {lvl}</Text>
+          <View style={[styles.levelRow, flexRow(isRtl)]}>
+            <View style={[styles.levelBadge, flexRow(isRtl)]}>
+              <Text style={styles.levelIcon}>⚡</Text>
+              <Text style={styles.levelTxt}>Level {level}</Text>
+            </View>
+            <View style={[styles.scoreBadge, flexRow(isRtl)]}>
+              <Text style={styles.scoreIcon}>🏆</Text>
+              <Text style={styles.scoreTxt}>{totalScore.toLocaleString()}</Text>
+              <Text style={styles.scoreLbl}>{t.profile.totalScore}</Text>
+            </View>
           </View>
           <Text style={styles.xpNumbers}>
-            {xp.toLocaleString()} / {next.toLocaleString()} XP
+            {totalScore.toLocaleString()} / {nextLevelXp.toLocaleString()} XP
           </Text>
         </View>
         <View style={styles.xpTrack}>
           <Animated.View style={[styles.xpFill, { width: xpWidth }]} />
         </View>
         <Text style={[styles.xpHint, isRtl && styles.rtl]}>
-          {t.profile.xpHint(next - xp, lvl + 1)}
+          {t.profile.xpHint(nextLevelXp - totalScore, level + 1)}
         </Text>
       </View>
 
@@ -386,34 +505,87 @@ export default function ProfileScreen() {
       <View style={styles.statsGrid}>
         <View style={[styles.statCard, styles.statCardAccent]}>
           <Text style={styles.statIcon}>🏆</Text>
-          <Text style={styles.statVal}>{lvl}</Text>
+          <Text style={styles.statVal}>{level}</Text>
           <Text style={styles.statLbl}>Level</Text>
         </View>
 
-        <View style={[styles.statCard, streak > 0 && styles.statCardAmber]}>
+        <View style={[styles.statCard, streakDays > 0 && styles.statCardAmber]}>
           <Text style={styles.statIcon}>🔥</Text>
-          <Text style={[styles.statVal, streak > 0 && styles.statValAmber]}>{streak}</Text>
+          <Text style={[styles.statVal, streakDays > 0 && styles.statValAmber]}>{streakDays}</Text>
           <Text style={styles.statLbl}>
-            {streak === 1 ? t.profile.streakSingular : t.profile.streakPlural}
+            {streakDays === 1 ? t.profile.streakSingular : t.profile.streakPlural}
           </Text>
         </View>
 
         <View style={styles.statCard}>
           <Text style={styles.statIcon}>💬</Text>
-          <Text style={styles.statVal}>{answers}</Text>
+          <Text style={styles.statVal}>{totalAnswers}</Text>
           <Text style={styles.statLbl}>{t.profile.answersLabel}</Text>
         </View>
 
         <View style={styles.statCard}>
           <Text style={styles.statIcon}>⭐</Text>
-          <Text style={styles.statVal}>{wins}</Text>
+          <Text style={styles.statVal}>{totalWins}</Text>
           <Text style={styles.statLbl}>{t.profile.winsLabel}</Text>
         </View>
+      </View>
+
+      {/* ── Answer history ───────────────────────────────── */}
+      <View style={styles.historySection}>
+        <Text style={[styles.sectionTitle, isRtl && styles.rtl]}>{t.profile.historyTitle}</Text>
+
+        {answerHistory.length === 0 ? (
+          <View style={styles.historyEmptyCard}>
+            <Text style={[styles.historyEmptyTxt, isRtl && styles.rtl]}>{t.profile.historyEmpty}</Text>
+          </View>
+        ) : (
+          answerHistory.slice(0, 20).map((entry: AnswerHistoryEntry, i: number) => {
+            const meta = HISTORY_STYLE_META[entry.style] ?? { emoji: "💭", color: Colors.muted };
+            const styleLabel = (t.common.styles as Record<string, string>)[entry.style] ?? entry.style;
+            const dateLabel = new Date(entry.date).toLocaleDateString(
+              lang === "AR" ? "ar" : lang === "DE" ? "de" : "en",
+              { day: "2-digit", month: "short" }
+            );
+            return (
+              <View key={`${entry.date}-${i}`} style={styles.historyCard}>
+                <Text style={[styles.historyQuestion, isRtl && styles.rtl]} numberOfLines={2}>
+                  {entry.question}
+                </Text>
+                <Text style={[styles.historyAnswer, isRtl && styles.rtl]} numberOfLines={3}>
+                  {entry.answer}
+                </Text>
+                <View style={[styles.historyMetaRow, flexRow(isRtl)]}>
+                  <View style={[styles.historyStyleBadge, { backgroundColor: meta.color + "22" }]}>
+                    <Text style={styles.historyStyleEmoji}>{meta.emoji}</Text>
+                    <Text style={[styles.historyStyleTxt, { color: meta.color }]}>{styleLabel}</Text>
+                  </View>
+                  <View style={[styles.historyMetaRight, flexRow(isRtl)]}>
+                    {entry.won && <Text style={styles.historyTrophy}>🏆</Text>}
+                    <Text style={styles.historyDate}>{dateLabel}</Text>
+                  </View>
+                </View>
+              </View>
+            );
+          })
+        )}
       </View>
 
       {/* ── Logout ───────────────────────────────────────── */}
       <TouchableOpacity style={styles.logoutBtn} onPress={handleLogout} activeOpacity={0.8}>
         <Text style={styles.logoutTxt}>{t.profile.logout}</Text>
+      </TouchableOpacity>
+
+      {/* ── Delete account ──────────────────────────────────── */}
+      <TouchableOpacity
+        style={styles.deleteBtn}
+        onPress={handleDeleteAccount}
+        activeOpacity={0.7}
+        disabled={deleting}
+      >
+        {deleting
+          ? <ActivityIndicator size="small" color={Colors.red} />
+          : <Text style={styles.deleteBtnTxt}>{t.profile.deleteAccountBtn}</Text>
+        }
       </TouchableOpacity>
     </ScrollView>
   );
@@ -471,16 +643,24 @@ const styles = StyleSheet.create({
 
   avatarSection: { alignItems: "center", gap: Spacing.sm, paddingVertical: Spacing.md },
   avatarRing:    { width: 92, height: 92, borderRadius: 46, padding: 3, backgroundColor: Colors.accent, justifyContent: "center", alignItems: "center", shadowColor: Colors.accent, shadowOffset: { width: 0, height: 8 }, shadowOpacity: 0.4, shadowRadius: 20, elevation: 8 },
-  avatarCircle:  { width: 86, height: 86, borderRadius: 43, backgroundColor: Colors.surfaceHigh, justifyContent: "center", alignItems: "center" },
-  avatarInitial: { fontSize: 36, fontWeight: "900", color: Colors.text },
+  avatarCircle:  { width: 86, height: 86, borderRadius: 43, backgroundColor: Colors.surfaceHigh, justifyContent: "center", alignItems: "center", overflow: "hidden" },
+  avatarUploadOverlay: { ...StyleSheet.absoluteFillObject, backgroundColor: "rgba(0,0,0,0.45)", justifyContent: "center", alignItems: "center" },
+  avatarEditBadge: { position: "absolute", bottom: -2, right: -2, width: 28, height: 28, borderRadius: 14, backgroundColor: Colors.accent, borderWidth: 2, borderColor: Colors.bg, justifyContent: "center", alignItems: "center" },
+  avatarEditIcon:  { fontSize: 12 },
   displayName:   { fontSize: 24, fontWeight: "800", color: Colors.text, letterSpacing: -0.5 },
   handle:        { ...Typography.body, color: Colors.muted },
+  followCounts:  { ...Typography.body, color: Colors.sub, fontWeight: "600", marginTop: 2 },
 
   xpCard:    { backgroundColor: Colors.surface, borderRadius: BorderRadius.xl, padding: Spacing.lg, borderWidth: 1, borderColor: Colors.border, gap: Spacing.sm },
-  xpHeader:  { flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
+  xpHeader:  { flexDirection: "row", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 6 },
+  levelRow:  { flexDirection: "row", alignItems: "center", gap: 8, flexWrap: "wrap" },
   levelBadge:{ flexDirection: "row", alignItems: "center", gap: 6, backgroundColor: Colors.accentDim, borderRadius: BorderRadius.full, paddingHorizontal: 12, paddingVertical: 5, borderWidth: 1, borderColor: Colors.accent + "55" },
   levelIcon: { fontSize: 14 },
   levelTxt:  { fontSize: 14, fontWeight: "800", color: Colors.accent },
+  scoreBadge:{ flexDirection: "row", alignItems: "center", gap: 5, backgroundColor: Colors.amberDim, borderRadius: BorderRadius.full, paddingHorizontal: 12, paddingVertical: 5, borderWidth: 1, borderColor: Colors.amber + "55" },
+  scoreIcon: { fontSize: 13 },
+  scoreTxt:  { fontSize: 14, fontWeight: "800", color: Colors.amber },
+  scoreLbl:  { fontSize: 11, fontWeight: "600", color: Colors.amber, opacity: 0.85 },
   xpNumbers: { ...Typography.caption, color: Colors.muted, fontWeight: "600" },
   xpTrack:   { height: 8, backgroundColor: Colors.surfaceHigh, borderRadius: BorderRadius.full, overflow: "hidden" },
   xpFill:    { height: "100%", backgroundColor: Colors.accent, borderRadius: BorderRadius.full, shadowColor: Colors.accent, shadowOffset: { width: 0, height: 0 }, shadowOpacity: 0.6, shadowRadius: 6 },
@@ -495,6 +675,24 @@ const styles = StyleSheet.create({
   statValAmber:{ color: Colors.amber },
   statLbl:   { ...Typography.caption, color: Colors.muted, textAlign: "center" },
 
+  sectionTitle:      { ...Typography.label, color: Colors.muted, textTransform: "uppercase", letterSpacing: 1.2, marginBottom: Spacing.sm },
+  historySection:    {},
+  historyEmptyCard:  { backgroundColor: Colors.surface, borderRadius: BorderRadius.xl, borderWidth: 1, borderColor: Colors.border, padding: Spacing.lg, alignItems: "center" },
+  historyEmptyTxt:   { ...Typography.body, color: Colors.muted, textAlign: "center" },
+  historyCard:       { backgroundColor: Colors.surface, borderRadius: BorderRadius.lg, borderWidth: 1, borderColor: Colors.border, padding: Spacing.md, marginBottom: Spacing.sm, gap: 6 },
+  historyQuestion:   { ...Typography.caption, color: Colors.muted },
+  historyAnswer:     { ...Typography.body, color: Colors.text, fontWeight: "700", lineHeight: 20 },
+  historyMetaRow:    { flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginTop: 2 },
+  historyStyleBadge: { flexDirection: "row", alignItems: "center", gap: 4, borderRadius: BorderRadius.full, paddingHorizontal: 8, paddingVertical: 3 },
+  historyStyleEmoji: { fontSize: 12 },
+  historyStyleTxt:   { fontSize: 11, fontWeight: "700" },
+  historyMetaRight:  { flexDirection: "row", alignItems: "center", gap: 6 },
+  historyDate:       { ...Typography.caption, color: Colors.muted },
+  historyTrophy:     { fontSize: 14 },
+
   logoutBtn: { backgroundColor: Colors.redDim, borderRadius: BorderRadius.lg, paddingVertical: 14, alignItems: "center", borderWidth: 1, borderColor: Colors.red + "44", marginTop: Spacing.sm },
   logoutTxt: { ...Typography.button, color: Colors.red },
+
+  deleteBtn:    { paddingVertical: 14, alignItems: "center", marginTop: Spacing.xs },
+  deleteBtnTxt: { ...Typography.caption, color: Colors.red, opacity: 0.7, fontWeight: "600" },
 });
