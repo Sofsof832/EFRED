@@ -7,7 +7,7 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import { Colors } from "../constants/design";
 import { ONBOARDED_KEY } from "./onboarding";
 import { supabase, auth } from "../lib/supabase";
-import { useAuthStore, type User } from "../store";
+import { useAuthStore, useProgressStore, type User } from "../store";
 
 // Kept dependency-free (no Colors/theme import) so it still renders even if
 // something else in the startup chain is what's broken.
@@ -63,10 +63,24 @@ function RootLayout() {
   // first — screens like ProfileBanner in app/(tabs)/index.tsx read from
   // this store and must never see a stale/never-set null while logged in.
   useEffect(() => {
+    // Supabase is the single source of truth for xp/level/streak_days —
+    // every path that resolves a session (cold start via getSession() below,
+    // or a later SIGNED_IN/TOKEN_REFRESHED/etc. via onAuthStateChange) reseeds
+    // useProgressStore from the DB row here, so this device's copy can never
+    // drift from what useAuthStore/profile.tsx/index.tsx all read afterward.
     const syncUser = async () => {
       try {
         const data = await auth.getUser();
         useAuthStore.getState().setUser(data as User | null);
+        if (data) {
+          useProgressStore.getState().setFromDB(
+            data.xp,
+            data.level,
+            data.streak_days,
+            data.total_answers,
+            data.streak_last ?? null
+          );
+        }
       } catch {
         useAuthStore.getState().setUser(null);
       }

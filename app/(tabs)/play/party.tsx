@@ -110,6 +110,7 @@ async function refetchAnswers() {
       (rows ?? []).map((r: any) => ({
         id: r.id,
         user_id: r.user_id,
+        guest_name: r.guest_name ?? null,
         text: r.text,
         style: r.style,
         vote_count: r.vote_count ?? 0,
@@ -136,6 +137,7 @@ export default function PartyScreen() {
 
   const [phase,      setPhase]      = useState<Phase>("entry");
   const [joinInput,  setJoinInput]  = useState("");
+  const [guestName,  setGuestName]  = useState("");
   const [busy,       setBusy]       = useState(false);
   const [style,      setStyle]      = useState<Style | null>(null);
   const [input,      setInput]      = useState("");
@@ -150,7 +152,23 @@ export default function PartyScreen() {
 
   const myAnswerId = useRef<string | null>(null);
   const lastRoundNumberRef = useRef<number | null>(null);
-  const autoClosedRoundRef = useRef<number | null>(null);
+  // close_round advances rooms.question_id to the *next* round's question
+  // in the same write that advances round_number/phase, and the realtime
+  // onRoomUpdate delivers both at once — so by the time a round-end is
+  // detected, useRoomStore's room.question_id is already the NEXT
+  // question, not the one that was just voted on. This ref tracks "the
+  // question this client is actually playing" independent of that store
+  // update: set on join (enterRoom) and only ever advanced again when a
+  // new round visibly starts for this client (applyNewRound) — so it
+  // stays correct for the whole scoreboard window in between.
+  const activeQuestionIdRef = useRef<string | null>(null);
+  // Set right after the host applies a round-end result directly from
+  // close_round's response (see handleNextRound/applyRoundEnd) — tells the
+  // round-change effect below to skip re-deriving (and re-animating) a
+  // result the host already has. Left false if that direct call never
+  // completed, so the effect's fetch-based path (same one every non-host
+  // client uses) is still the fallback.
+  const hostAppliedRoundEndRef = useRef(false);
   const revealTimeoutsRef = useRef<ReturnType<typeof setTimeout>[]>([]);
   const shimmerLoopRef = useRef<Animated.CompositeAnimation | null>(null);
   const waveLoopsRef = useRef<Animated.CompositeAnimation[]>([]);
@@ -232,37 +250,72 @@ export default function PartyScreen() {
     }
   }, [room?.phase, phase]);
 
-  // ── Round advanced or game ended — everyone reacts the same way,
-  // regardless of whether they were still answering, still voting, or
-  // already waiting. The round that just ended is computed from whatever
-  // is still in `answers` (not cleared until "Continue" is tapped).
-  useEffect(() => {
-    if (!room) return;
-    if (lastRoundNumberRef.current === null) {
-      lastRoundNumberRef.current = room.round_number;
-      return;
-    }
-    const roundChanged = room.round_number !== lastRoundNumberRef.current;
-    const justEnded = room.phase === "ended" && phase !== "scoreboard";
-    if (!roundChanged && !justEnded) return;
-
-    lastRoundNumberRef.current = room.round_number;
+  // ── Resolves a round's outcome and shows it — the single place win/tie
+  // is decided, for every client. Never recomputed from local vote_count
+  // (that's what let host and non-host clients disagree — a vote landing
+  // via realtime on one device a moment later than another meant they
+  // could each compute a different "leader" at the instant the round
+  // closed). close_round (room-actions/index.ts) is the only thing that
+  // ever sets is_winner, and always fetches the same rows everyone else
+  // does — so:
+  //   - the host, which gets close_round's response directly, passes the
+  //     server's own winnerIds/isTie straight through (see handleNextRound)
+  //   - everyone else passes null/null, and winners/isTie are derived from
+  //     is_winner on this fresh fetch instead
+  // Both paths still fetch the full answer list (winners *and* losers,
+  // with authoritative vote_count) since close_round's response itself
+  // only contains winner ids/votes, not the full room for the loser-rank
+  // reveal.
+  const applyRoundEnd = async (winnerIds: Set<string> | null, isTieOverride: boolean | null) => {
     stopTimer();
+    const currentRoom = useRoomStore.getState().room;
+    // The room this client is playing hasn't changed, but its question_id
+    // has already moved on to the *next* round by now (see
+    // activeQuestionIdRef above) — use the ref, not room.question_id, or
+    // this fetches the wrong round's answers entirely.
+    const endedQuestionId = activeQuestionIdRef.current;
+    if (!currentRoom || !endedQuestionId) return;
 
-    // Every answer tied for the top vote count is a winner, not just
-    // whichever one happens to sort first — a 2+ way tie shows all of
-    // them instead of silently picking one.
-    const ending = useGameStore.getState().answers;
-    const maxVotes = ending.reduce((max, a) => Math.max(max, a.vote_count ?? 0), 0);
-    const topAnswers = maxVotes > 0 ? ending.filter((a) => (a.vote_count ?? 0) === maxVotes) : [];
-    const isTie = topAnswers.length > 1;
+    let ending: Answer[] = useGameStore.getState().answers;
+    try {
+      const rows = await answersApi.getForQuestion(endedQuestionId, currentRoom.id);
+      ending = (rows ?? []).map((r: any) => ({
+        id: r.id,
+        user_id: r.user_id,
+        guest_name: r.guest_name ?? null,
+        text: r.text,
+        style: r.style,
+        vote_count: r.vote_count ?? 0,
+        is_winner: r.is_winner ?? false,
+        users: r.users ?? undefined,
+      }));
+      setAnswers(ending);
+    } catch {
+      // Best-effort — fall back to whatever's already cached. Still never
+      // recomputes win/tie from vote_count: if winnerIds came from the
+      // host's close_round response, that's still authoritative even
+      // without a fresh fetch; otherwise is_winner on the stale cache is
+      // still a server-set flag, just possibly a round behind.
+    }
+
+    const topAnswers = winnerIds ? ending.filter((a) => winnerIds.has(a.id)) : ending.filter((a) => a.is_winner);
+    const isTie = isTieOverride ?? topAnswers.length > 1;
+
+    console.log("[applyRoundEnd]", {
+      isHost,
+      winnerIdsFromResponse: winnerIds ? Array.from(winnerIds) : null,
+      isTieOverride,
+      fetchedAnswers: ending.map((a) => ({ id: a.id, vote_count: a.vote_count, is_winner: a.is_winner })),
+      decidedIsTie: isTie,
+      decidedWinnerIds: topAnswers.map((a) => a.id),
+    });
 
     setRoundResult({
       isTie,
       winners: topAnswers.map((w) => ({
         answerId: w.id,
         text: w.text,
-        name: w.users?.username ?? null,
+        name: w.users?.username ?? (w.user_id == null ? (w.guest_name?.trim() || t.party.guestLabel) : null),
         votes: w.vote_count ?? 0,
         style: (w.style as Style) ?? "honest",
         isMine: w.id === myAnswerId.current,
@@ -276,29 +329,38 @@ export default function PartyScreen() {
     refetchParticipants();
     setPhase("scoreboard");
     startReveal(topAnswers, ending);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [room?.round_number, room?.phase]);
+  };
 
-  // ── Host only: once every participant has voted, close the round
-  // automatically instead of waiting for a manual tap. Votes aren't
-  // tracked per-voter on the client, so this approximates "everyone
-  // voted" as total votes-cast >= participant count; the manual
-  // "Abstimmung beenden" button above covers any case this misses (e.g.
-  // a participant who never votes). autoClosedRoundRef guards against
-  // firing more than once for the same round while waiting for the
-  // server's round-change to come back over realtime.
+  // ── Round advanced or game ended — everyone reacts the same way,
+  // regardless of whether they were still answering, still voting, or
+  // already waiting.
   useEffect(() => {
-    if (!isHost || !room || phase !== "voting" || busy) return;
-    if (participants.length <= 1) return;
-    if (autoClosedRoundRef.current === room.round_number) return;
+    if (!room) return;
+    if (lastRoundNumberRef.current === null) {
+      lastRoundNumberRef.current = room.round_number;
+      return;
+    }
+    const roundChanged = room.round_number !== lastRoundNumberRef.current;
+    const justEnded = room.phase === "ended" && phase !== "scoreboard";
+    if (!roundChanged && !justEnded) return;
 
-    const totalVotes = answers.reduce((sum, a) => sum + (a.vote_count ?? 0), 0);
-    if (totalVotes < participants.length) return;
+    lastRoundNumberRef.current = room.round_number;
 
-    autoClosedRoundRef.current = room.round_number;
-    handleNextRound();
+    // The host already resolved (and is showing) this round's result
+    // directly from close_round's response — skip re-deriving it here so
+    // the reveal animation doesn't restart out from under them. Only
+    // falls through for the host if that direct call never completed
+    // (e.g. a network hiccup on the response), in which case this is the
+    // same fetch-based fallback every other client already uses.
+    if (isHost && hostAppliedRoundEndRef.current) {
+      hostAppliedRoundEndRef.current = false;
+      return;
+    }
+    hostAppliedRoundEndRef.current = false;
+
+    applyRoundEnd(null, null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [answers, participants.length, phase, isHost, room?.round_number, busy]);
+  }, [room?.round_number, room?.phase, isHost]);
 
   // ── Results reveal: countdown -> ranking -> finale -> done ──────
   // Cancels any in-flight timers/loops from a previous reveal (defensive —
@@ -512,16 +574,11 @@ export default function PartyScreen() {
   };
 
   // ── Room actions ───────────────────────────────────────────────
-  const requireLogin = () => {
-    if (currentUser) return true;
-    Alert.alert(t.party.notLoggedInTitle, t.party.notLoggedInMsg);
-    return false;
-  };
-
   const enterRoom = (roomRow: Room, host: boolean) => {
     setRoom(roomRow);
     setIsHost(host);
     lastRoundNumberRef.current = roomRow.round_number;
+    activeQuestionIdRef.current = roomRow.question_id ?? null;
     refetchParticipants();
 
     const channel = roomsApi.subscribeToRoom(roomRow.id, {
@@ -562,18 +619,22 @@ export default function PartyScreen() {
 
   const handleJoin = async () => {
     const code = joinInput.trim().toUpperCase();
+    const trimmedGuestName = guestName.trim();
     console.log("[Party] handleJoin called", { code, userId: currentUser?.id ?? null, busy });
 
     if (code.length < 6) {
       Alert.alert(t.party.invalidCodeTitle, t.party.invalidCodeMsg);
       return;
     }
-    if (!requireLogin() || busy) return;
+    // No account required to join (unlike create) — a guest just needs a
+    // nickname; see supabase/functions/room-actions/index.ts join_room.
+    if (!currentUser && !trimmedGuestName) return;
+    if (busy) return;
     setBusy(true);
     try {
-      const roomRow = await roomsApi.join(code);
+      const roomRow = await roomsApi.join(code, currentUser ? undefined : trimmedGuestName);
       console.log("[Party] joined room", roomRow?.id, roomRow?.code);
-      enterRoom(roomRow as Room, roomRow.host_id === currentUser!.id);
+      enterRoom(roomRow as Room, roomRow.host_id === currentUser?.id);
     } catch (err) {
       console.error("[Party] handleJoin failed:", err);
       Alert.alert(t.party.invalidCodeTitle, t.party.invalidCodeMsg);
@@ -617,6 +678,7 @@ export default function PartyScreen() {
           style: chosenStyle,
           language: lang.toLowerCase(),
           room_id: currentRoom.id,
+          guest_name: currentUser ? undefined : guestName.trim() || undefined,
         });
         myAnswerId.current = real.id;
         if (!timedOut) {
@@ -659,11 +721,30 @@ export default function PartyScreen() {
     if (!room || busy) return;
     setBusy(true);
     try {
-      await roomsApi.closeRound(room.id);
-      // Realtime onRoomUpdate + the round-change effect above handle the
-      // transition for every client, host included.
+      const result = await roomsApi.closeRound(room.id);
+      if (result.already_closed) {
+        // Lost the server-side claim (room-actions/index.ts close_round's
+        // atomic phase='scoring' guard) — someone/something else already
+        // closed this round. Leave hostAppliedRoundEndRef false so the
+        // round-change effect below resolves it the normal way, from the
+        // realtime phase update, same as any non-host client.
+        return;
+      }
+      // Realtime onRoomUpdate still drives round_number/phase for every
+      // client, but the winner/tie *decision* comes only from this
+      // response — never recomputed from local vote counts, which is what
+      // let host and non-host clients disagree in the first place.
+      hostAppliedRoundEndRef.current = true;
+      await applyRoundEnd(
+        new Set((result.winners ?? []).map((w: { id: string }) => w.id)),
+        !!result.is_tie
+      );
     } catch {
-      // Best-effort — host can just tap again.
+      // Best-effort — host can just tap again. Leave
+      // hostAppliedRoundEndRef false: if close_round actually succeeded
+      // server-side but this client never saw the response, the
+      // round-change effect still picks up the transition and resolves it
+      // the same way every other client does.
     } finally {
       setBusy(false);
     }
@@ -679,6 +760,10 @@ export default function PartyScreen() {
     setRevealStage("done");
     resetRound();
     myAnswerId.current = null;
+    // room.question_id already advanced to this round back when
+    // close_round ran — only now is it correct to start treating it as
+    // "the question currently being played" (see activeQuestionIdRef).
+    activeQuestionIdRef.current = useRoomStore.getState().room?.question_id ?? null;
     setRoundResult(null);
     setStyle(null);
     setInput("");
@@ -699,7 +784,6 @@ export default function PartyScreen() {
     leaveRoom();
     resetRound();
     lastRoundNumberRef.current = null;
-    autoClosedRoundRef.current = null;
     myAnswerId.current = null;
     setRoundResult(null);
     setPhase("entry");
@@ -791,6 +875,20 @@ export default function PartyScreen() {
               </View>
 
               {/* Join */}
+              {/* Not logged in: a guest nickname is required before the
+                  code input — see room-actions/index.ts join_room, which
+                  now allows joining without an account. */}
+              {!currentUser && (
+                <TextInput
+                  style={[styles.guestNameInput, isRtl && styles.rtl]}
+                  placeholder={t.party.guestNamePlaceholder}
+                  placeholderTextColor={Colors.muted}
+                  value={guestName}
+                  onChangeText={(text) => setGuestName(text.slice(0, 20))}
+                  maxLength={20}
+                />
+              )}
+
               <View style={[styles.joinRow, flexRow(isRtl)]}>
                 <TextInput
                   style={[styles.codeInput, isRtl && styles.rtl]}
@@ -802,9 +900,12 @@ export default function PartyScreen() {
                   maxLength={6}
                 />
                 <TouchableOpacity
-                  style={[styles.joinBtn, (joinInput.trim().length < 6 || busy) && styles.joinBtnOff]}
+                  style={[
+                    styles.joinBtn,
+                    (joinInput.trim().length < 6 || busy || (!currentUser && !guestName.trim())) && styles.joinBtnOff,
+                  ]}
                   onPress={handleJoin}
-                  disabled={joinInput.trim().length < 6 || busy}
+                  disabled={joinInput.trim().length < 6 || busy || (!currentUser && !guestName.trim())}
                   activeOpacity={0.85}
                 >
                   <Text style={styles.joinBtnTxt}>{t.party.join}</Text>
@@ -930,7 +1031,8 @@ export default function PartyScreen() {
 
           {/* ════════════════════════════════════════════════
               PHASE: VOTING — real answers for this room+question,
-              synced via realtime; names stay anonymous throughout.
+              synced via realtime; registered players stay anonymous
+              ("Spieler N"), guests are shown their own guest_name.
           ════════════════════════════════════════════════ */}
           {phase === "voting" && (
             <View>
@@ -941,7 +1043,15 @@ export default function PartyScreen() {
                 const isVoted = votedAnswerId === a.id;
                 const styleKey = ((a.style as Style) ?? "honest");
                 const m = STYLE_META.find((s) => s.key === styleKey) ?? STYLE_META[1];
-                const anonLabel = isOwn ? t.common.ownTag : t.party.playerLabel(idx + 1);
+                // Guests have no persistent user_id, so unlike other real
+                // players (who stay anonymous as "Spieler N" during
+                // voting), a guest's own chosen guest_name is shown instead
+                // — it's the only identity they have at all.
+                const anonLabel = isOwn
+                  ? t.common.ownTag
+                  : a.user_id == null
+                    ? (a.guest_name?.trim() || t.party.guestLabel)
+                    : t.party.playerLabel(idx + 1);
 
                 return (
                   <TouchableOpacity key={a.id}
@@ -1056,7 +1166,7 @@ export default function PartyScreen() {
                     </View>
                   )}
 
-                  {roundResult.winners.map((w) => (
+                  {roundResult.winners.map((w, i) => (
                     <View key={w.answerId} style={styles.winnerCardWrap}>
                       <View
                         style={[
@@ -1070,7 +1180,14 @@ export default function PartyScreen() {
                             🏆
                           </Animated.Text>
                         )}
-                        <Text style={styles.winnerLabel}>{roundResult.isTie ? "🤝" : "🏆"} {w.name ?? t.common.ownTag}</Text>
+                        {/* w.name is only ever a registered user's username
+                            (answers has no guest identity to join back to a
+                            guest_name) — for anyone else, incl. guests,
+                            fall back to the same anonymous "Player N" label
+                            voting already uses, never the "Du" own-tag. */}
+                        <Text style={styles.winnerLabel}>
+                          {roundResult.isTie ? "🤝" : "🏆"} {w.isMine ? t.common.ownTag : (w.name ?? t.party.playerLabel(i + 1))}
+                        </Text>
                         <Text style={styles.winnerTxt}>{w.text}</Text>
                         <Text style={styles.winnerVotes}>❤️ {w.votes}</Text>
                         {!roundResult.isTie && revealStage === "finale" && (
@@ -1273,6 +1390,7 @@ const styles = StyleSheet.create({
   dividerRow:  { flexDirection: "row", alignItems: "center", gap: Spacing.sm, marginBottom: Spacing.lg },
   dividerLine: { flex: 1, height: 1, backgroundColor: Colors.border },
   dividerTxt:  { ...Typography.caption, color: Colors.muted },
+  guestNameInput: { backgroundColor: Colors.surface, borderRadius: BorderRadius.lg, borderWidth: 1, borderColor: Colors.border, paddingHorizontal: Spacing.md, paddingVertical: 14, ...Typography.body, color: Colors.text, marginBottom: Spacing.sm },
   joinRow:     { flexDirection: "row", gap: Spacing.sm },
   codeInput:   { flex: 1, backgroundColor: Colors.surface, borderRadius: BorderRadius.lg, borderWidth: 1, borderColor: Colors.border, paddingHorizontal: Spacing.md, paddingVertical: 14, ...Typography.h2, color: Colors.text, letterSpacing: 4 },
   joinBtn:     { backgroundColor: Colors.surface, borderRadius: BorderRadius.lg, paddingHorizontal: Spacing.md, justifyContent: "center", borderWidth: 1, borderColor: Colors.accent },

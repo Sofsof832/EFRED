@@ -473,10 +473,27 @@ export default function HomeScreen() {
   };
 
   // ── Best-effort sync to Supabase — local UI never waits on these ──
-  const syncXPToBackend = async (amount: number) => {
+  // After the RPC commits, re-fetch the user's row and reconcile
+  // useProgressStore with it — the RPC's own award_xp_event (see
+  // supabase/sql/security_fix_xp_votes.sql) is the actual source of truth
+  // for the amount awarded, and can round/cap differently than the local
+  // addXP(10/25/100) optimistic update, so this is what keeps the device
+  // store from drifting out of sync with users.xp/level/streak_days.
+  const syncXPToBackend = async (eventType: "answer" | "vote" | "win") => {
     try {
       const { data: { user } } = await supabase.auth.getUser();
-      if (user) await auth.awardXP(user.id, amount);
+      if (!user) return;
+      await auth.awardXP(eventType);
+      const fresh = await auth.getUser();
+      if (fresh) {
+        useProgressStore.getState().setFromDB(
+          fresh.xp,
+          fresh.level,
+          fresh.streak_days,
+          fresh.total_answers,
+          fresh.streak_last ?? null
+        );
+      }
     } catch {
       // Local useProgressStore already reflects the XP; server sync is best-effort.
     }
@@ -541,6 +558,16 @@ export default function HomeScreen() {
       }
     } catch {
       backendLiveRef.current = false;
+      // The answers-table insert above didn't happen, so the
+      // on_answer_inserted trigger never fired for this round — fall back
+      // to the direct RPC so it still lands in daily_stats (see
+      // supabase/sql/daily_stats_fix.sql). Never call both for the same
+      // answer, or it double-counts.
+      try {
+        await statsApi.recordStyle(localAnswer.style);
+      } catch {
+        // Best-effort — local progress already reflects this answer.
+      }
     }
   };
 
@@ -727,7 +754,7 @@ export default function HomeScreen() {
         });
         addAnsweredQuestionId(effectiveQuestionId);
         if (xpResult.leveledUp) triggerLevelUp(xpResult.newLevel);
-        syncXPToBackend(10);
+        syncXPToBackend("answer");
         syncStatsToBackend();
         syncAnswerToBackend(newAnswer);
       }
@@ -814,7 +841,7 @@ export default function HomeScreen() {
     });
     addAnsweredQuestionId(effectiveQuestionId);
     if (xpResult.leveledUp) triggerLevelUp(xpResult.newLevel);
-    syncXPToBackend(10);
+    syncXPToBackend("answer");
     syncStatsToBackend();
     syncAnswerToBackend(newAnswer);
   };
@@ -838,7 +865,8 @@ export default function HomeScreen() {
     const finalLevel = winXp?.leveledUp ? winXp.newLevel : voteXp.newLevel;
 
     updateLatestAnswer({ xpDelta: totalXp, won: !!winnerNow?.isOwn });
-    syncXPToBackend(totalXp);
+    syncXPToBackend("vote");
+    if (winnerNow?.isOwn) syncXPToBackend("win");
     syncVoteToBackend(id);
 
     setTimeout(() => {

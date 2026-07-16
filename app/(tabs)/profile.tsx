@@ -17,10 +17,10 @@ import { useRouter } from "expo-router";
 import * as ImagePicker from "expo-image-picker";
 import { Colors, Spacing, Typography, BorderRadius } from "../../constants/design";
 import { auth, supabase, social } from "../../lib/supabase";
-import { useLangStore, useAuthStore, useProgressStore, computeStreakDays, type AnswerHistoryEntry, type User } from "../../store";
+import { useLangStore, useAuthStore, useProgressStore, type AnswerHistoryEntry, type User } from "../../store";
 import { translations, LANGS, type Lang } from "../../lib/i18n";
 import { flexRow } from "../../lib/rtl";
-import { xpForLevel, levelForXP } from "../../lib/leveling";
+import { xpForLevel } from "../../lib/leveling";
 import { Avatar } from "../../components/Avatar";
 
 const HISTORY_STYLE_META: Record<string, { emoji: string; color: string }> = {
@@ -53,14 +53,14 @@ export default function ProfileScreen() {
   const { lang, setLang } = useLangStore();
   const t = translations[lang];
   const isRtl = lang === "AR";
-  // Stats grid (Level, Streak, Antworten, Wins) and the XP bar all derive
-  // from this one array — never from Supabase — so they can't disagree
-  // with what the answer-history list below actually shows.
+  // Stats grid (Level, Streak, Antworten) and the XP bar all derive from
+  // useProgressStore — synced from users.xp/level/streak_days/total_answers
+  // (see setFromDB in store/index.ts) — so they can never disagree with the
+  // public profile's Supabase-backed numbers. answerHistory is kept only
+  // for the answer-list cards below (and for totalWins, which Supabase
+  // doesn't track per-round).
   const answerHistory = useAuthStore((s) => s.answerHistory);
-  const totalScore    = answerHistory.reduce((sum, e) => sum + e.xp, 0);
-  const level         = levelForXP(totalScore);
-  const streakDays    = computeStreakDays(answerHistory);
-  const totalAnswers  = answerHistory.length;
+  const { xp: totalScore, level, streakDays, totalAnswers } = useProgressStore();
   const totalWins     = answerHistory.filter((e) => e.won).length;
   const nextLevelXp   = xpForLevel(level + 1);
 
@@ -113,6 +113,15 @@ export default function ProfileScreen() {
       if (data) {
         setProfile(data as UserProfile);
         useAuthStore.getState().setUser(data as User);
+        // Keep useProgressStore in lockstep with the row this screen just
+        // fetched — same reasoning as the login-time seed in app/_layout.tsx.
+        useProgressStore.getState().setFromDB(
+          data.xp,
+          data.level,
+          data.streak_days,
+          data.total_answers,
+          data.streak_last ?? null
+        );
         setPhase("profile");
       } else {
         setPhase("auth");
@@ -196,7 +205,7 @@ export default function ProfileScreen() {
 
   const handleLogout = async () => {
     await auth.signOut();
-    useAuthStore.getState().setUser(null);
+    useAuthStore.getState().resetAuth();
     setEmail("");
     setPassword("");
     setUsername("");
@@ -249,7 +258,6 @@ export default function ProfileScreen() {
               await auth.deleteAccount();
               await auth.signOut();
               useAuthStore.getState().resetAuth();
-              useProgressStore.getState().reset();
               router.replace("/onboarding");
             } catch {
               Alert.alert(t.profile.deleteAccountConfirmTitle, t.profile.deleteAccountFailedMsg);

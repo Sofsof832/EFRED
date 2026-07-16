@@ -75,6 +75,7 @@ interface Translations {
     createRoom: string;
     youBecomeHost: string;
     orJoin: string;
+    guestNamePlaceholder: string;
     codePlaceholder: string;
     join: string;
     invalidCodeTitle: string;
@@ -88,6 +89,7 @@ interface Translations {
     placeholder: string;
     submit: string;
     playerLabel: (n: number) => string;
+    guestLabel: string;
     scoreboard: string;
     leaveLobby: string;
     notLoggedInTitle: string;
@@ -260,6 +262,7 @@ export const translations: Record<Lang, Translations> = {
       createRoom:       "Raum erstellen",
       youBecomeHost:    "Du wirst Host",
       orJoin:           "oder beitreten",
+      guestNamePlaceholder: "Dein Spitzname",
       codePlaceholder:  "6-stelliger Code",
       join:             "Beitreten",
       invalidCodeTitle: "Ungültiger Code",
@@ -273,6 +276,7 @@ export const translations: Record<Lang, Translations> = {
       placeholder:      "Deine Antwort… (max. 80 Zeichen)",
       submit:           "Antwort senden",
       playerLabel:      (n) => `Spieler ${n}`,
+      guestLabel:       "Gast",
       scoreboard:       "🏆 Bestenliste",
       leaveLobby:       "Lobby verlassen",
       notLoggedInTitle: "Anmeldung erforderlich",
@@ -444,6 +448,7 @@ export const translations: Record<Lang, Translations> = {
       createRoom:       "إنشاء غرفة",
       youBecomeHost:    "ستكون المضيف",
       orJoin:           "أو انضم",
+      guestNamePlaceholder: "اسمك المستعار",
       codePlaceholder:  "رمز من ٦ أحرف",
       join:             "انضم",
       invalidCodeTitle: "رمز غير صالح",
@@ -457,6 +462,7 @@ export const translations: Record<Lang, Translations> = {
       placeholder:      "إجابتك… (٨٠ حرفاً)",
       submit:           "إرسال",
       playerLabel:      (n) => `لاعب ${n}`,
+      guestLabel:       "ضيف",
       scoreboard:       "🏆 قائمة المتصدرين",
       leaveLobby:       "مغادرة اللوبي",
       notLoggedInTitle: "تسجيل الدخول مطلوب",
@@ -628,6 +634,7 @@ export const translations: Record<Lang, Translations> = {
       createRoom:       "Create room",
       youBecomeHost:    "You become host",
       orJoin:           "or join",
+      guestNamePlaceholder: "Your nickname",
       codePlaceholder:  "6-char code",
       join:             "Join",
       invalidCodeTitle: "Invalid code",
@@ -641,6 +648,7 @@ export const translations: Record<Lang, Translations> = {
       placeholder:      "Your answer… (max 80 characters)",
       submit:           "Submit",
       playerLabel:      (n) => `Player ${n}`,
+      guestLabel:       "Guest",
       scoreboard:       "🏆 Scoreboard",
       leaveLobby:       "Leave lobby",
       notLoggedInTitle: "Sign in required",

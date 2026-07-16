@@ -32,13 +32,17 @@ interface PublicAnswer {
   question: string | null;
 }
 
-function computeStylePercents(rows: { style: string | null }[]): Record<StyleKey, number> {
+// get_style_counts (supabase/sql/feed_optimization.sql) returns one row per
+// style already grouped/counted server-side — one row per style, not one
+// per answer — so this sums counts per bucket instead of counting rows.
+function computeStylePercents(rows: { style: string | null; count: number }[]): Record<StyleKey, number> {
   const counts: Record<StyleKey, number> = { funny: 0, honest: 0, brave: 0, empathy: 0 };
   let total = 0;
   rows.forEach((r) => {
     if (r.style && (r.style as StyleKey) in counts) {
-      counts[r.style as StyleKey] += 1;
-      total += 1;
+      const c = Number(r.count) || 0;
+      counts[r.style as StyleKey] += c;
+      total += c;
     }
   });
   const pct: Record<StyleKey, number> = { funny: 0, honest: 0, brave: 0, empathy: 0 };
@@ -79,7 +83,7 @@ export default function PlayerProfileScreen() {
         ]);
         if (cancelled) return;
         setProfile(profileRow as PublicProfile | null);
-        setStylePct(computeStylePercents((styleRows ?? []) as { style: string | null }[]));
+        setStylePct(computeStylePercents((styleRows ?? []) as { style: string | null; count: number }[]));
         setHistory(
           ((historyRows ?? []) as any[]).map((row) => {
             const q = Array.isArray(row.questions) ? row.questions[0] : row.questions;

@@ -102,8 +102,11 @@ export const auth = {
     return created;
   },
 
-  awardXP: async (userId: string, amount: number) => {
-    const { error } = await supabase.rpc("award_xp", { p_user_id: userId, p_xp: amount });
+  // Fixed-amount XP events, resolved and credited entirely server-side
+  // (auth.uid() — never a client-supplied user id or amount; see
+  // supabase/sql/security_fix_xp_votes.sql for award_xp_event).
+  awardXP: async (eventType: "answer" | "vote" | "win") => {
+    const { error } = await supabase.rpc("award_xp_event", { event_type: eventType });
     if (error) throw error;
   },
 
@@ -228,13 +231,16 @@ export const questions = {
 
 export const answers = {
   // Guests (no session) submit with user_id null — the RLS policy
-  // explicitly allows that; only a mismatched non-null user_id is blocked.
+  // explicitly allows that; only a mismatched non-null user_id is blocked
+  // (see supabase/sql/guest_answers_fix.sql — the live policy had drifted
+  // from this and silently rejected every guest insert until that ran).
   submit: async (params: {
     question_id: string;
     text: string;
     style: string;
     language: string;
     room_id?: string;
+    guest_name?: string;
   }) => {
     const { data: { user } } = await supabase.auth.getUser();
 
@@ -243,6 +249,7 @@ export const answers = {
       .insert({
         ...params,
         user_id: user?.id ?? null,
+        guest_name: user ? null : params.guest_name ?? null,
         moderated: false,
       })
       .select()
@@ -327,24 +334,23 @@ export const answers = {
     return data;
   },
 
-  // Every style a user has ever answered with — aggregated client-side into
-  // the style-identity percentage bar on their public profile.
+  // Style breakdown for the style-identity percentage bar on a user's
+  // public profile — aggregated server-side (see get_style_counts in
+  // supabase/sql/feed_optimization.sql) instead of shipping every one of a
+  // user's answer rows to the client just to count four buckets.
   getStyleCounts: async (userId: string) => {
-    const { data, error } = await supabase
-      .from("answers")
-      .select("style")
-      .eq("user_id", userId)
-      .eq("is_flagged", false);
+    const { data, error } = await supabase.rpc("get_style_counts", { p_user_id: userId });
     if (error) throw error;
-    return data;
+    return data as { style: string | null; count: number }[] | null;
   },
 
   // Guests (no session) vote with voter_id null — same anonymous allowance
-  // as submit(). No server-side duplicate guard for anonymous voters; the
-  // UI already disables re-voting client-side for the current session.
+  // as submit(). Signed-in voters are deduped server-side by the unique
+  // index on votes(voter_id, answer_id) (see
+  // supabase/sql/security_fix_xp_votes.sql); anonymous voting is still
+  // only guarded client-side for the current session.
   vote: async (answer_id: string, room_id?: string) => {
     const { data: { user } } = await supabase.auth.getUser();
-    console.log("[answers.vote] voting", { answer_id, room_id, voterId: user?.id ?? null });
 
     const { error: insertError } = await supabase.from("votes").insert({
       answer_id,
@@ -352,21 +358,10 @@ export const answers = {
       room_id: room_id ?? null,
     });
     if (insertError) {
-      console.error("[answers.vote] votes insert failed:", insertError);
+      if (insertError.code === "23505") return; // already voted — nothing more to do
       throw insertError;
     }
-
-    // This was the actual bug: the RPC's error was never checked, so when
-    // increment_votes didn't exist on the live DB (confirmed via a direct
-    // REST call — PGRST202 "Could not find the function
-    // public.increment_votes(answer_id)"), the vote row got inserted fine
-    // but vote_count silently never moved, for every voter, forever.
-    const { error: rpcError } = await supabase.rpc("increment_votes", { answer_id });
-    if (rpcError) {
-      console.error("[answers.vote] increment_votes RPC failed:", rpcError);
-      throw rpcError;
-    }
-    console.log("[answers.vote] vote_count incremented for", answer_id);
+    // vote_count is maintained by the on_vote_insert trigger — no RPC needed.
   },
 };
 
@@ -410,7 +405,12 @@ export const rooms = {
 
   join: async (code: string, guest_name?: string) => {
     const session = await supabase.auth.getSession();
-    const token = session.data.session?.access_token;
+    // Guests have no session — send the anon key so the Edge Function
+    // still gets a well-formed (if unprivileged) bearer token instead of
+    // "Bearer undefined". join_room is the only action that accepts this
+    // (see supabase/functions/room-actions/index.ts); every other action
+    // still requires a real user JWT.
+    const token = session.data.session?.access_token ?? SUPABASE_ANON_KEY;
     const url = `${SUPABASE_URL}/functions/v1/room-actions`;
     console.log("[rooms.join] calling", url, { code, hasToken: !!token });
 
@@ -577,6 +577,15 @@ export const stats = {
     if (error) throw error;
     return data;
   },
+
+  // Fallback path for daily_stats (see supabase/sql/daily_stats_fix.sql):
+  // rounds that insert a real `answers` row get counted by the
+  // on_answer_inserted trigger; call this instead, never in addition,
+  // when that insert didn't happen — otherwise the answer double-counts.
+  recordStyle: async (style: string) => {
+    const { error } = await supabase.rpc("record_answer_with_style", { p_style: style });
+    if (error) throw error;
+  },
 };
 
 // ── SOCIAL (follows) ────────────────────────────────────────────
@@ -664,31 +673,26 @@ export const social = {
   },
 
   // Last 20 answers from users that `userId` follows, newest first —
-  // powers app/(tabs)/feed.tsx. Two round trips (PostgREST has no clean
-  // way to filter `answers.user_id in (select following_id from follows
-  // where follower_id = ...)` in a single request via the JS client).
+  // powers app/(tabs)/feed.tsx. Previously two round trips (fetch
+  // follows.following_id, then answers where user_id in that list) because
+  // postgrest-js's query builder can't express a correlated subquery in one
+  // request — now a single get_feed() RPC call (see
+  // supabase/sql/feed_optimization.sql). Reshaped back into the nested
+  // `questions`/`users` embed shape the RPC's flat columns don't have, so
+  // feed.tsx's row.questions/row.users consumption is unchanged.
   getFeed: async (userId: string, limit = 20) => {
-    const { data: followingRows, error: followErr } = await supabase
-      .from("follows")
-      .select("following_id")
-      .eq("follower_id", userId);
-    if (followErr) throw followErr;
-
-    const followingIds = (followingRows ?? []).map((r) => r.following_id);
-    if (followingIds.length === 0) return [];
-
-    const { data, error } = await supabase
-      .from("answers")
-      .select(`
-        id, text, style, vote_count, is_winner, created_at, user_id,
-        questions ( text_de, text_ar ),
-        users:user_id ( username, avatar_url, level )
-      `)
-      .in("user_id", followingIds)
-      .eq("is_flagged", false)
-      .order("created_at", { ascending: false })
-      .limit(limit);
+    const { data, error } = await supabase.rpc("get_feed", { p_user_id: userId, p_limit: limit });
     if (error) throw error;
-    return data;
+    return (data ?? []).map((row: any) => ({
+      id: row.id,
+      text: row.text,
+      style: row.style,
+      vote_count: row.vote_count,
+      is_winner: row.is_winner,
+      created_at: row.created_at,
+      user_id: row.user_id,
+      questions: { text_de: row.question_text_de, text_ar: row.question_text_ar },
+      users: { username: row.username, avatar_url: row.avatar_url, level: row.level },
+    }));
   },
 };

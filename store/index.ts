@@ -35,6 +35,7 @@ export interface Question {
 export interface Answer {
   id: string;
   user_id: string | null;
+  guest_name?: string | null;
   text: string;
   style: string | null;
   vote_count: number;
@@ -55,9 +56,13 @@ export interface Room {
   is_live_event: boolean;
   creator_handle: string | null;
   // 'lobby' before the host starts the game, 'playing' for the duration of
-  // the match, 'ended' once the final round's close_round has run. Host-
-  // driven only (see rooms.startGame / rooms.closeRound in lib/supabase.ts).
-  phase: "lobby" | "playing" | "ended";
+  // the match, 'scoring' for the brief window close_round holds an
+  // exclusive claim on a round while it marks winners/awards XP (see
+  // room-actions/index.ts — this is what makes close_round idempotent
+  // under concurrent calls), 'ended' once the final round's close_round
+  // has run. Host-driven only (see rooms.startGame / rooms.closeRound in
+  // lib/supabase.ts).
+  phase: "lobby" | "playing" | "scoring" | "ended";
 }
 
 export interface Participant {
@@ -139,8 +144,10 @@ interface AuthState {
   // known — entries are saved at submit time, before that's decided.
   updateLatestAnswer: (patch: { xpDelta?: number; won?: boolean }) => void;
   addAnsweredQuestionId: (questionId: string) => void;
-  // Account deletion: wipes local auth state so no stale user/history
-  // survives the account being gone server-side.
+  // Logout and account deletion: wipes local auth state (and, via
+  // useProgressStore.reset(), local XP/level/streak) so no stale
+  // user/history/progress survives into whichever account signs in next
+  // on this device.
   resetAuth: () => void;
 }
 
@@ -182,7 +189,10 @@ export const useAuthStore = create<AuthState>()(
             ? state
             : { answeredQuestionIds: [...state.answeredQuestionIds, questionId] }
         ),
-      resetAuth: () => set({ user: null, answerHistory: [], answeredQuestionIds: [] }),
+      resetAuth: () => {
+        set({ user: null, answerHistory: [], answeredQuestionIds: [] });
+        useProgressStore.getState().reset();
+      },
     }),
     {
       name: "efred-auth",
@@ -298,10 +308,25 @@ interface ProgressState {
   level: number;
   streakDays: number;
   streakLastDate: string | null;
+  totalAnswers: number;
 
   addXP: (amount: number) => AddXPResult;
   recordAnswerSubmitted: () => { days: number; changed: boolean };
   checkStreakOnOpen: () => { broken: boolean };
+  // Supabase is the single source of truth for xp/level/streak/total
+  // answers — called on login and after every XP-awarding action so this
+  // device's copy can never drift from users.xp / users.streak_days /
+  // users.total_answers. streakLastDate is optional: pass it (from
+  // users.streak_last) whenever it's known, since leaving it stale would
+  // make the next recordAnswerSubmitted() miscompute the streak instead of
+  // just extending the one just seeded from the DB.
+  setFromDB: (
+    xp: number,
+    level: number,
+    streakDays: number,
+    totalAnswers: number,
+    streakLastDate?: string | null
+  ) => void;
   // Account deletion: this device's local XP/level/streak belong to the
   // account that's gone now — don't leave them dangling for whatever
   // account signs in next.
@@ -315,6 +340,7 @@ export const useProgressStore = create<ProgressState>()(
       level: 1,
       streakDays: 0,
       streakLastDate: null,
+      totalAnswers: 0,
 
       addXP: (amount) => {
         const prevLevel = get().level;
@@ -347,7 +373,16 @@ export const useProgressStore = create<ProgressState>()(
         return { broken: false };
       },
 
-      reset: () => set({ xp: 0, level: 1, streakDays: 0, streakLastDate: null }),
+      setFromDB: (xp, level, streakDays, totalAnswers, streakLastDate) =>
+        set((state) => ({
+          xp,
+          level,
+          streakDays,
+          totalAnswers,
+          streakLastDate: streakLastDate !== undefined ? streakLastDate : state.streakLastDate,
+        })),
+
+      reset: () => set({ xp: 0, level: 1, streakDays: 0, streakLastDate: null, totalAnswers: 0 }),
     }),
     {
       name: "efred-progress",
@@ -357,6 +392,7 @@ export const useProgressStore = create<ProgressState>()(
         level: state.level,
         streakDays: state.streakDays,
         streakLastDate: state.streakLastDate,
+        totalAnswers: state.totalAnswers,
       }),
     }
   )
