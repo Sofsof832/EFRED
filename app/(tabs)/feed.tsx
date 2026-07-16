@@ -155,10 +155,16 @@ export default function FeedScreen() {
       </ScrollView>
 
       {toastVisible && (
+        // toastAnim is native-driven (opacity/transform) — the shadow lives
+        // on a plain View child instead of styles.toast's shadow properties
+        // sitting directly on this Animated.View (crashes on iOS: "Style
+        // property 'shadowColor' is not supported by native animated
+        // module"). Positioning stays on the Animated.View since
+        // position/bottom/alignSelf aren't shadow properties.
         <Animated.View
           pointerEvents="none"
           style={[
-            styles.toast,
+            styles.toastPosition,
             {
               bottom: insets.bottom + 24,
               opacity: toastAnim,
@@ -166,7 +172,9 @@ export default function FeedScreen() {
             },
           ]}
         >
-          <Text style={styles.toastTxt}>{t.feed.giftToast}</Text>
+          <View style={styles.toast}>
+            <Text style={styles.toastTxt}>{t.feed.giftToast}</Text>
+          </View>
         </Animated.View>
       )}
     </View>
@@ -223,9 +231,8 @@ const styles = StyleSheet.create({
   giftBtn:  { width: 28, height: 28, borderRadius: 14, backgroundColor: Colors.surfaceHigh, justifyContent: "center", alignItems: "center", borderWidth: 1, borderColor: Colors.border },
   giftIcon: { fontSize: 14 },
 
+  toastPosition: { position: "absolute", alignSelf: "center" },
   toast: {
-    position: "absolute",
-    alignSelf: "center",
     backgroundColor: Colors.surfaceHigh,
     borderWidth: 1,
     borderColor: Colors.border,

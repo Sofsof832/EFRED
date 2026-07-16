@@ -120,6 +120,16 @@ export default function SoloScreen() {
 
   // ── Emotional color theming (JS driver) ──
   const { accentColor, tintBgColor, tintOpacity } = useAccentColor(style);
+  // Plain (non-Animated) equivalent of accentColor's current target, for
+  // shadow-carrying wrapper Views below — shadowColor can never bind to
+  // accentColor directly: it's a shared AnimatedNode, and cardBorderAnim's
+  // opacity animation elsewhere uses useNativeDriver:true, which
+  // force-nativizes that shared node; shadow properties aren't on the
+  // native driver's whitelist, so any shadowColor: accentColor binding
+  // anywhere crashes ("Style property 'shadowColor' is not supported by
+  // native animated module"). STYLE_META's colors are the exact same hex
+  // values as useAccentColor's COLOR_RANGE.
+  const accentColorHex = STYLE_META.find((s) => s.key === style)?.color ?? Colors.accent;
 
   const isRtl    = lang === "AR";
   const winner   = [...answers].sort((a, b) => b.votes - a.votes)[0];
@@ -431,29 +441,28 @@ export default function SoloScreen() {
             {/* ── Question card ─────────────────────────────── */}
             {/* Outer: native scale (transform only) */}
             <Animated.View style={{ transform: [{ scale: cardScaleAnim }], marginBottom: Spacing.lg }}>
-              {/* Inner: animated borderColor/shadow (color IS natively animatable; borderWidth is not) */}
-              <Animated.View style={[
-                styles.questionCard,
-                {
-                  marginBottom: 0,
-                  borderColor: accentColor,
-                  shadowColor:   accentColor,
-                  shadowOffset:  { width: 0, height: 0 },
-                  shadowRadius:  20,
-                  shadowOpacity: 0.2,
-                  elevation:     8,
-                },
-              ]}>
-                {/* Animated accent bar */}
-                <Animated.View style={[styles.accentBar, { backgroundColor: accentColor }]} />
-                {/* Urgency pulse: fixed-width border overlay, opacity-animated */}
-                <Animated.View pointerEvents="none" style={[
-                  styles.cardBorderPulse,
-                  { borderColor: accentColor, opacity: cardBorderAnim },
-                ]} />
-                <Text style={[styles.qLabel, isRtl && styles.rtl]}>{t.solo.roundLabel}</Text>
-                <Text style={[styles.qText, isRtl && styles.rtl]}>{t.solo.question}</Text>
-              </Animated.View>
+              {/* Shadow lives on a plain View, never on an Animated.View —
+                  see the accentColorHex comment above for why. Must NOT have
+                  overflow:hidden (that clips the shadow) and needs a matching
+                  backgroundColor + borderRadius so iOS still casts a proper
+                  rounded shadow instead of a hard-edged square. */}
+              <View style={[styles.questionCardShadow, { backgroundColor: Colors.surface, shadowColor: accentColorHex }]}>
+                {/* Inner: animated borderColor (color IS natively animatable; borderWidth is not) */}
+                <Animated.View style={[
+                  styles.questionCard,
+                  { marginBottom: 0, borderColor: accentColor },
+                ]}>
+                  {/* Animated accent bar */}
+                  <Animated.View style={[styles.accentBar, { backgroundColor: accentColor }]} />
+                  {/* Urgency pulse: fixed-width border overlay, opacity-animated */}
+                  <Animated.View pointerEvents="none" style={[
+                    styles.cardBorderPulse,
+                    { borderColor: accentColor, opacity: cardBorderAnim },
+                  ]} />
+                  <Text style={[styles.qLabel, isRtl && styles.rtl]}>{t.solo.roundLabel}</Text>
+                  <Text style={[styles.qText, isRtl && styles.rtl]}>{t.solo.question}</Text>
+                </Animated.View>
+              </View>
             </Animated.View>
 
             {/* ── Timer bar (answering phase) ───────────────── */}
@@ -564,19 +573,26 @@ export default function SoloScreen() {
                   </Animated.View>
                 </View>
 
-                {/* Submit — animated background + shadow color */}
-                <AnimatedTouchable
-                  style={[
-                    styles.submitBtn,
-                    { backgroundColor: accentColor, shadowColor: accentColor },
-                    !input.trim() && styles.submitBtnOff,
-                  ]}
-                  onPress={submitAnswer}
-                  activeOpacity={0.85}
-                  disabled={!input.trim()}
-                >
-                  <Text style={styles.submitTxt}>{t.solo.submit}</Text>
-                </AnimatedTouchable>
+                {/* Submit — animated background; shadow on a plain wrapper
+                    (see accentColorHex comment above) */}
+                <View style={[
+                  styles.submitBtnShadow,
+                  { backgroundColor: accentColorHex },
+                  !input.trim() && styles.submitBtnShadowOff,
+                ]}>
+                  <AnimatedTouchable
+                    style={[
+                      styles.submitBtn,
+                      { backgroundColor: accentColor },
+                      !input.trim() && styles.submitBtnOff,
+                    ]}
+                    onPress={submitAnswer}
+                    activeOpacity={0.85}
+                    disabled={!input.trim()}
+                  >
+                    <Text style={styles.submitTxt}>{t.solo.submit}</Text>
+                  </AnimatedTouchable>
+                </View>
               </View>
             )}
 
@@ -629,11 +645,12 @@ export default function SoloScreen() {
             {phase === "results" && (
               <View>
                 {xpShown && (
-                  <Animated.View style={[
-                    styles.xpBadge,
-                    { opacity: xpAnim, transform: [{ translateY: xpSlide }] },
-                  ]}>
-                    <Text style={styles.xpText}>+100 XP</Text>
+                  // Shadow on a plain wrapper; the Animated.View only carries
+                  // opacity/transform (see accentColorHex comment above).
+                  <Animated.View style={{ opacity: xpAnim, transform: [{ translateY: xpSlide }] }}>
+                    <View style={styles.xpBadge}>
+                      <Text style={styles.xpText}>+100 XP</Text>
+                    </View>
                   </Animated.View>
                 )}
 
@@ -688,16 +705,16 @@ export default function SoloScreen() {
                 })}
 
                 <View style={styles.playAgainWrap}>
-                  <AnimatedTouchable
-                    style={[
-                      styles.playAgainBtn,
-                      { backgroundColor: accentColor, shadowColor: accentColor },
-                    ]}
-                    onPress={handleReset}
-                    activeOpacity={0.85}
-                  >
-                    <Text style={styles.playAgainTxt}>{t.solo.playAgain}</Text>
-                  </AnimatedTouchable>
+                  {/* Shadow on a plain wrapper — see accentColorHex comment above */}
+                  <View style={[styles.playAgainBtnShadow, { backgroundColor: accentColorHex }]}>
+                    <AnimatedTouchable
+                      style={[styles.playAgainBtn, { backgroundColor: accentColor }]}
+                      onPress={handleReset}
+                      activeOpacity={0.85}
+                    >
+                      <Text style={styles.playAgainTxt}>{t.solo.playAgain}</Text>
+                    </AnimatedTouchable>
+                  </View>
                 </View>
               </View>
             )}
@@ -734,6 +751,10 @@ const styles = StyleSheet.create({
   langTxtOn: { color: "#fff" },
 
   questionCard: { backgroundColor: Colors.surface, borderRadius: BorderRadius.xl, padding: Spacing.lg, marginBottom: Spacing.lg, borderWidth: 1, borderColor: Colors.border, overflow: "hidden" },
+  // Shadow wrapper for questionCard — kept separate (see the Animated.View
+  // usage above) and deliberately has NO overflow:hidden, unlike
+  // questionCard itself.
+  questionCardShadow: { borderRadius: BorderRadius.xl, shadowOffset: { width: 0, height: 0 }, shadowRadius: 20, shadowOpacity: 0.2, elevation: 8 },
   cardBorderPulse: { ...StyleSheet.absoluteFillObject, borderRadius: BorderRadius.xl, borderWidth: 2.5 },
   accentBar:    { position: "absolute", top: 0, left: 0, right: 0, height: 3 },
   qLabel:       { ...Typography.label, color: Colors.accent, textTransform: "uppercase", letterSpacing: 1.5, marginBottom: Spacing.sm, marginTop: 2 },
@@ -766,13 +787,12 @@ const styles = StyleSheet.create({
     borderRadius: BorderRadius.lg,
     paddingVertical: 15,
     alignItems: "center",
-    marginBottom: Spacing.lg,
-    shadowOffset: { width: 0, height: 6 },
-    shadowOpacity: 0.35,
-    shadowRadius: 14,
-    elevation: 6,
   },
-  submitBtnOff: { opacity: 0.35, shadowOpacity: 0 },
+  submitBtnOff: { opacity: 0.35 },
+  // Shadow wrapper for submitBtn — see the Animated.View usage above for why
+  // this can't live on the AnimatedTouchable itself.
+  submitBtnShadow: { borderRadius: BorderRadius.lg, marginBottom: Spacing.lg, shadowOffset: { width: 0, height: 6 }, shadowOpacity: 0.35, shadowRadius: 14, elevation: 6 },
+  submitBtnShadowOff: { shadowOpacity: 0 },
   submitTxt:    { ...Typography.button, color: "#fff", fontSize: 16 },
 
   answerCard:      { backgroundColor: Colors.surface, borderRadius: BorderRadius.lg, padding: Spacing.md, marginBottom: Spacing.sm, borderWidth: 1, borderColor: Colors.border, gap: Spacing.sm },
@@ -809,11 +829,9 @@ const styles = StyleSheet.create({
     borderRadius: BorderRadius.lg,
     paddingVertical: 16,
     alignItems: "center",
-    shadowOffset: { width: 0, height: 8 },
-    shadowOpacity: 0.45,
-    shadowRadius: 16,
-    elevation: 8,
   },
+  // Shadow wrapper for playAgainBtn — see the Animated.View usage above.
+  playAgainBtnShadow: { borderRadius: BorderRadius.lg, shadowOffset: { width: 0, height: 8 }, shadowOpacity: 0.45, shadowRadius: 16, elevation: 8 },
   playAgainTxt: { ...Typography.button, color: "#fff", fontSize: 17, letterSpacing: 0.3 },
 
   // Edge glow strips

@@ -21,7 +21,17 @@ const TINT_RANGE = [
  * player selects a style. All returned values use useNativeDriver: false
  * (color interpolation) so they must not be combined with nativeDriver anims.
  *
- * - accentColor   → use as backgroundColor / borderColor / shadowColor
+ * - accentColor   → use as backgroundColor / borderColor. NEVER shadowColor:
+ *   accentColor is a single shared node, and this hook is called from
+ *   multiple screens whose native-driven (useNativeDriver:true) animations
+ *   (e.g. a card-scale pulse) live in the same component tree. Starting any
+ *   one of those force-nativizes this shared node, and shadowColor isn't on
+ *   the native driver's whitelist — every consumer crashes, not just the
+ *   one next to the native-driven animation ("Style property 'shadowColor'
+ *   is not supported by native animated module"). For a shadow that should
+ *   track the selected style, use a plain (non-Animated) color looked up
+ *   from the style key instead, applied to a plain View — see
+ *   accentColorHex in app/(tabs)/index.tsx or app/(tabs)/play/solo.tsx.
  * - tintBgColor   → use as backgroundColor on the full-screen tint overlay
  * - tintOpacity   → use as opacity on the tint overlay (0 when no style selected)
  */
