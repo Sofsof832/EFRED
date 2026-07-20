@@ -1,3 +1,5 @@
+import type { CompanionType } from "./companions";
+
 export type Lang = "DE" | "AR" | "EN";
 export const LANGS: Lang[] = ["EN", "DE", "AR"];
 
@@ -15,12 +17,15 @@ interface Translations {
     voteForBest: string;
     followers: string;
     submitAnswer: string;
+    nearMiss: (n: number) => string;
+    comboBadge: (n: number) => string;
   };
   tabs: {
     heute: string;
     feed: string;
     party: string;
     profil: string;
+    admin: string;
   };
   onboarding: {
     skip: string;
@@ -33,6 +38,7 @@ interface Translations {
     chooseLanguage: string;
   };
   home: {
+    slogan: string;
     question: string;
     questionLabel: string;
     placeholder: string;
@@ -43,6 +49,9 @@ interface Translations {
     profileCta: string;
     liveBannerMsg: string;
     liveBannerCta: string;
+    bonusQuestionLabel: string;
+    liveBadge: string;
+    worldPulseTeaser: (count: string) => string;
   };
   progress: {
     xpGained: (n: number) => string;
@@ -72,8 +81,9 @@ interface Translations {
     question: string;
     playWithFriends: string;
     playerCount: string;
-    createRoom: string;
-    youBecomeHost: string;
+    freePlayTitle: string;
+    freePlaySubtitle: string;
+    arenaCardSubtitle: (arenaName: string) => string;
     orJoin: string;
     guestNamePlaceholder: string;
     codePlaceholder: string;
@@ -105,6 +115,10 @@ interface Translations {
     tieTitle: string;
     tieMsg: string;
     tieXpToast: string;
+    suddenDeathBtn: string;
+    suddenDeathTitle: string;
+    suddenDeathHint: string;
+    suddenDeathWinner: (name: string) => string;
   };
   fanstage: {
     subLabel: string;
@@ -182,10 +196,103 @@ interface Translations {
     empty: string;
     giftToast: string;
   };
+  companion: {
+    eggHint: string;
+    mysteryHint: string;
+    stageLine: (name: string, stage: number) => string;
+    reactions: Record<CompanionType, string>;
+  };
   search: {
     placeholder: string;
     prompt: string;
     noResults: string;
+  };
+  couple: {
+    cardTitle: string;
+    cardSubtitle: string;
+    entryTitle: string;
+    entrySub: string;
+    createRoom: string;
+    youBecomeHost: string;
+    orJoin: string;
+    guestNamePlaceholder: string;
+    codePlaceholder: string;
+    join: string;
+    invalidCodeTitle: string;
+    invalidCodeMsg: string;
+    notLoggedInTitle: string;
+    notLoggedInMsg: string;
+    createFailedTitle: string;
+    createFailedMsg: string;
+    roomCodeLabel: string;
+    shareCode: string;
+    waitingForPartner: string;
+    levelNames: [string, string, string, string];
+    levelUpTitle: (levelIndex: number) => string;
+    levelUpSubtitle: (levelIndex: number) => string;
+    levelUpContinue: string;
+    roundLabel: (n: number, total: number) => string;
+    placeholder: string;
+    submit: string;
+    waitingForYou: string;
+    bothAnswered: string;
+    yourAnswer: string;
+    partnerAnswer: string;
+    matchButton: string;
+    matchedToast: string;
+    nextQuestion: string;
+    gameCompleteTitle: string;
+    gameCompleteSub: string;
+    leaveLobby: string;
+  };
+  admin: {
+    title: string;
+    questionsTab: string;
+    usersTab: string;
+    selfTab: string;
+    searchQuestionsPlaceholder: string;
+    noQuestions: string;
+    deleteBtn: string;
+    deleteQuestionConfirmTitle: string;
+    deleteQuestionConfirmMsg: (text: string) => string;
+    deleteQuestionFailed: string;
+    allCategory: string;
+    coupleModeCategory: string;
+    inactiveBadge: string;
+    loadMoreQuestions: string;
+    editBtn: string;
+    saveBtn: string;
+    textDeLabel: string;
+    textArLabel: string;
+    textEnLabel: string;
+    categoryLabel: string;
+    tierLabel: string;
+    tierJunior: string;
+    tierStandard: string;
+    tierAdult: string;
+    updateQuestionFailed: string;
+    dailyQuestionTitle: string;
+    noDailyQuestion: string;
+    pickNewDailyBtn: string;
+    setDailyQuestionFailed: string;
+    noCandidateQuestions: string;
+    searchUserPlaceholder: string;
+    noUsers: string;
+    statXp: string;
+    statLevel: string;
+    statAnswers: string;
+    statWins: string;
+    clearLocalBtn: string;
+    deleteDbBtn: string;
+    deleteAnswersConfirmTitle: string;
+    deleteAnswersConfirmMsg: (username: string) => string;
+    deleteAnswersFailed: string;
+    deleteDone: string;
+    selfIntro: string;
+    selfDeleteBtn: string;
+    selfDeleteConfirmMsg: string;
+    cancel: string;
+    localOnlyHint: string;
   };
 }
 
@@ -202,12 +309,15 @@ export const translations: Record<Lang, Translations> = {
       voteForBest: "Stimme für die beste Antwort",
       followers:   "Follower",
       submitAnswer:"Antwort senden",
+      nearMiss:    (n) => `Nur ${n} Stimme${n === 1 ? "" : "n"} gefehlt! 😤`,
+      comboBadge:  (n) => `🔥 ${n}x COMBO`,
     },
     tabs: {
       heute:  "Heute",
       feed:   "Feed",
       party:  "Party",
       profil: "Profil",
+      admin:  "Admin",
     },
     onboarding: {
       skip:           "Überspringen",
@@ -220,6 +330,7 @@ export const translations: Record<Lang, Translations> = {
       chooseLanguage: "Wähle deine Sprache",
     },
     home: {
+      slogan:        "Was denkt die Welt gerade?",
       question:      "Was wäre wenn du dein Lebensziel heute erreichst?",
       questionLabel: "Frage des Tages",
       placeholder:   "Deine Antwort… (max. 80 Zeichen)",
@@ -230,6 +341,9 @@ export const translations: Record<Lang, Translations> = {
       profileCta:    "Profil erstellen",
       liveBannerMsg: "Sara Talks ist jetzt live — stell deine Frage!",
       liveBannerCta: "Zur Fan-Bühne →",
+      bonusQuestionLabel: "Bonus-Frage",
+      liveBadge:       "🌍 HEUTE",
+      worldPulseTeaser: (count) => `${count} Menschen haben heute schon geantwortet`,
     },
     progress: {
       xpGained:                (n) => `+${n} XP`,
@@ -259,8 +373,9 @@ export const translations: Record<Lang, Translations> = {
       question:         "Was wäre wenn du für einen Monat kein Internet hättest?",
       playWithFriends:  "Spiele mit Freunden",
       playerCount:      "2–8 Spieler · Jeder sein eigenes Gerät",
-      createRoom:       "Raum erstellen",
-      youBecomeHost:    "Du wirst Host",
+      freePlayTitle:    "Freies Spiel",
+      freePlaySubtitle: "Zufällige Fragen aus allen Kategorien",
+      arenaCardSubtitle: (name) => `Fragen aus dem Bereich ${name}`,
       orJoin:           "oder beitreten",
       guestNamePlaceholder: "Dein Spitzname",
       codePlaceholder:  "6-stelliger Code",
@@ -292,6 +407,10 @@ export const translations: Record<Lang, Translations> = {
       tieTitle:         "Unentschieden! 🤝",
       tieMsg:           "Gleichstand — alle gewinnen!",
       tieXpToast:       "+50 XP alle",
+      suddenDeathBtn:   "⚡ Sudden Death",
+      suddenDeathTitle: "SUDDEN DEATH",
+      suddenDeathHint:  "Erste Antwort gewinnt!",
+      suddenDeathWinner:(name) => `${name} war am schnellsten!`,
     },
     fanstage: {
       subLabel:        "Frage von Sara Talks",
@@ -369,10 +488,108 @@ export const translations: Record<Lang, Translations> = {
       empty:     "Folge anderen Spielern um ihren Feed zu sehen.",
       giftToast: "Bald verfügbar",
     },
+    companion: {
+      eggHint:     "Antworte, um dein Wesen zu erwecken",
+      mysteryHint: "Noch kein Wesen erweckt.",
+      stageLine:   (name, stage) => `${name} · Stufe ${stage}`,
+      reactions: {
+        anka:    "Mutige Wahl! 🔥",
+        dschinn: "Haha, guter Move! 😄",
+        saqr:    "Ehrlich und klar. 💎",
+        layla:   "Von Herzen. 💜",
+      },
+    },
     search: {
       placeholder: "Nach Nutzername suchen…",
       prompt:      "Suche nach anderen Spielern",
       noResults:   "Keine Spieler gefunden",
+    },
+    couple: {
+      cardTitle:            "💜 Zu zweit",
+      cardSubtitle:         "Fragen für euch beide",
+      entryTitle:           "Zu zweit",
+      entrySub:             "Für Paare · 2 Spieler",
+      createRoom:           "Raum erstellen",
+      youBecomeHost:        "Teile den Code mit deinem Partner",
+      orJoin:               "oder beitreten",
+      guestNamePlaceholder: "Dein Name",
+      codePlaceholder:      "CODE",
+      join:                 "Beitreten",
+      invalidCodeTitle:     "Ungültiger Code",
+      invalidCodeMsg:       "Bitte überprüfe den Code und versuche es erneut.",
+      notLoggedInTitle:     "Nicht angemeldet",
+      notLoggedInMsg:       "Melde dich an, um einen Raum zu erstellen.",
+      createFailedTitle:    "Fehler",
+      createFailedMsg:      "Der Raum konnte nicht erstellt werden.",
+      roomCodeLabel:        "Euer Code",
+      shareCode:            "Teile diesen Code mit deinem Partner",
+      waitingForPartner:    "Warte auf deinen Partner…",
+      levelNames:           ["Eisbrecher", "Flirt", "Näherkommen", "Tiefgang"],
+      levelUpTitle:    (i) => (["Stufe 1: Eisbrecher 💜", "Stufe 2: Flirt 🔥", "Stufe 3: Näherkommen 💫", "Stufe 4: Tiefgang 🌙"] as const)[i],
+      levelUpSubtitle: (i) => (["Lernt euch neu kennen…", "es wird persönlicher…", "es wird ehrlicher…", "es wird tief und intim…"] as const)[i],
+      levelUpContinue:      "Weiter",
+      roundLabel:      (n, total) => `Frage ${n} von ${total}`,
+      placeholder:          "Deine Antwort…",
+      submit:               "Antworten",
+      waitingForYou:        "Dein Partner wartet auf deine Antwort…",
+      bothAnswered:         "Ihr habt beide geantwortet! 💜",
+      yourAnswer:           "Deine Antwort",
+      partnerAnswer:        "Antwort deines Partners",
+      matchButton:          "😍 Das trifft es",
+      matchedToast:         "Ihr passt zusammen! +15 XP 💜",
+      nextQuestion:         "Weiter",
+      gameCompleteTitle:    "Geschafft! 💜",
+      gameCompleteSub:      "Ihr habt alle Stufen durchlaufen.",
+      leaveLobby:           "Verlassen",
+    },
+    admin: {
+      title:                       "Admin",
+      questionsTab:                "Alle Fragen",
+      usersTab:                    "Nutzer-Suche",
+      selfTab:                     "Meine Antworten",
+      searchQuestionsPlaceholder:  "Fragen durchsuchen…",
+      noQuestions:                 "Keine Fragen gefunden.",
+      deleteBtn:                   "Löschen",
+      deleteQuestionConfirmTitle:  "Frage löschen?",
+      deleteQuestionConfirmMsg:    (text) => `"${text}" wird aus der Rotation entfernt. Fortfahren?`,
+      deleteQuestionFailed:        "Löschen fehlgeschlagen.",
+      allCategory:                 "Alle",
+      coupleModeCategory:          "Paar-Modus",
+      inactiveBadge:               "Inaktiv",
+      loadMoreQuestions:           "Mehr laden",
+      editBtn:                     "Bearbeiten",
+      saveBtn:                     "Speichern",
+      textDeLabel:                 "Text (Deutsch)",
+      textArLabel:                 "Text (Arabisch)",
+      textEnLabel:                 "Text (Englisch)",
+      categoryLabel:               "Kategorie",
+      tierLabel:                   "Stufe",
+      tierJunior:                  "Junior",
+      tierStandard:                "Standard",
+      tierAdult:                   "Erwachsene",
+      updateQuestionFailed:        "Speichern fehlgeschlagen.",
+      dailyQuestionTitle:          "Tagesfrage",
+      noDailyQuestion:             "Keine Tagesfrage gesetzt.",
+      pickNewDailyBtn:             "Neue Tagesfrage wählen",
+      setDailyQuestionFailed:      "Tagesfrage konnte nicht gesetzt werden.",
+      noCandidateQuestions:        "Keine passenden Fragen gefunden.",
+      searchUserPlaceholder:       "Nutzername suchen…",
+      noUsers:                     "Keine Nutzer gefunden.",
+      statXp:                      "XP",
+      statLevel:                   "Level",
+      statAnswers:                 "Antworten",
+      statWins:                    "Siege",
+      clearLocalBtn:                "Antworten löschen",
+      deleteDbBtn:                 "Alle Antworten löschen (DB)",
+      deleteAnswersConfirmTitle:   "Antworten löschen?",
+      deleteAnswersConfirmMsg:     (username) => `Alle Antworten von ${username} werden dauerhaft aus der Datenbank gelöscht. Fortfahren?`,
+      deleteAnswersFailed:         "Löschen fehlgeschlagen.",
+      deleteDone:                  "Erledigt.",
+      selfIntro:                   "Löscht deine eigenen Antworten — lokal und in der Datenbank.",
+      selfDeleteBtn:               "Meine Antworten löschen",
+      selfDeleteConfirmMsg:        "Deine Antworten werden dauerhaft gelöscht (lokal und in der Datenbank). Fortfahren?",
+      cancel:                      "Abbrechen",
+      localOnlyHint:               "Wirkt nur lokal, nur für dein eigenes Konto",
     },
   },
 
@@ -388,12 +605,15 @@ export const translations: Record<Lang, Translations> = {
       voteForBest: "صوّت للإجابة الأفضل",
       followers:   "متابع",
       submitAnswer:"إرسال الإجابة",
+      nearMiss:    (n) => `نقصك ${n} صوت فقط! 😤`,
+      comboBadge:  (n) => `🔥 ${n}x كومبو`,
     },
     tabs: {
       heute:  "اليوم",
       feed:   "المتابَعون",
       party:  "بارتي",
       profil: "الملف الشخصي",
+      admin:  "الإدارة",
     },
     onboarding: {
       skip:           "تخطي",
@@ -406,6 +626,7 @@ export const translations: Record<Lang, Translations> = {
       chooseLanguage: "اختر لغتك",
     },
     home: {
+      slogan:        "ماذا يفكر العالم الآن؟",
       question:      "ماذا لو حققت هدف حياتك اليوم؟",
       questionLabel: "سؤال اليوم",
       placeholder:   "إجابتك… (٨٠ حرفاً كحد أقصى)",
@@ -416,6 +637,9 @@ export const translations: Record<Lang, Translations> = {
       profileCta:    "إنشاء ملف شخصي",
       liveBannerMsg: "سارة توكس مباشرة الآن — اطرح سؤالك!",
       liveBannerCta: "الذهاب إلى المسرح ←",
+      bonusQuestionLabel: "سؤال إضافي",
+      liveBadge:       "🌍 اليوم",
+      worldPulseTeaser: (count) => `أجاب ${count} شخص اليوم بالفعل`,
     },
     progress: {
       xpGained:                (n) => `+${n} نقطة خبرة`,
@@ -445,8 +669,9 @@ export const translations: Record<Lang, Translations> = {
       question:         "ماذا لو لم يكن لديك إنترنت لمدة شهر؟",
       playWithFriends:  "العب مع الأصدقاء",
       playerCount:      "٢–٨ لاعبين · كل شخص على جهازه",
-      createRoom:       "إنشاء غرفة",
-      youBecomeHost:    "ستكون المضيف",
+      freePlayTitle:    "لعب حر",
+      freePlaySubtitle: "أسئلة عشوائية من كل الفئات",
+      arenaCardSubtitle: (name) => `أسئلة من فئة ${name}`,
       orJoin:           "أو انضم",
       guestNamePlaceholder: "اسمك المستعار",
       codePlaceholder:  "رمز من ٦ أحرف",
@@ -478,6 +703,10 @@ export const translations: Record<Lang, Translations> = {
       tieTitle:         "تعادل! 🤝",
       tieMsg:           "تعادل — الجميع يفوز!",
       tieXpToast:       "+50 XP للجميع",
+      suddenDeathBtn:   "⚡ الموت المفاجئ",
+      suddenDeathTitle: "الموت المفاجئ",
+      suddenDeathHint:  "أول إجابة تفوز!",
+      suddenDeathWinner:(name) => `${name} كان الأسرع!`,
     },
     fanstage: {
       subLabel:        "سؤال من سارة توكس",
@@ -555,10 +784,108 @@ export const translations: Record<Lang, Translations> = {
       empty:     "تابع لاعبين آخرين لرؤية موجزهم.",
       giftToast: "قريباً",
     },
+    companion: {
+      eggHint:     "أجب لتوقظ كائنك",
+      mysteryHint: "لم يُوقَظ أي كائن بعد.",
+      stageLine:   (name, stage) => `${name} · المستوى ${stage}`,
+      reactions: {
+        anka:    "اختيار جريء!",
+        dschinn: "حركة حلوة!",
+        saqr:    "صادق وواضح",
+        layla:   "من القلب",
+      },
+    },
     search: {
       placeholder: "ابحث عن اسم مستخدم…",
       prompt:      "ابحث عن لاعبين آخرين",
       noResults:   "لا يوجد لاعبون",
+    },
+    couple: {
+      cardTitle:            "💜 مع بعض",
+      cardSubtitle:         "أسئلة ليكم الاتنين",
+      entryTitle:           "مع بعض",
+      entrySub:             "للأزواج · لاعبين اتنين",
+      createRoom:           "اعمل أوضة",
+      youBecomeHost:        "شارك الكود مع شريكك",
+      orJoin:               "أو انضم",
+      guestNamePlaceholder: "اسمك",
+      codePlaceholder:      "الكود",
+      join:                 "انضم",
+      invalidCodeTitle:     "كود غير صحيح",
+      invalidCodeMsg:       "راجع الكود وحاول تاني.",
+      notLoggedInTitle:     "لازم تسجل دخول",
+      notLoggedInMsg:       "سجل دخولك عشان تعمل أوضة.",
+      createFailedTitle:    "خطأ",
+      createFailedMsg:      "معرفناش نعمل الأوضة.",
+      roomCodeLabel:        "كود أوضتكم",
+      shareCode:            "شارك الكود ده مع شريكك",
+      waitingForPartner:    "بنستنى شريكك…",
+      levelNames:           ["كسر الجليد", "غزل", "قرب أكتر", "عمق"],
+      levelUpTitle:    (i) => (["المستوى 1: كسر الجليد 💜", "المستوى 2: غزل 🔥", "المستوى 3: قرب أكتر 💫", "المستوى 4: عمق 🌙"] as const)[i],
+      levelUpSubtitle: (i) => (["تعارفوا من جديد…", "هيبقى أكتر شخصية…", "هيبقى أصدق…", "هيبقى عميق وحميمي…"] as const)[i],
+      levelUpContinue:      "كمّل",
+      roundLabel:      (n, total) => `سؤال ${n} من ${total}`,
+      placeholder:          "إجابتك…",
+      submit:               "جاوب",
+      waitingForYou:        "شريكك بينتظر إجابتك…",
+      bothAnswered:         "الاتنين جاوبتوا! 💜",
+      yourAnswer:           "إجابتك",
+      partnerAnswer:        "إجابة شريكك",
+      matchButton:          "😍 ده ظبط",
+      matchedToast:         "متفقين مع بعض! +15 XP 💜",
+      nextQuestion:         "كمّل",
+      gameCompleteTitle:    "خلصتوا! 💜",
+      gameCompleteSub:      "عديتوا كل المستويات.",
+      leaveLobby:           "خروج",
+    },
+    admin: {
+      title:                       "الإدارة",
+      questionsTab:                "كل الأسئلة",
+      usersTab:                    "بحث عن مستخدم",
+      selfTab:                     "إجاباتي",
+      searchQuestionsPlaceholder:  "ابحث في الأسئلة…",
+      noQuestions:                 "لا توجد أسئلة.",
+      deleteBtn:                   "حذف",
+      deleteQuestionConfirmTitle:  "حذف السؤال؟",
+      deleteQuestionConfirmMsg:    (text) => `سيتم إزالة "${text}" من التداول. متابعة؟`,
+      deleteQuestionFailed:        "فشل الحذف.",
+      allCategory:                 "الكل",
+      coupleModeCategory:          "وضع الزوجين",
+      inactiveBadge:               "غير نشط",
+      loadMoreQuestions:           "تحميل المزيد",
+      editBtn:                     "تعديل",
+      saveBtn:                     "حفظ",
+      textDeLabel:                 "النص (ألمانية)",
+      textArLabel:                 "النص (عربية)",
+      textEnLabel:                 "النص (إنجليزية)",
+      categoryLabel:               "الفئة",
+      tierLabel:                   "المستوى",
+      tierJunior:                  "صغار",
+      tierStandard:                "عادي",
+      tierAdult:                   "بالغين",
+      updateQuestionFailed:        "فشل الحفظ.",
+      dailyQuestionTitle:          "سؤال اليوم",
+      noDailyQuestion:             "لا يوجد سؤال يومي محدد.",
+      pickNewDailyBtn:             "اختيار سؤال يومي جديد",
+      setDailyQuestionFailed:      "تعذر تعيين سؤال اليوم.",
+      noCandidateQuestions:        "لم يتم العثور على أسئلة مناسبة.",
+      searchUserPlaceholder:       "ابحث عن اسم مستخدم…",
+      noUsers:                     "لا يوجد مستخدمون.",
+      statXp:                      "XP",
+      statLevel:                   "المستوى",
+      statAnswers:                 "الإجابات",
+      statWins:                    "الانتصارات",
+      clearLocalBtn:               "حذف الإجابات",
+      deleteDbBtn:                 "حذف كل الإجابات (قاعدة البيانات)",
+      deleteAnswersConfirmTitle:   "حذف الإجابات؟",
+      deleteAnswersConfirmMsg:     (username) => `سيتم حذف كل إجابات ${username} نهائيًا من قاعدة البيانات. متابعة؟`,
+      deleteAnswersFailed:         "فشل الحذف.",
+      deleteDone:                  "تم.",
+      selfIntro:                   "يحذف إجاباتك الخاصة — محليًا ومن قاعدة البيانات.",
+      selfDeleteBtn:               "حذف إجاباتي",
+      selfDeleteConfirmMsg:        "سيتم حذف إجاباتك نهائيًا (محليًا ومن قاعدة البيانات). متابعة؟",
+      cancel:                      "إلغاء",
+      localOnlyHint:               "يعمل محليًا فقط لحسابك أنت",
     },
   },
 
@@ -574,12 +901,15 @@ export const translations: Record<Lang, Translations> = {
       voteForBest: "Vote for the best answer",
       followers:   "followers",
       submitAnswer:"Submit answer",
+      nearMiss:    (n) => `Missed by just ${n} vote${n === 1 ? "" : "s"}! 😤`,
+      comboBadge:  (n) => `🔥 ${n}x COMBO`,
     },
     tabs: {
       heute:  "Today",
       feed:   "Feed",
       party:  "Party",
       profil: "Profile",
+      admin:  "Admin",
     },
     onboarding: {
       skip:           "Skip",
@@ -592,6 +922,7 @@ export const translations: Record<Lang, Translations> = {
       chooseLanguage: "Choose your language",
     },
     home: {
+      slogan:        "What does the world think?",
       question:      "What if you achieved your life goal today?",
       questionLabel: "Question of the Day",
       placeholder:   "Your answer… (max 80 characters)",
@@ -602,6 +933,9 @@ export const translations: Record<Lang, Translations> = {
       profileCta:    "Create profile",
       liveBannerMsg: "Sara Talks is live right now — ask your question!",
       liveBannerCta: "Go to Fan Stage →",
+      bonusQuestionLabel: "Bonus Question",
+      liveBadge:       "🌍 TODAY",
+      worldPulseTeaser: (count) => `${count} people have already answered today`,
     },
     progress: {
       xpGained:                (n) => `+${n} XP`,
@@ -631,8 +965,9 @@ export const translations: Record<Lang, Translations> = {
       question:         "What if you had no internet for a month?",
       playWithFriends:  "Play with friends",
       playerCount:      "2–8 players · Everyone on their own device",
-      createRoom:       "Create room",
-      youBecomeHost:    "You become host",
+      freePlayTitle:    "Free Play",
+      freePlaySubtitle: "Random questions from every category",
+      arenaCardSubtitle: (name) => `Questions from ${name}`,
       orJoin:           "or join",
       guestNamePlaceholder: "Your nickname",
       codePlaceholder:  "6-char code",
@@ -664,6 +999,10 @@ export const translations: Record<Lang, Translations> = {
       tieTitle:         "Tie! 🤝",
       tieMsg:           "Tie — everyone wins!",
       tieXpToast:       "+50 XP each",
+      suddenDeathBtn:   "⚡ Sudden Death",
+      suddenDeathTitle: "SUDDEN DEATH",
+      suddenDeathHint:  "First answer wins!",
+      suddenDeathWinner:(name) => `${name} was fastest!`,
     },
     fanstage: {
       subLabel:        "Question by Sara Talks",
@@ -741,10 +1080,108 @@ export const translations: Record<Lang, Translations> = {
       empty:     "Follow other players to see their feed.",
       giftToast: "Coming soon",
     },
+    companion: {
+      eggHint:     "Answer to awaken your companion",
+      mysteryHint: "No companion awakened yet.",
+      stageLine:   (name, stage) => `${name} · Stage ${stage}`,
+      reactions: {
+        anka:    "Bold choice!",
+        dschinn: "Nice move!",
+        saqr:    "Honest and clear.",
+        layla:   "From the heart.",
+      },
+    },
     search: {
       placeholder: "Search by username…",
       prompt:      "Search for other players",
       noResults:   "No players found",
+    },
+    couple: {
+      cardTitle:            "💜 Together",
+      cardSubtitle:         "Questions for you both",
+      entryTitle:           "Together",
+      entrySub:             "For couples · 2 players",
+      createRoom:           "Create room",
+      youBecomeHost:        "Share the code with your partner",
+      orJoin:               "or join",
+      guestNamePlaceholder: "Your name",
+      codePlaceholder:      "CODE",
+      join:                 "Join",
+      invalidCodeTitle:     "Invalid code",
+      invalidCodeMsg:       "Check the code and try again.",
+      notLoggedInTitle:     "Not signed in",
+      notLoggedInMsg:       "Sign in to create a room.",
+      createFailedTitle:    "Error",
+      createFailedMsg:      "Couldn't create the room.",
+      roomCodeLabel:        "Your code",
+      shareCode:            "Share this code with your partner",
+      waitingForPartner:    "Waiting for your partner…",
+      levelNames:           ["Icebreaker", "Flirt", "Closer", "Deep"],
+      levelUpTitle:    (i) => (["Level 1: Icebreaker 💜", "Level 2: Flirt 🔥", "Level 3: Closer 💫", "Level 4: Deep 🌙"] as const)[i],
+      levelUpSubtitle: (i) => (["Getting to know each other…", "it's getting more personal…", "it's getting more honest…", "it's getting deep and intimate…"] as const)[i],
+      levelUpContinue:      "Continue",
+      roundLabel:      (n, total) => `Question ${n} of ${total}`,
+      placeholder:          "Your answer…",
+      submit:               "Answer",
+      waitingForYou:        "Your partner is waiting for your answer…",
+      bothAnswered:         "You both answered! 💜",
+      yourAnswer:           "Your answer",
+      partnerAnswer:        "Partner's answer",
+      matchButton:          "😍 That's so true",
+      matchedToast:         "You match! +15 XP 💜",
+      nextQuestion:         "Continue",
+      gameCompleteTitle:    "All done! 💜",
+      gameCompleteSub:      "You made it through every level.",
+      leaveLobby:           "Leave",
+    },
+    admin: {
+      title:                       "Admin",
+      questionsTab:                "All Questions",
+      usersTab:                    "User Search",
+      selfTab:                     "My Answers",
+      searchQuestionsPlaceholder:  "Search questions…",
+      noQuestions:                 "No questions found.",
+      deleteBtn:                   "Delete",
+      deleteQuestionConfirmTitle:  "Delete question?",
+      deleteQuestionConfirmMsg:    (text) => `"${text}" will be removed from rotation. Continue?`,
+      deleteQuestionFailed:        "Delete failed.",
+      allCategory:                 "All",
+      coupleModeCategory:          "Couple Mode",
+      inactiveBadge:               "Inactive",
+      loadMoreQuestions:           "Load more",
+      editBtn:                     "Edit",
+      saveBtn:                     "Save",
+      textDeLabel:                 "Text (German)",
+      textArLabel:                 "Text (Arabic)",
+      textEnLabel:                 "Text (English)",
+      categoryLabel:               "Category",
+      tierLabel:                   "Tier",
+      tierJunior:                  "Junior",
+      tierStandard:                "Standard",
+      tierAdult:                   "Adult",
+      updateQuestionFailed:        "Save failed.",
+      dailyQuestionTitle:          "Daily Question",
+      noDailyQuestion:             "No daily question set.",
+      pickNewDailyBtn:             "Pick new daily question",
+      setDailyQuestionFailed:      "Failed to set daily question.",
+      noCandidateQuestions:        "No eligible questions found.",
+      searchUserPlaceholder:       "Search username…",
+      noUsers:                     "No users found.",
+      statXp:                      "XP",
+      statLevel:                   "Level",
+      statAnswers:                 "Answers",
+      statWins:                    "Wins",
+      clearLocalBtn:               "Clear answers",
+      deleteDbBtn:                 "Delete all answers (DB)",
+      deleteAnswersConfirmTitle:   "Delete answers?",
+      deleteAnswersConfirmMsg:     (username) => `All of ${username}'s answers will be permanently deleted from the database. Continue?`,
+      deleteAnswersFailed:         "Delete failed.",
+      deleteDone:                  "Done.",
+      selfIntro:                   "Clears your own answers — locally and in the database.",
+      selfDeleteBtn:               "Delete my answers",
+      selfDeleteConfirmMsg:        "Your answers will be permanently deleted (locally and in the database). Continue?",
+      cancel:                      "Cancel",
+      localOnlyHint:               "Local-only — only works for your own account",
     },
   },
 };

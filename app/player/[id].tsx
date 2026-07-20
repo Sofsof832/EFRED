@@ -8,6 +8,8 @@ import { useLangStore, useAuthStore } from "../../store";
 import { translations } from "../../lib/i18n";
 import { flexRow } from "../../lib/rtl";
 import { Avatar } from "../../components/Avatar";
+import { Companion, CompanionEgg } from "../../components/Companion";
+import { companionForStyle, stageForLevel, dominantStyleFromCounts } from "../../lib/companions";
 
 const STYLE_ORDER: StyleKey[] = ["funny", "honest", "brave", "empathy"];
 const STYLE_EMOJI: Record<StyleKey, string> = { funny: "😂", honest: "💙", brave: "🔥", empathy: "🤝" };
@@ -174,6 +176,10 @@ export default function PlayerProfileScreen() {
 
   const streak = profile.streak_days ?? 0;
   const hasStyleData = STYLE_ORDER.some((k) => stylePct[k] > 0);
+  const dominantStyle = dominantStyleFromCounts(stylePct);
+  const companion = dominantStyle ? companionForStyle(dominantStyle) : null;
+  const companionStage = stageForLevel(profile.level ?? 1);
+  const langKey = lang.toLowerCase() as "de" | "ar" | "en";
 
   return (
     <ScrollView
@@ -218,6 +224,23 @@ export default function PlayerProfileScreen() {
               </Text>
             )}
           </TouchableOpacity>
+        )}
+      </View>
+
+      {/* ── Soul companion ───────────────────────────────── */}
+      <View style={styles.companionSection}>
+        {companion ? (
+          <>
+            <Companion type={companion.id} stage={companionStage} size={140} />
+            <Text style={[styles.companionName, isRtl && styles.rtl]}>
+              {t.companion.stageLine(companion.stageNames[langKey][companionStage - 1], companionStage)}
+            </Text>
+          </>
+        ) : (
+          <>
+            <CompanionEgg size={140} />
+            <Text style={[styles.companionName, isRtl && styles.rtl]}>{t.companion.mysteryHint}</Text>
+          </>
         )}
       </View>
 
@@ -360,6 +383,9 @@ const styles = StyleSheet.create({
   },
   followBtnTxt:   { ...Typography.button, color: "#fff" },
   followBtnTxtOn: { color: Colors.accent },
+
+  companionSection: { alignItems: "center", gap: Spacing.xs, paddingVertical: Spacing.sm },
+  companionName: { ...Typography.body, color: Colors.sub, fontWeight: "700" },
 
   statsGrid: { flexDirection: "row", flexWrap: "wrap", gap: Spacing.sm },
   statCard:  { flex: 1, minWidth: "30%", backgroundColor: Colors.surface, borderRadius: BorderRadius.lg, padding: Spacing.md, alignItems: "center", gap: 4, borderWidth: 1, borderColor: Colors.border },

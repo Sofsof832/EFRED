@@ -22,6 +22,12 @@ export interface User {
   streak_days: number;
   total_answers: number;
   total_wins: number;
+  // Loaded via the is_admin() RPC on login/sync (see app/_layout.tsx) —
+  // never a column read directly off users, and never trusted for
+  // destructive actions, which are re-checked server-side by the admin
+  // RPCs themselves (see supabase/sql/admin_setup.sql). This flag only
+  // ever gates local UI (the hidden Admin tab).
+  isAdmin: boolean;
 }
 
 export interface Question {
@@ -55,14 +61,29 @@ export interface Room {
   is_active: boolean;
   is_live_event: boolean;
   creator_handle: string | null;
+  // Arena (see lib/arenas.ts) the host picked at create_room time — null
+  // means "Gemischt" (no category filter). Couple rooms never set this;
+  // they derive their category from round_number instead (see
+  // coupleCategoryForRound in supabase/functions/room-actions/index.ts).
+  category?: string | null;
   // 'lobby' before the host starts the game, 'playing' for the duration of
-  // the match, 'scoring' for the brief window close_round holds an
-  // exclusive claim on a round while it marks winners/awards XP (see
-  // room-actions/index.ts — this is what makes close_round idempotent
-  // under concurrent calls), 'ended' once the final round's close_round
-  // has run. Host-driven only (see rooms.startGame / rooms.closeRound in
-  // lib/supabase.ts).
-  phase: "lobby" | "playing" | "scoring" | "ended";
+  // the match, 'scoring' for the brief window close_round/resolve_tie_continue/
+  // sudden_death hold an exclusive claim on a round while they mark
+  // winners/award XP (see room-actions/index.ts — this is what makes them
+  // idempotent under concurrent calls), 'tie_pending' when a round tied and
+  // the host hasn't yet chosen "Continue" or "Sudden Death", 'sudden_death'
+  // during the 15s same-question blitz, 'ended' once the final round's
+  // close_round (or its tie/sudden-death follow-up) has run. Host-driven
+  // only (see rooms.startGame / rooms.closeRound / rooms.resolveTie /
+  // rooms.startSuddenDeath in lib/supabase.ts).
+  phase: "lobby" | "playing" | "scoring" | "tie_pending" | "sudden_death" | "ended";
+  // Only set while phase === 'sudden_death' — the 15s blitz deadline,
+  // as a real timestamp column (not a bare realtime broadcast) so a
+  // late-joining or reconnecting client computes the same countdown.
+  sudden_death_deadline?: string | null;
+  // Only set while phase === 'sudden_death' — the tied players' user ids,
+  // the only ones allowed to submit a winning blitz answer.
+  sudden_death_eligible_user_ids?: string[] | null;
 }
 
 export interface Participant {
@@ -144,6 +165,11 @@ interface AuthState {
   // known — entries are saved at submit time, before that's decided.
   updateLatestAnswer: (patch: { xpDelta?: number; won?: boolean }) => void;
   addAnsweredQuestionId: (questionId: string) => void;
+  // Admin screen "clear answers" actions (app/(tabs)/admin/index.tsx) —
+  // wipes this device's local answered-question cache only. Distinct from
+  // resetAuth: this doesn't touch `user`/answerHistory, and is meant to be
+  // callable while still signed in.
+  clearAnsweredQuestionIds: () => void;
   // Logout and account deletion: wipes local auth state (and, via
   // useProgressStore.reset(), local XP/level/streak) so no stale
   // user/history/progress survives into whichever account signs in next
@@ -189,6 +215,7 @@ export const useAuthStore = create<AuthState>()(
             ? state
             : { answeredQuestionIds: [...state.answeredQuestionIds, questionId] }
         ),
+      clearAnsweredQuestionIds: () => set({ answeredQuestionIds: [] }),
       resetAuth: () => {
         set({ user: null, answerHistory: [], answeredQuestionIds: [] });
         useProgressStore.getState().reset();
@@ -309,28 +336,65 @@ interface ProgressState {
   streakDays: number;
   streakLastDate: string | null;
   totalAnswers: number;
+  // Set by app/_layout.tsx when a fresh DB sync finds the level higher than
+  // this device's last-known (persisted) level — i.e. the player leveled up
+  // since their last session on this device. profile.tsx watches this to
+  // fire the companion's 'evolve' reaction, then clears it. Deliberately
+  // left out of partialize below: it's a one-shot signal, not state to persist.
+  pendingEvolution: boolean;
+  // Set by Home/Solo/Party the instant the local player's own answer is
+  // revealed as a round's winner — profile.tsx may not even be mounted at
+  // that moment (the player is on the play screen), so this durable flag
+  // (same pattern as pendingEvolution) is what lets the companion's 'win'
+  // reaction still fire the next time Profile is opened, instead of a
+  // screen-lifetime watcher that only fires if Profile happens to already
+  // be mounted in the background.
+  pendingWin: boolean;
+  // Consecutive round wins (Home/Solo/Party alike), reset by any loss or
+  // tie. Drives both the combo badge and the XP multiplier (see
+  // comboMultiplierForStreak below). For guests this is the only copy that
+  // exists; for signed-in players, setFromDB's winStreak param keeps it in
+  // lockstep with users.win_streak (the server is authoritative there,
+  // same reasoning as xp/level/streakDays elsewhere in this store).
+  winStreak: number;
 
   addXP: (amount: number) => AddXPResult;
   recordAnswerSubmitted: () => { days: number; changed: boolean };
   checkStreakOnOpen: () => { broken: boolean };
+  // Call once per concluded round (Home/Solo/Party), win or not — increments
+  // winStreak on a win, resets it to 0 otherwise. Returns the new streak so
+  // callers can immediately compute this round's XP multiplier without a
+  // second read (state updates aren't visible synchronously via get()).
+  recordRoundResult: (won: boolean) => { streak: number };
   // Supabase is the single source of truth for xp/level/streak/total
   // answers — called on login and after every XP-awarding action so this
   // device's copy can never drift from users.xp / users.streak_days /
-  // users.total_answers. streakLastDate is optional: pass it (from
-  // users.streak_last) whenever it's known, since leaving it stale would
-  // make the next recordAnswerSubmitted() miscompute the streak instead of
-  // just extending the one just seeded from the DB.
+  // users.total_answers. streakLastDate and winStreak are optional: pass
+  // them (from users.streak_last / users.win_streak) whenever known, since
+  // leaving them stale would make the next recordAnswerSubmitted()/combo
+  // badge miscompute instead of just extending what was just seeded from
+  // the DB.
   setFromDB: (
     xp: number,
     level: number,
     streakDays: number,
     totalAnswers: number,
-    streakLastDate?: string | null
+    streakLastDate?: string | null,
+    winStreak?: number
   ) => void;
   // Account deletion: this device's local XP/level/streak belong to the
   // account that's gone now — don't leave them dangling for whatever
   // account signs in next.
   reset: () => void;
+  setPendingEvolution: (v: boolean) => void;
+  setPendingWin: (v: boolean) => void;
+}
+
+// 2 consecutive wins -> 1.5x XP, 3+ -> 2x. Below 2, no bonus.
+export function comboMultiplierForStreak(streak: number): number {
+  if (streak >= 3) return 2;
+  if (streak >= 2) return 1.5;
+  return 1;
 }
 
 export const useProgressStore = create<ProgressState>()(
@@ -341,6 +405,9 @@ export const useProgressStore = create<ProgressState>()(
       streakDays: 0,
       streakLastDate: null,
       totalAnswers: 0,
+      pendingEvolution: false,
+      pendingWin: false,
+      winStreak: 0,
 
       addXP: (amount) => {
         const prevLevel = get().level;
@@ -373,16 +440,25 @@ export const useProgressStore = create<ProgressState>()(
         return { broken: false };
       },
 
-      setFromDB: (xp, level, streakDays, totalAnswers, streakLastDate) =>
+      recordRoundResult: (won) => {
+        const streak = won ? get().winStreak + 1 : 0;
+        set({ winStreak: streak });
+        return { streak };
+      },
+
+      setFromDB: (xp, level, streakDays, totalAnswers, streakLastDate, winStreak) =>
         set((state) => ({
           xp,
           level,
           streakDays,
           totalAnswers,
           streakLastDate: streakLastDate !== undefined ? streakLastDate : state.streakLastDate,
+          winStreak: winStreak !== undefined ? winStreak : state.winStreak,
         })),
 
-      reset: () => set({ xp: 0, level: 1, streakDays: 0, streakLastDate: null, totalAnswers: 0 }),
+      reset: () => set({ xp: 0, level: 1, streakDays: 0, streakLastDate: null, totalAnswers: 0, winStreak: 0 }),
+      setPendingEvolution: (pendingEvolution) => set({ pendingEvolution }),
+      setPendingWin: (pendingWin) => set({ pendingWin }),
     }),
     {
       name: "efred-progress",
@@ -393,6 +469,7 @@ export const useProgressStore = create<ProgressState>()(
         streakDays: state.streakDays,
         streakLastDate: state.streakLastDate,
         totalAnswers: state.totalAnswers,
+        winStreak: state.winStreak,
       }),
     }
   )

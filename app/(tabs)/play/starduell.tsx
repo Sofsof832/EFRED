@@ -9,6 +9,8 @@ import {
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
+import * as Haptics from "expo-haptics";
+import { safeImpact } from "../../../lib/haptics";
 import { Colors, Spacing, Typography, BorderRadius } from "../../../constants/design";
 import { useLangStore } from "../../../store";
 import { translations, LANGS, type Lang } from "../../../lib/i18n";
@@ -180,6 +182,7 @@ export default function StarDuellScreen() {
 
   const handleVote = (id: string) => {
     if (voted !== null) return;
+    safeImpact(Haptics.ImpactFeedbackStyle.Medium);
     setVoted(id);
     setAnswers((prev) => prev.map((a) => (a.id === id ? { ...a, votes: a.votes + 1 } : a)));
   };

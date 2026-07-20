@@ -37,6 +37,71 @@ const corsHeaders = {
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
 };
 
+// Couple mode's 4 question-pool levels, one every 5 rounds. This exact
+// formula is duplicated in lib/couple.ts on the client (round_number is
+// synced via realtime, so both sides always land on the same level for a
+// given round without either needing to ask the other) — same duplication
+// pattern as the combo-XP curve, which is intentionally kept in sync
+// between combo_system.sql/award_xp_event and this file's inline copy
+// rather than shared across the Deno/Expo boundary.
+const COUPLE_LEVELS = ["icebreaker", "flirt", "closer", "deep"];
+const COUPLE_QUESTIONS_PER_LEVEL = 5;
+function coupleCategoryForRound(roundNumber: number): string {
+  const levelIndex = Math.min(COUPLE_LEVELS.length - 1, Math.floor((roundNumber - 1) / COUPLE_QUESTIONS_PER_LEVEL));
+  return `couple_${COUPLE_LEVELS[levelIndex]}`;
+}
+
+// Shared by close_round's sole-winner path, resolve_tie_continue, and
+// sudden_death's submit stage — every place a round's outcome is finally
+// settled (i.e. NOT held at 'tie_pending'/'sudden_death') needs to move
+// the room to its next question or end the game identically. Extracted so
+// this logic — which determines round_number/question_id for every
+// client — exists exactly once instead of drifting across three call
+// sites that are each hard to exercise in isolation.
+async function advanceRoomRound(
+  // deno-lint-ignore no-explicit-any
+  supabase: any,
+  room: { id: string; round_number: number; total_rounds: number; used_question_ids: string[] | null; mode?: string; category?: string | null }
+): Promise<{ isLastRound: boolean }> {
+  const isLastRound = room.round_number >= room.total_rounds;
+
+  if (isLastRound) {
+    await supabase
+      .from("rooms")
+      .update({ is_active: false, phase: "ended", sudden_death_deadline: null, sudden_death_eligible_user_ids: null })
+      .eq("id", room.id);
+  } else {
+    // Random next question, excluding everything already asked in this
+    // room so far this game. Couple rooms pull from the level-appropriate
+    // couple_* category instead of the default debate/standard pool —
+    // round_number + 1 because this is picking the *next* round's question.
+    // Every other mode uses whatever Arena (see lib/arenas.ts) the host
+    // picked at create_room time, stored on rooms.category — null/absent
+    // there means "Gemischt" (no filter), same as it always was.
+    const usedIds: string[] = room.used_question_ids ?? [];
+    const rpcParams: { exclude_ids: string[]; p_category?: string } = { exclude_ids: usedIds };
+    if (room.mode === "couple") rpcParams.p_category = coupleCategoryForRound(room.round_number + 1);
+    else if (room.category) rpcParams.p_category = room.category;
+    const { data: nextQuestions, error: nextQuestionError } = await supabase.rpc("get_random_question", rpcParams);
+    if (nextQuestionError) console.error("get_random_question failed:", nextQuestionError);
+    const nextQ = nextQuestions?.[0] ?? null;
+
+    await supabase
+      .from("rooms")
+      .update({
+        round_number: room.round_number + 1,
+        question_id: nextQ?.id,
+        used_question_ids: nextQ ? [...usedIds, nextQ.id] : usedIds,
+        phase: "playing",
+        sudden_death_deadline: null,
+        sudden_death_eligible_user_ids: null,
+      })
+      .eq("id", room.id);
+  }
+
+  return { isLastRound };
+}
+
 serve(async (req: Request) => {
   if (req.method === "OPTIONS") {
     return new Response("ok", { headers: corsHeaders });
@@ -79,6 +144,9 @@ serve(async (req: Request) => {
     join_room: { max: 20, windowSeconds: 3600 },
     start_game: { max: 10, windowSeconds: 3600 },
     close_round: { max: 50, windowSeconds: 3600 },
+    resolve_tie_continue: { max: 50, windowSeconds: 3600 },
+    sudden_death: { max: 50, windowSeconds: 3600 },
+    couple_reveal: { max: 200, windowSeconds: 3600 },
   };
   const rateLimit = RATE_LIMITS[action];
   if (rateLimit && user) {
@@ -103,7 +171,21 @@ serve(async (req: Request) => {
   switch (action) {
     // ── CREATE ROOM ────────────────────────────────────────
     case "create_room": {
-      const { tier, mode, total_rounds, is_live_event, creator_handle } = payload;
+      const { tier, mode, total_rounds, is_live_event, creator_handle, max_players, category } = payload;
+      const isCouple = mode === "couple";
+
+      // Arena (see lib/arenas.ts) the host picked, or null for "Gemischt".
+      // couple_* is never a legitimate Arena selection (those categories
+      // belong only to Couple mode's own round-based leveling) — a
+      // hand-crafted payload trying to sneak one in here is dropped rather
+      // than trusted, same defensive posture as the rest of this function.
+      let normalizedCategory: string | null = typeof category === "string" && category.trim() ? category.trim() : null;
+      if (normalizedCategory?.startsWith("couple_")) normalizedCategory = null;
+      // "mixed" is the client's sentinel for "no filter" (see lib/arenas.ts)
+      // and must never be stored literally — a room with category='mixed'
+      // would filter every round on a category no question has, silently
+      // starving get_random_question for the room's whole lifetime.
+      if (normalizedCategory === "mixed") normalizedCategory = null;
 
       // Generate unique code
       let code: string;
@@ -121,10 +203,20 @@ serve(async (req: Request) => {
         attempts++;
       } while (attempts < 5);
 
-      // Random starting question (category='debate' OR tier='standard') —
-      // the room-level `tier` param no longer narrows this pick; it still
-      // gets stored on the room row for other uses.
-      const { data: firstQuestions, error: questionError } = await supabase.rpc("get_random_question", { exclude_ids: [] });
+      // Random starting question. Couple rooms start at level 1
+      // ('couple_icebreaker'); every other mode either uses the host's
+      // chosen Arena (normalizedCategory) or falls back to the existing
+      // category='debate' OR tier='standard' pick — the room-level `tier`
+      // param no longer narrows that pick; it still gets stored on the
+      // room row for other uses.
+      const { data: firstQuestions, error: questionError } = await supabase.rpc(
+        "get_random_question",
+        isCouple
+          ? { exclude_ids: [], p_category: coupleCategoryForRound(1) }
+          : normalizedCategory
+            ? { exclude_ids: [], p_category: normalizedCategory }
+            : { exclude_ids: [] }
+      );
       if (questionError) console.error("get_random_question failed:", questionError);
       const question = firstQuestions?.[0] ?? null;
 
@@ -137,7 +229,12 @@ serve(async (req: Request) => {
           used_question_ids: question ? [question.id] : [],
           mode,
           tier,
-          total_rounds: total_rounds ?? 5,
+          // Couple rooms derive their category from round_number instead
+          // (see coupleCategoryForRound) — never store an Arena for them.
+          category: isCouple ? null : normalizedCategory,
+          // 4 couple levels x 5 questions each, unless the caller overrides.
+          total_rounds: total_rounds ?? (isCouple ? COUPLE_LEVELS.length * COUPLE_QUESTIONS_PER_LEVEL : 5),
+          max_players: max_players ?? 8,
           is_live_event: is_live_event ?? false,
           creator_handle: creator_handle ?? null,
         })
@@ -272,11 +369,24 @@ serve(async (req: Request) => {
       // claim and stranding it in 'scoring').
       const { data: hostCheck } = await supabase
         .from("rooms")
-        .select("host_id")
+        .select("host_id, mode")
         .eq("id", room_id)
         .single();
 
-      if (hostCheck?.host_id !== user!.id) {
+      // Couple rooms have no real host hierarchy for "advance the round" —
+      // either partner can call this once both have answered. Every other
+      // mode keeps the original host-only gate.
+      if (hostCheck?.mode === "couple") {
+        const { data: participantCheck } = await supabase
+          .from("room_participants")
+          .select("id")
+          .eq("room_id", room_id)
+          .eq("user_id", user!.id)
+          .maybeSingle();
+        if (!participantCheck) {
+          return new Response("Forbidden", { status: 403, headers: corsHeaders });
+        }
+      } else if (hostCheck?.host_id !== user!.id) {
         return new Response("Forbidden", { status: 403, headers: corsHeaders });
       }
 
@@ -301,7 +411,7 @@ serve(async (req: Request) => {
         .update({ phase: "scoring" })
         .eq("id", room_id)
         .eq("phase", "playing")
-        .select("id, question_id, round_number, total_rounds, used_question_ids")
+        .select("id, question_id, round_number, total_rounds, used_question_ids, mode, category")
         .single();
 
       if (!claimedRoom) {
@@ -312,6 +422,23 @@ serve(async (req: Request) => {
         );
       }
       const room = claimedRoom;
+
+      // ── Couple mode: no voting, no winner — just advance ──────────
+      // "Both answered, then compare" has nothing for this function to
+      // decide; the reveal itself (side-by-side answers, optional mutual
+      // "Das trifft es" tap) is handled entirely by the couple_reveal
+      // action below. This is purely the "we're both ready, move on" step.
+      if (room.mode === "couple") {
+        const { isLastRound } = await advanceRoomRound(supabase, room);
+        const { data: freshRoom } = await supabase.from("rooms").select("*").eq("id", room_id).single();
+        console.log("[close_round] couple mode — advanced without voting", {
+          room_id, round_number: room.round_number, isLastRound,
+        });
+        return new Response(
+          JSON.stringify({ is_couple: true, is_tie: false, game_over: isLastRound, room: freshRoom }),
+          { headers: { ...corsHeaders, "Content-Type": "application/json" } }
+        );
+      }
 
       // Find winner(s) — every answer tied for the most votes, not just
       // whichever row `.limit(1).single()` happened to return first. That
@@ -353,10 +480,14 @@ serve(async (req: Request) => {
 
       const winners = maxVotes > 0 ? roundAnswers.filter((a) => a.vote_count === maxVotes) : [];
       const isTie = winners.length > 1;
-      // Sole winner gets the full 100 XP; a tie splits it to 50 XP each
-      // (matches the "+50 XP alle" tie toast in the client's results
-      // reveal) — each tied player is still credited a full win, though.
+      // Sole winner gets the full 100 XP (combo-multiplied — see below); a
+      // tie splits a flat, non-multiplied 50 XP each (matches the "+50 XP
+      // alle" tie toast in the client's results reveal) — each tied player
+      // is still credited a full win on total_wins, but a tie never counts
+      // as a combo win (see supabase/sql/combo_system.sql).
       const xpPerWinner = isTie ? 50 : 100;
+      // Only a genuine sole winner extends the combo streak.
+      const soleWinnerId = winners.length === 1 ? winners[0].id : null;
 
       console.log("[close_round] vote snapshot before deciding winner(s)", {
         room_id,
@@ -367,44 +498,55 @@ serve(async (req: Request) => {
         isTie,
       });
 
+      // Combo streak: reset win_streak for every registered participant
+      // who did NOT solely win this round — covers genuine losers and, on
+      // a tie, the tied "winners" too (a tie is never a combo win). Done
+      // as its own pass over roundAnswers (not just `winners`) so it also
+      // covers the "nobody voted, maxVotes=0" case where winners is empty.
+      // Safe to run immediately even for a tie we're about to hold open
+      // below — resetting to 0 is monotonic; if Sudden Death later
+      // produces a winner, their streak just starts fresh at 1 (the tie
+      // already broke whatever streak they had coming in).
+      for (const a of roundAnswers) {
+        if (!a.user_id || a.id === soleWinnerId) continue;
+        await supabase.from("users").update({ win_streak: 0 }).eq("id", a.user_id);
+      }
+
+      // ── Tie: hold instead of resolving ──────────────────────
+      // "Same question stays" for Sudden Death means close_round can no
+      // longer unconditionally advance round_number/question_id on a tie —
+      // it holds the room at 'tie_pending' (still the tied question, still
+      // this round_number) and defers both the award AND the round-advance
+      // to whichever the host picks next: resolve_tie_continue (accept the
+      // tie, same 50-XP-each behavior this branch used to run inline) or
+      // sudden_death (stage='start'). No XP is awarded and no answer is
+      // marked is_winner here — either follow-up action does that, exactly
+      // once, so a tie can never be double-paid.
+      if (isTie) {
+        await supabase.from("rooms").update({ phase: "tie_pending" }).eq("id", room_id);
+        console.log("[close_round] tie — holding at tie_pending, not advancing", {
+          room_id, round_number: room.round_number, winnerCount: winners.length,
+        });
+        return new Response(
+          JSON.stringify({ winners, is_tie: true, game_over: false }),
+          { headers: { ...corsHeaders, "Content-Type": "application/json" } }
+        );
+      }
+
       // Advance round or end game. No extra WHERE guard needed here — the
       // 'scoring' claim above already guarantees this caller is the only
       // one that can be processing this room right now.
-      const isLastRound = room.round_number >= room.total_rounds;
-
-      if (isLastRound) {
-        await supabase
-          .from("rooms")
-          .update({ is_active: false, phase: "ended" })
-          .eq("id", room_id);
-      } else {
-        // Random next question, excluding everything already asked in
-        // this room so far this game.
-        const usedIds: string[] = room.used_question_ids ?? [];
-        const { data: nextQuestions, error: nextQuestionError } = await supabase.rpc("get_random_question", { exclude_ids: usedIds });
-        if (nextQuestionError) console.error("get_random_question failed:", nextQuestionError);
-        const nextQ = nextQuestions?.[0] ?? null;
-
-        await supabase
-          .from("rooms")
-          .update({
-            round_number: room.round_number + 1,
-            question_id: nextQ?.id,
-            used_question_ids: nextQ ? [...usedIds, nextQ.id] : usedIds,
-            phase: "playing",
-          })
-          .eq("id", room_id);
-      }
+      const { isLastRound } = await advanceRoomRound(supabase, room);
 
       if (winners.length > 0) {
-        // Mark winners
-        await supabase
-          .from("answers")
-          .update({ is_winner: true, xp_earned: xpPerWinner })
-          .in("id", winners.map((w) => w.id));
-
         for (const winner of winners) {
-          if (!winner.user_id) continue;
+          const isSoleWinner = winner.id === soleWinnerId;
+          let xpAward = xpPerWinner;
+
+          if (!winner.user_id) {
+            await supabase.from("answers").update({ is_winner: true, xp_earned: xpAward }).eq("id", winner.id);
+            continue;
+          }
 
           // award_xp was dropped (see supabase/sql/security_fix_xp_votes.sql
           // — it let any client credit arbitrary XP to an arbitrary user).
@@ -413,11 +555,20 @@ serve(async (req: Request) => {
           // lookup award_xp used to keep solo and party level math in sync.
           const { data: winnerUser } = await supabase
             .from("users")
-            .select("xp, total_wins")
+            .select("xp, total_wins, win_streak")
             .eq("id", winner.user_id)
             .single();
+          let newStreak = 0;
           if (winnerUser) {
-            const newXp = (winnerUser.xp ?? 0) + xpPerWinner;
+            if (isSoleWinner) {
+              // Same combo curve as award_xp_event in supabase/sql/combo_system.sql:
+              // 2 wins in a row -> 1.5x, 3+ -> 2x.
+              newStreak = (winnerUser.win_streak ?? 0) + 1;
+              const comboMultiplier = newStreak >= 3 ? 2 : newStreak >= 2 ? 1.5 : 1;
+              xpAward = Math.round(xpPerWinner * comboMultiplier);
+            }
+
+            const newXp = (winnerUser.xp ?? 0) + xpAward;
             const { data: levelRow } = await supabase
               .from("level_thresholds")
               .select("level")
@@ -432,9 +583,12 @@ serve(async (req: Request) => {
                 xp: newXp,
                 level: levelRow?.level ?? 1,
                 total_wins: (winnerUser.total_wins ?? 0) + 1,
+                win_streak: isSoleWinner ? newStreak : 0,
               })
               .eq("id", winner.user_id);
           }
+
+          await supabase.from("answers").update({ is_winner: true, xp_earned: xpAward }).eq("id", winner.id);
 
           const { data: winnerParticipant } = await supabase
             .from("room_participants")
@@ -445,7 +599,7 @@ serve(async (req: Request) => {
           if (winnerParticipant) {
             await supabase
               .from("room_participants")
-              .update({ score: (winnerParticipant.score ?? 0) + xpPerWinner })
+              .update({ score: (winnerParticipant.score ?? 0) + xpAward })
               .eq("room_id", room_id)
               .eq("user_id", winner.user_id);
           }
@@ -458,6 +612,390 @@ serve(async (req: Request) => {
 
       return new Response(
         JSON.stringify({ winners, is_tie: isTie, game_over: isLastRound }),
+        { headers: { ...corsHeaders, "Content-Type": "application/json" } }
+      );
+    }
+
+    // ── ACCEPT TIE (host only) ─────────────────────────────
+    // The host's alternative to sudden_death after a close_round tie:
+    // award the flat, non-combo 50 XP each (win_streak was already reset
+    // to 0 for these players back in close_round) and advance the round,
+    // exactly what close_round used to do inline on a tie before Sudden
+    // Death required holding it open instead. Also accepts phase =
+    // 'sudden_death' as a host-triggered escape hatch — if nobody submits
+    // during the 15s blitz, there's no server-side timer to auto-resolve
+    // it, so the host falling back to "just accept the tie" is what
+    // prevents the room getting stuck forever.
+    case "resolve_tie_continue": {
+      const { room_id } = payload;
+
+      const { data: hostCheck } = await supabase
+        .from("rooms")
+        .select("host_id")
+        .eq("id", room_id)
+        .single();
+      if (hostCheck?.host_id !== user!.id) {
+        return new Response("Forbidden", { status: 403, headers: corsHeaders });
+      }
+
+      const { data: claimedRoom } = await supabase
+        .from("rooms")
+        .update({ phase: "scoring" })
+        .eq("id", room_id)
+        .in("phase", ["tie_pending", "sudden_death"])
+        .select("id, question_id, round_number, total_rounds, used_question_ids, category")
+        .single();
+
+      if (!claimedRoom) {
+        return new Response(
+          JSON.stringify({ already_closed: true }),
+          { headers: { ...corsHeaders, "Content-Type": "application/json" } }
+        );
+      }
+      const room = claimedRoom;
+
+      const { data: tiedAnswers } = await supabase
+        .from("answers")
+        .select("id, user_id, vote_count")
+        .eq("room_id", room_id)
+        .eq("question_id", room.question_id)
+        .order("vote_count", { ascending: false });
+
+      const rows = tiedAnswers ?? [];
+      const maxVotes = rows[0]?.vote_count ?? 0;
+      const winners = maxVotes > 0 ? rows.filter((a) => a.vote_count === maxVotes) : [];
+
+      if (winners.length > 0) {
+        await supabase.from("answers").update({ is_winner: true, xp_earned: 50 }).in("id", winners.map((w) => w.id));
+
+        for (const winner of winners) {
+          if (!winner.user_id) continue;
+
+          const { data: winnerUser } = await supabase
+            .from("users")
+            .select("xp, total_wins")
+            .eq("id", winner.user_id)
+            .single();
+          if (winnerUser) {
+            const newXp = (winnerUser.xp ?? 0) + 50;
+            const { data: levelRow } = await supabase
+              .from("level_thresholds")
+              .select("level")
+              .lte("xp_required", newXp)
+              .order("xp_required", { ascending: false })
+              .limit(1)
+              .maybeSingle();
+
+            await supabase
+              .from("users")
+              .update({ xp: newXp, level: levelRow?.level ?? 1, total_wins: (winnerUser.total_wins ?? 0) + 1 })
+              .eq("id", winner.user_id);
+          }
+
+          const { data: winnerParticipant } = await supabase
+            .from("room_participants")
+            .select("score")
+            .eq("room_id", room_id)
+            .eq("user_id", winner.user_id)
+            .single();
+          if (winnerParticipant) {
+            await supabase
+              .from("room_participants")
+              .update({ score: (winnerParticipant.score ?? 0) + 50 })
+              .eq("room_id", room_id)
+              .eq("user_id", winner.user_id);
+          }
+        }
+      }
+
+      const { isLastRound } = await advanceRoomRound(supabase, room);
+      // Returned so the host's own client can update its local room state
+      // immediately instead of waiting on the realtime echo (see
+      // hostAppliedRoundEndRef in party.tsx) — same reasoning as why
+      // close_round's direct response, not realtime, drives the host.
+      const { data: freshRoom } = await supabase.from("rooms").select("*").eq("id", room_id).single();
+
+      return new Response(
+        JSON.stringify({ winners, is_tie: true, game_over: isLastRound, room: freshRoom }),
+        { headers: { ...corsHeaders, "Content-Type": "application/json" } }
+      );
+    }
+
+    // ── SUDDEN DEATH ────────────────────────────────────────
+    // Two stages, one action (payload.stage), mirroring how close_round's
+    // atomic claim works: 'start' (host only) moves the room from
+    // 'tie_pending' into a 15s blitz on the SAME question; 'submit' is
+    // called by a tied player right after they've posted a normal answer
+    // row (via the existing answers.submit path) — first eligible,
+    // in-window submitter to reach this wins outright, no voting.
+    case "sudden_death": {
+      const { room_id, stage, answer_id } = payload;
+
+      if (stage === "start") {
+        const { data: hostCheck } = await supabase
+          .from("rooms")
+          .select("host_id")
+          .eq("id", room_id)
+          .single();
+        if (hostCheck?.host_id !== user!.id) {
+          return new Response("Forbidden", { status: 403, headers: corsHeaders });
+        }
+
+        const { data: claimedRoom } = await supabase
+          .from("rooms")
+          .update({ phase: "sudden_death", sudden_death_deadline: new Date(Date.now() + 15000).toISOString() })
+          .eq("id", room_id)
+          .eq("phase", "tie_pending")
+          .select("id, question_id")
+          .single();
+
+        if (!claimedRoom) {
+          return new Response(
+            JSON.stringify({ already_closed: true }),
+            { headers: { ...corsHeaders, "Content-Type": "application/json" } }
+          );
+        }
+
+        // Eligible = whoever was actually tied for the win — recomputed
+        // fresh rather than trusting a client-supplied list. Written in a
+        // second, uncontested update (this call already holds the
+        // exclusive 'tie_pending'->'sudden_death' claim, so nothing else
+        // can be racing this room right now).
+        const { data: tiedAnswers } = await supabase
+          .from("answers")
+          .select("user_id, vote_count")
+          .eq("room_id", room_id)
+          .eq("question_id", claimedRoom.question_id);
+        const rows = tiedAnswers ?? [];
+        const maxVotes = rows.length ? Math.max(...rows.map((a) => a.vote_count ?? 0)) : 0;
+        const eligibleIds = rows
+          .filter((a) => a.vote_count === maxVotes && a.user_id)
+          .map((a) => a.user_id as string);
+
+        const { data: room } = await supabase
+          .from("rooms")
+          .update({ sudden_death_eligible_user_ids: eligibleIds })
+          .eq("id", room_id)
+          .select()
+          .single();
+
+        return new Response(
+          JSON.stringify({ room }),
+          { headers: { ...corsHeaders, "Content-Type": "application/json" } }
+        );
+      }
+
+      if (stage === "submit") {
+        // Cheap pre-check BEFORE the atomic claim — deliberately, so an
+        // ineligible or too-late caller never consumes the claim and
+        // strands a genuine, in-window tied player out of winning. Only a
+        // caller that passes every check here attempts the claim below.
+        const { data: room } = await supabase
+          .from("rooms")
+          .select("phase, question_id, round_number, total_rounds, used_question_ids, sudden_death_deadline, sudden_death_eligible_user_ids")
+          .eq("id", room_id)
+          .single();
+
+        if (!room || room.phase !== "sudden_death") {
+          return new Response(JSON.stringify({ error: "Not in sudden death" }), {
+            status: 409, headers: { ...corsHeaders, "Content-Type": "application/json" },
+          });
+        }
+        if (!(room.sudden_death_eligible_user_ids ?? []).includes(user!.id)) {
+          return new Response("Forbidden", { status: 403, headers: corsHeaders });
+        }
+        if (!room.sudden_death_deadline || Date.now() > new Date(room.sudden_death_deadline).getTime()) {
+          return new Response(JSON.stringify({ error: "Sudden death window has closed" }), {
+            status: 409, headers: { ...corsHeaders, "Content-Type": "application/json" },
+          });
+        }
+
+        // The submitted answer must be real, this player's own, and for
+        // this exact question/room — never trust answer_id alone.
+        const { data: answerRow } = await supabase
+          .from("answers")
+          .select("id, user_id, text, style, vote_count")
+          .eq("id", answer_id)
+          .eq("user_id", user!.id)
+          .eq("question_id", room.question_id)
+          .eq("room_id", room_id)
+          .single();
+        if (!answerRow) {
+          return new Response(JSON.stringify({ error: "Invalid answer" }), {
+            status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" },
+          });
+        }
+
+        // ── Atomic claim — same idiom as close_round's 'playing'->'scoring'.
+        // Only the first eligible, in-window, valid-answer caller to reach
+        // this line ever wins it; every later one gets 0 rows back.
+        const { data: claimedRoom } = await supabase
+          .from("rooms")
+          .update({ phase: "scoring" })
+          .eq("id", room_id)
+          .eq("phase", "sudden_death")
+          .select("id, question_id, round_number, total_rounds, used_question_ids, category")
+          .single();
+
+        if (!claimedRoom) {
+          return new Response(
+            JSON.stringify({ already_closed: true }),
+            { headers: { ...corsHeaders, "Content-Type": "application/json" } }
+          );
+        }
+
+        await supabase.from("answers").update({ is_winner: true, xp_earned: 100 }).eq("id", answerRow.id);
+
+        // Fresh sudden-death win always starts a new streak at 1 (1x) —
+        // win_streak was already reset to 0 for this player back when the
+        // original round tied, so there's nothing to multiply yet.
+        const { data: winnerUser } = await supabase
+          .from("users")
+          .select("xp, total_wins, win_streak")
+          .eq("id", user!.id)
+          .single();
+        let xpAward = 100;
+        if (winnerUser) {
+          const newStreak = (winnerUser.win_streak ?? 0) + 1;
+          const comboMultiplier = newStreak >= 3 ? 2 : newStreak >= 2 ? 1.5 : 1;
+          xpAward = Math.round(100 * comboMultiplier);
+
+          const newXp = (winnerUser.xp ?? 0) + xpAward;
+          const { data: levelRow } = await supabase
+            .from("level_thresholds")
+            .select("level")
+            .lte("xp_required", newXp)
+            .order("xp_required", { ascending: false })
+            .limit(1)
+            .maybeSingle();
+
+          await supabase
+            .from("users")
+            .update({
+              xp: newXp,
+              level: levelRow?.level ?? 1,
+              total_wins: (winnerUser.total_wins ?? 0) + 1,
+              win_streak: newStreak,
+            })
+            .eq("id", user!.id);
+
+          await supabase.from("answers").update({ xp_earned: xpAward }).eq("id", answerRow.id);
+        }
+
+        const { data: winnerParticipant } = await supabase
+          .from("room_participants")
+          .select("score")
+          .eq("room_id", room_id)
+          .eq("user_id", user!.id)
+          .single();
+        if (winnerParticipant) {
+          await supabase
+            .from("room_participants")
+            .update({ score: (winnerParticipant.score ?? 0) + xpAward })
+            .eq("room_id", room_id)
+            .eq("user_id", user!.id);
+        }
+
+        const { isLastRound } = await advanceRoomRound(supabase, claimedRoom);
+
+        return new Response(
+          JSON.stringify({
+            winners: [{ id: answerRow.id, user_id: user!.id, vote_count: answerRow.vote_count ?? 0 }],
+            is_tie: false,
+            game_over: isLastRound,
+            sudden_death: true,
+          }),
+          { headers: { ...corsHeaders, "Content-Type": "application/json" } }
+        );
+      }
+
+      return new Response(JSON.stringify({ error: "Unknown sudden_death stage" }), {
+        status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" },
+      });
+    }
+
+    // ── COUPLE MODE: "Das trifft es" mutual-love tap ───────────
+    // Either partner taps this on the OTHER partner's answer (the client
+    // never shows this button on your own answer). Awarding is handled by
+    // couple_love_answer's atomic array-append + RETURNING — see
+    // supabase/sql/couple_mode.sql for why a naive read-then-write here
+    // would double-award on two near-simultaneous taps.
+    case "couple_reveal": {
+      const { room_id, answer_id } = payload;
+
+      const { data: answerRow } = await supabase
+        .from("answers")
+        .select("id, room_id, question_id, user_id")
+        .eq("id", answer_id)
+        .eq("room_id", room_id)
+        .single();
+
+      if (!answerRow) {
+        return new Response(JSON.stringify({ error: "Invalid answer" }), {
+          status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+      if (answerRow.user_id === user!.id) {
+        return new Response(JSON.stringify({ error: "Can't love your own answer" }), {
+          status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+
+      const { data: room } = await supabase.from("rooms").select("mode").eq("id", room_id).single();
+      if (room?.mode !== "couple") {
+        return new Response(JSON.stringify({ error: "Not a couple room" }), {
+          status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+
+      const { data: loveResult, error: loveError } = await supabase.rpc("couple_love_answer", {
+        p_room_id: room_id,
+        p_question_id: answerRow.question_id,
+        p_user_id: user!.id,
+      });
+      if (loveError) {
+        return new Response(JSON.stringify({ error: loveError.message }), {
+          status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+      const justCompleted = !!loveResult?.[0]?.just_completed;
+
+      if (justCompleted) {
+        // Both partners loved each other's answer this question — flat
+        // +15 XP each, registered users only (a guest partner has no
+        // users row to credit; still counts as a match visually for both).
+        const { data: participants } = await supabase
+          .from("room_participants")
+          .select("user_id")
+          .eq("room_id", room_id);
+
+        for (const p of participants ?? []) {
+          if (!p.user_id) continue;
+          const { data: partnerUser } = await supabase
+            .from("users")
+            .select("xp")
+            .eq("id", p.user_id)
+            .single();
+          if (!partnerUser) continue;
+
+          const newXp = (partnerUser.xp ?? 0) + 15;
+          const { data: levelRow } = await supabase
+            .from("level_thresholds")
+            .select("level")
+            .lte("xp_required", newXp)
+            .order("xp_required", { ascending: false })
+            .limit(1)
+            .maybeSingle();
+
+          await supabase
+            .from("users")
+            .update({ xp: newXp, level: levelRow?.level ?? 1 })
+            .eq("id", p.user_id);
+        }
+      }
+
+      return new Response(
+        JSON.stringify({ matched: justCompleted }),
         { headers: { ...corsHeaders, "Content-Type": "application/json" } }
       );
     }

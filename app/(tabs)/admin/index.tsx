@@ -1,0 +1,1023 @@
+import React, { useEffect, useRef, useState } from "react";
+import {
+  View,
+  Text,
+  TextInput,
+  TouchableOpacity,
+  ScrollView,
+  StyleSheet,
+  ActivityIndicator,
+  Alert,
+  KeyboardAvoidingView,
+  Platform,
+} from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { Colors, CoupleColors, Spacing, Typography, BorderRadius } from "../../../constants/design";
+import { useLangStore, useAuthStore } from "../../../store";
+import { translations } from "../../../lib/i18n";
+import { flexRow } from "../../../lib/rtl";
+import { social, admin } from "../../../lib/supabase";
+import { Avatar } from "../../../components/Avatar";
+import { ARENAS } from "../../../lib/arenas";
+
+type Section = "questions" | "users" | "self";
+
+// Shared by every question shape the inline editor can open — the "Alle
+// Fragen" list rows (AdminQuestion) and the "Tagesfrage" card
+// (DailyQuestion) both satisfy this structurally, so handleStartEdit takes
+// one instead of AdminQuestion specifically.
+interface EditableQuestion {
+  id: string;
+  text_de: string;
+  text_ar: string;
+  text_en: string | null;
+  category: string | null;
+  tier: string;
+}
+
+interface AdminQuestion extends EditableQuestion {
+  is_active: boolean;
+}
+
+interface DailyQuestion extends EditableQuestion {}
+
+type QuestionTier = "junior" | "standard" | "adult";
+const QUESTION_TIERS: QuestionTier[] = ["junior", "standard", "adult"];
+
+interface QuestionEditForm {
+  text_de: string;
+  text_ar: string;
+  text_en: string;
+  category: string;
+  tier: QuestionTier;
+}
+
+// "all" and "couple" are local sentinels, not real questions.category
+// values — "couple" matches any of the couple_* categories (see
+// coupleCategoryForRound in lib/couple.ts), which lib/arenas.ts
+// deliberately excludes from ARENAS since they only ever apply to Couple
+// mode, never to Home/Solo/Party arena selection. Every other id here
+// comes straight from ARENAS so category ids/names have one source of
+// truth.
+type CategoryFilterId = "all" | "couple" | (string & {});
+
+interface UserSearchResult {
+  id: string;
+  username: string;
+  display_name: string | null;
+  avatar_url: string | null;
+  level: number | null;
+}
+
+interface UserStats {
+  id: string;
+  username: string;
+  display_name: string | null;
+  avatar_url: string | null;
+  xp: number;
+  level: number;
+  total_answers: number;
+  total_wins: number;
+}
+
+// This screen is only reachable at all when currentUser.isAdmin is true
+// (the tab itself is hidden otherwise — see app/(tabs)/_layout.tsx), but
+// every mutation here is re-checked server-side regardless: is_admin() is
+// evaluated fresh, from the DB, inside each RPC (see
+// supabase/sql/admin_setup.sql) — this screen's own gating is only ever a
+// convenience, never the actual authorization boundary.
+export default function AdminScreen() {
+  const insets = useSafeAreaInsets();
+  const { lang } = useLangStore();
+  const t = translations[lang];
+  const isRtl = lang === "AR";
+  const currentUser = useAuthStore((s) => s.user);
+  const clearAnsweredQuestionIds = useAuthStore((s) => s.clearAnsweredQuestionIds);
+
+  const [section, setSection] = useState<Section>("questions");
+
+  // ── Tagesfrage ───────────────────────────────────────────────
+  const [dailyQuestion, setDailyQuestion] = useState<DailyQuestion | null>(null);
+  const [dailyLoading, setDailyLoading] = useState(true);
+  const [pickingDaily, setPickingDaily] = useState(false);
+
+  const loadDailyQuestion = async () => {
+    setDailyLoading(true);
+    try {
+      const row = await admin.getDailyQuestion();
+      setDailyQuestion((row as DailyQuestion | null) ?? null);
+    } catch {
+      setDailyQuestion(null);
+    } finally {
+      setDailyLoading(false);
+    }
+  };
+
+  useEffect(() => { loadDailyQuestion(); }, []);
+
+  const handlePickNewDaily = async () => {
+    setPickingDaily(true);
+    try {
+      const candidateId = await admin.getRandomNonDailyQuestionId();
+      if (!candidateId) {
+        Alert.alert("", t.admin.noCandidateQuestions);
+        return;
+      }
+      await admin.setDailyQuestion(candidateId);
+      await loadDailyQuestion();
+    } catch {
+      Alert.alert("", t.admin.setDailyQuestionFailed);
+    } finally {
+      setPickingDaily(false);
+    }
+  };
+
+  // ── Alle Fragen ──────────────────────────────────────────────
+  const QUESTIONS_PAGE_SIZE = 100;
+  const [questionQuery, setQuestionQuery] = useState("");
+  const [questions, setQuestions] = useState<AdminQuestion[]>([]);
+  const [questionsLoading, setQuestionsLoading] = useState(false);
+  const [loadingMoreQuestions, setLoadingMoreQuestions] = useState(false);
+  // A page shorter than QUESTIONS_PAGE_SIZE means that was the last page —
+  // simple range-pagination, no separate count(*) query needed.
+  const [hasMoreQuestions, setHasMoreQuestions] = useState(false);
+  const [deletingQuestionId, setDeletingQuestionId] = useState<string | null>(null);
+  const [categoryFilter, setCategoryFilter] = useState<CategoryFilterId>("all");
+  const questionDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const langKey = lang.toLowerCase() as "de" | "ar" | "en";
+
+  // "Alle" first, then every real Arena (skipping "mixed" — a client-only
+  // sentinel for "no filter" elsewhere, not an actual questions.category
+  // value), then "Paar-Modus" last, since couple_* categories live outside
+  // ARENAS entirely.
+  const categoryChips = [
+    { id: "all" as CategoryFilterId, label: t.admin.allCategory, icon: "🗂️", colors: [Colors.surfaceHigh, Colors.muted] as [string, string] },
+    ...ARENAS.filter((a) => a.id !== "mixed").map((a) => ({
+      id: a.id as CategoryFilterId,
+      label: a.names[langKey],
+      icon: a.icon,
+      colors: a.colors,
+    })),
+    { id: "couple" as CategoryFilterId, label: t.admin.coupleModeCategory, icon: "💞", colors: [CoupleColors.from, CoupleColors.to] as [string, string] },
+  ];
+
+  // Badge info for a question's category tag — an Arena color/name when
+  // the category matches ARENAS, the couple-mode gradient/name for any
+  // couple_* category, or a plain fallback for anything else (e.g. the
+  // schema default 'general').
+  const categoryBadge = (category: string | null) => {
+    if (category?.startsWith("couple_")) {
+      return { label: t.admin.coupleModeCategory, colors: [CoupleColors.from, CoupleColors.to] as [string, string] };
+    }
+    const arena = ARENAS.find((a) => a.id === category);
+    if (arena) return { label: arena.names[langKey], colors: arena.colors };
+    return null;
+  };
+
+  // Re-fetches page 1 from scratch whenever the search text or category
+  // chip changes — both are server-side filters (lib/supabase.ts's
+  // admin.listQuestions), so switching category never has to wait on (or
+  // filter down) a full 700+-row client-side list.
+  useEffect(() => {
+    if (section !== "questions") return;
+    if (questionDebounceRef.current) clearTimeout(questionDebounceRef.current);
+    setQuestionsLoading(true);
+    questionDebounceRef.current = setTimeout(async () => {
+      try {
+        const rows = await admin.listQuestions({
+          search: questionQuery,
+          category: categoryFilter,
+          offset: 0,
+          limit: QUESTIONS_PAGE_SIZE,
+        });
+        setQuestions((rows ?? []) as AdminQuestion[]);
+        setHasMoreQuestions((rows?.length ?? 0) === QUESTIONS_PAGE_SIZE);
+      } catch {
+        setQuestions([]);
+        setHasMoreQuestions(false);
+      } finally {
+        setQuestionsLoading(false);
+      }
+    }, 300);
+    return () => { if (questionDebounceRef.current) clearTimeout(questionDebounceRef.current); };
+  }, [section, questionQuery, categoryFilter]);
+
+  const handleLoadMoreQuestions = async () => {
+    setLoadingMoreQuestions(true);
+    try {
+      const rows = await admin.listQuestions({
+        search: questionQuery,
+        category: categoryFilter,
+        offset: questions.length,
+        limit: QUESTIONS_PAGE_SIZE,
+      });
+      setQuestions((prev) => [...prev, ...((rows ?? []) as AdminQuestion[])]);
+      setHasMoreQuestions((rows?.length ?? 0) === QUESTIONS_PAGE_SIZE);
+    } catch {
+      // Leave the list and button as-is so the admin can just tap again.
+    } finally {
+      setLoadingMoreQuestions(false);
+    }
+  };
+
+  const handleDeleteQuestion = (q: AdminQuestion) => {
+    Alert.alert(t.admin.deleteQuestionConfirmTitle, t.admin.deleteQuestionConfirmMsg(q.text_de), [
+      { text: t.admin.cancel, style: "cancel" },
+      {
+        text: t.admin.deleteBtn,
+        style: "destructive",
+        onPress: async () => {
+          setDeletingQuestionId(q.id);
+          try {
+            await admin.deleteQuestion(q.id);
+            setQuestions((prev) => prev.filter((x) => x.id !== q.id));
+          } catch {
+            Alert.alert("", t.admin.deleteQuestionFailed);
+          } finally {
+            setDeletingQuestionId(null);
+          }
+        },
+      },
+    ]);
+  };
+
+  // Card ids whose 3 stacked language texts are expanded past 2 lines —
+  // tapping the text block toggles all three at once.
+  const [expandedQuestionIds, setExpandedQuestionIds] = useState<Set<string>>(new Set());
+  const toggleExpanded = (id: string) =>
+    setExpandedQuestionIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+
+  // ── Inline question editing ────────────────────────────────────
+  const [editingQuestionId, setEditingQuestionId] = useState<string | null>(null);
+  const [editForm, setEditForm] = useState<QuestionEditForm | null>(null);
+  const [savingQuestion, setSavingQuestion] = useState(false);
+
+  const handleStartEdit = (q: EditableQuestion) => {
+    setEditingQuestionId(q.id);
+    setEditForm({
+      text_de: q.text_de,
+      text_ar: q.text_ar,
+      text_en: q.text_en ?? "",
+      category: q.category ?? "general",
+      tier: (QUESTION_TIERS as string[]).includes(q.tier) ? (q.tier as QuestionTier) : "standard",
+    });
+  };
+
+  const handleCancelEdit = () => {
+    setEditingQuestionId(null);
+    setEditForm(null);
+  };
+
+  const handleSaveEdit = async (questionId: string) => {
+    if (!editForm) return;
+    setSavingQuestion(true);
+    try {
+      const text_en = editForm.text_en.trim() === "" ? null : editForm.text_en;
+      await admin.updateQuestion(questionId, {
+        text_de: editForm.text_de,
+        text_ar: editForm.text_ar,
+        text_en,
+        category: editForm.category,
+        tier: editForm.tier,
+      });
+      // Patch the row in place instead of re-fetching — a full reload would
+      // also reset search/category/pagination state for no reason. Patches
+      // both the list and the Tagesfrage card since the same question can
+      // be open for editing from either place (or, for the daily one, both
+      // at once — it's a normal row too).
+      const patch = { text_de: editForm.text_de, text_ar: editForm.text_ar, text_en, category: editForm.category, tier: editForm.tier };
+      setQuestions((prev) => prev.map((x) => (x.id === questionId ? { ...x, ...patch } : x)));
+      setDailyQuestion((prev) => (prev && prev.id === questionId ? { ...prev, ...patch } : prev));
+      setEditingQuestionId(null);
+      setEditForm(null);
+    } catch {
+      Alert.alert("", t.admin.updateQuestionFailed);
+    } finally {
+      setSavingQuestion(false);
+    }
+  };
+
+  // Shared by both edit entry points (the "Alle Fragen" list rows and the
+  // "Tagesfrage" card) — only `editForm` state and `questionId` (for the
+  // save call) differ per caller, everything else is generic.
+  const renderQuestionEditForm = (questionId: string) => {
+    if (!editForm) return null;
+    return (
+      <View style={styles.editForm}>
+        <Text style={[styles.editLabel, isRtl && styles.rtl]}>{t.admin.textDeLabel}</Text>
+        <TextInput
+          style={[styles.input, styles.editTextArea, isRtl && styles.rtl]}
+          value={editForm.text_de}
+          onChangeText={(v) => setEditForm((f) => (f ? { ...f, text_de: v } : f))}
+          multiline
+        />
+
+        <Text style={[styles.editLabel, isRtl && styles.rtl]}>{t.admin.textArLabel}</Text>
+        <TextInput
+          style={[styles.input, styles.editTextArea, styles.rtl]}
+          value={editForm.text_ar}
+          onChangeText={(v) => setEditForm((f) => (f ? { ...f, text_ar: v } : f))}
+          multiline
+        />
+
+        <Text style={[styles.editLabel, isRtl && styles.rtl]}>{t.admin.textEnLabel}</Text>
+        <TextInput
+          style={[styles.input, styles.editTextArea]}
+          value={editForm.text_en}
+          onChangeText={(v) => setEditForm((f) => (f ? { ...f, text_en: v } : f))}
+          multiline
+        />
+
+        <Text style={[styles.editLabel, isRtl && styles.rtl]}>{t.admin.categoryLabel}</Text>
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={[styles.chipRow, flexRow(isRtl)]}
+        >
+          {ARENAS.filter((a) => a.id !== "mixed").map((a) => {
+            const active = editForm.category === a.id;
+            return (
+              <TouchableOpacity
+                key={a.id}
+                style={[
+                  styles.chip,
+                  { borderColor: active ? a.colors[1] : a.colors[0] + "55" },
+                  active && { backgroundColor: a.colors[0] + "33" },
+                ]}
+                onPress={() => setEditForm((f) => (f ? { ...f, category: a.id } : f))}
+                activeOpacity={0.8}
+              >
+                <Text style={styles.chipEmoji}>{a.icon}</Text>
+                <Text style={[styles.chipTxt, active && { color: a.colors[1] }]} numberOfLines={1}>
+                  {a.names[langKey]}
+                </Text>
+              </TouchableOpacity>
+            );
+          })}
+        </ScrollView>
+
+        <Text style={[styles.editLabel, isRtl && styles.rtl]}>{t.admin.tierLabel}</Text>
+        <View style={[styles.tierRow, flexRow(isRtl)]}>
+          {QUESTION_TIERS.map((tr) => {
+            const active = editForm.tier === tr;
+            const label = tr === "junior" ? t.admin.tierJunior : tr === "standard" ? t.admin.tierStandard : t.admin.tierAdult;
+            return (
+              <TouchableOpacity
+                key={tr}
+                style={[styles.tierChip, active && styles.tierChipOn]}
+                onPress={() => setEditForm((f) => (f ? { ...f, tier: tr } : f))}
+                activeOpacity={0.8}
+              >
+                <Text style={[styles.tierChipTxt, active && styles.tierChipTxtOn]}>{label}</Text>
+              </TouchableOpacity>
+            );
+          })}
+        </View>
+
+        <View style={[styles.editActions, flexRow(isRtl)]}>
+          <TouchableOpacity
+            style={[styles.secondaryBtn, styles.editCancelBtn]}
+            onPress={handleCancelEdit}
+            disabled={savingQuestion}
+            activeOpacity={0.8}
+          >
+            <Text style={styles.secondaryBtnTxt}>{t.admin.cancel}</Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={styles.saveBtn}
+            onPress={() => handleSaveEdit(questionId)}
+            disabled={savingQuestion}
+            activeOpacity={0.85}
+          >
+            {savingQuestion
+              ? <ActivityIndicator size="small" color="#fff" />
+              : <Text style={styles.saveBtnTxt}>{t.admin.saveBtn}</Text>}
+          </TouchableOpacity>
+        </View>
+      </View>
+    );
+  };
+
+  // ── Nutzer-Suche ─────────────────────────────────────────────
+  const [userQuery, setUserQuery] = useState("");
+  const [userResults, setUserResults] = useState<UserSearchResult[]>([]);
+  const [userSearchLoading, setUserSearchLoading] = useState(false);
+  const [selectedUser, setSelectedUser] = useState<UserStats | null>(null);
+  const [selectedUserLoading, setSelectedUserLoading] = useState(false);
+  const [clearLocalBusy, setClearLocalBusy] = useState(false);
+  const [deleteDbBusy, setDeleteDbBusy] = useState(false);
+  const userDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    if (section !== "users") return;
+    if (userDebounceRef.current) clearTimeout(userDebounceRef.current);
+    const q = userQuery.trim();
+    if (!q) { setUserResults([]); setUserSearchLoading(false); return; }
+    setUserSearchLoading(true);
+    userDebounceRef.current = setTimeout(async () => {
+      try {
+        const rows = await social.searchUsers(q, null, 20);
+        setUserResults((rows ?? []) as UserSearchResult[]);
+      } catch {
+        setUserResults([]);
+      } finally {
+        setUserSearchLoading(false);
+      }
+    }, 300);
+    return () => { if (userDebounceRef.current) clearTimeout(userDebounceRef.current); };
+  }, [section, userQuery]);
+
+  const handleSelectUser = async (u: UserSearchResult) => {
+    setSelectedUserLoading(true);
+    setSelectedUser(null);
+    try {
+      const stats = await admin.getUserStats(u.id);
+      setSelectedUser(stats as UserStats | null);
+    } finally {
+      setSelectedUserLoading(false);
+    }
+  };
+
+  // answeredQuestionIds is this device's own local cache — it can only
+  // ever reflect whichever account is signed in here, not an arbitrary
+  // searched user's device. Only meaningful (and only enabled) when the
+  // admin searched up their own account; see selfIntro/selfDeleteBtn below
+  // for the always-applicable self case.
+  const handleClearLocal = () => {
+    if (!selectedUser || selectedUser.id !== currentUser?.id) return;
+    setClearLocalBusy(true);
+    clearAnsweredQuestionIds();
+    setClearLocalBusy(false);
+    Alert.alert("", t.admin.deleteDone);
+  };
+
+  const handleDeleteDb = (u: UserStats) => {
+    Alert.alert(t.admin.deleteAnswersConfirmTitle, t.admin.deleteAnswersConfirmMsg(u.username), [
+      { text: t.admin.cancel, style: "cancel" },
+      {
+        text: t.admin.deleteBtn,
+        style: "destructive",
+        onPress: async () => {
+          setDeleteDbBusy(true);
+          try {
+            await admin.deleteUserAnswersDB(u.id);
+            Alert.alert("", t.admin.deleteDone);
+          } catch {
+            Alert.alert("", t.admin.deleteAnswersFailed);
+          } finally {
+            setDeleteDbBusy(false);
+          }
+        },
+      },
+    ]);
+  };
+
+  // ── Meine Antworten löschen ──────────────────────────────────
+  const [selfBusy, setSelfBusy] = useState(false);
+
+  const handleDeleteSelf = () => {
+    if (!currentUser) return;
+    Alert.alert(t.admin.deleteAnswersConfirmTitle, t.admin.selfDeleteConfirmMsg, [
+      { text: t.admin.cancel, style: "cancel" },
+      {
+        text: t.admin.deleteBtn,
+        style: "destructive",
+        onPress: async () => {
+          setSelfBusy(true);
+          try {
+            await admin.deleteUserAnswersDB(currentUser.id);
+            clearAnsweredQuestionIds();
+            Alert.alert("", t.admin.deleteDone);
+          } catch {
+            Alert.alert("", t.admin.deleteAnswersFailed);
+          } finally {
+            setSelfBusy(false);
+          }
+        },
+      },
+    ]);
+  };
+
+  return (
+    <KeyboardAvoidingView style={styles.root} behavior={Platform.OS === "ios" ? "padding" : "height"}>
+      <ScrollView
+        contentContainerStyle={[styles.content, { paddingTop: insets.top + 12, paddingBottom: insets.bottom + 40 }]}
+        showsVerticalScrollIndicator={false}
+        keyboardShouldPersistTaps="handled"
+      >
+        <Text style={[styles.title, isRtl && styles.rtl]}>🛡️ {t.admin.title}</Text>
+
+        {/* Segmented control */}
+        <View style={[styles.segmentPill, flexRow(isRtl)]}>
+          {(["questions", "users", "self"] as Section[]).map((s) => (
+            <TouchableOpacity
+              key={s}
+              onPress={() => setSection(s)}
+              style={[styles.segmentBtn, section === s && styles.segmentBtnOn]}
+              activeOpacity={0.75}
+            >
+              <Text style={[styles.segmentTxt, section === s && styles.segmentTxtOn]} numberOfLines={1}>
+                {s === "questions" ? t.admin.questionsTab : s === "users" ? t.admin.usersTab : t.admin.selfTab}
+              </Text>
+            </TouchableOpacity>
+          ))}
+        </View>
+
+        {/* ── Alle Fragen ── */}
+        {section === "questions" && (
+          <View>
+            {/* ── Tagesfrage ── */}
+            <View style={styles.dailyCard}>
+              <View style={[styles.dailyHeader, flexRow(isRtl)]}>
+                <Text style={styles.dailyIcon}>📅</Text>
+                <Text style={[styles.dailyTitle, isRtl && styles.rtl]}>{t.admin.dailyQuestionTitle}</Text>
+              </View>
+
+              {dailyLoading ? (
+                <ActivityIndicator size="small" color={Colors.accent} style={styles.spinner} />
+              ) : (
+                <>
+                  {dailyQuestion ? (
+                    <>
+                      <View style={styles.langStack}>
+                        <View style={styles.langRow}>
+                          <Text style={styles.langFlag}>🇩🇪</Text>
+                          <Text style={styles.langTxt}>{dailyQuestion.text_de}</Text>
+                        </View>
+                        <View style={[styles.langRow, styles.langRowRtl]}>
+                          <Text style={styles.langFlag}>🇸🇦</Text>
+                          <Text style={[styles.langTxt, styles.rtl]}>{dailyQuestion.text_ar}</Text>
+                        </View>
+                        <View style={styles.langRow}>
+                          <Text style={styles.langFlag}>🇬🇧</Text>
+                          <Text style={[styles.langTxt, !dailyQuestion.text_en && styles.langTxtMuted]}>
+                            {dailyQuestion.text_en ?? "—"}
+                          </Text>
+                        </View>
+                      </View>
+
+                      <View style={[styles.tagRow, flexRow(isRtl)]}>
+                        {(() => {
+                          const dailyBadge = categoryBadge(dailyQuestion.category);
+                          return dailyBadge ? (
+                            <View style={[styles.categoryTag, { backgroundColor: dailyBadge.colors[0] + "33", borderColor: dailyBadge.colors[1] }]}>
+                              <Text style={[styles.categoryTagTxt, { color: dailyBadge.colors[1] }]}>{dailyBadge.label}</Text>
+                            </View>
+                          ) : (
+                            <View style={styles.tag}><Text style={styles.tagTxt}>{dailyQuestion.category ?? "—"}</Text></View>
+                          );
+                        })()}
+                      </View>
+                    </>
+                  ) : (
+                    <Text style={[styles.emptyTxt, isRtl && styles.rtl]}>{t.admin.noDailyQuestion}</Text>
+                  )}
+
+                  <View style={[styles.dailyActions, flexRow(isRtl)]}>
+                    {dailyQuestion && (
+                      <TouchableOpacity
+                        style={styles.editBtn}
+                        onPress={() => (editingQuestionId === dailyQuestion.id ? handleCancelEdit() : handleStartEdit(dailyQuestion))}
+                        activeOpacity={0.8}
+                      >
+                        <Text style={styles.editBtnTxt}>✏️ {t.admin.editBtn}</Text>
+                      </TouchableOpacity>
+                    )}
+                    <TouchableOpacity
+                      style={styles.pickDailyBtn}
+                      onPress={handlePickNewDaily}
+                      disabled={pickingDaily}
+                      activeOpacity={0.85}
+                    >
+                      {pickingDaily
+                        ? <ActivityIndicator size="small" color="#fff" />
+                        : <Text style={styles.pickDailyBtnTxt}>🎲 {t.admin.pickNewDailyBtn}</Text>}
+                    </TouchableOpacity>
+                  </View>
+
+                  {dailyQuestion && editingQuestionId === dailyQuestion.id && renderQuestionEditForm(dailyQuestion.id)}
+                </>
+              )}
+            </View>
+
+            <TextInput
+              style={[styles.input, isRtl && styles.rtl]}
+              placeholder={t.admin.searchQuestionsPlaceholder}
+              placeholderTextColor={Colors.muted}
+              value={questionQuery}
+              onChangeText={setQuestionQuery}
+              autoCapitalize="none"
+            />
+
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={[styles.chipRow, flexRow(isRtl)]}
+            >
+              {categoryChips.map((chip) => {
+                const active = chip.id === categoryFilter;
+                return (
+                  <TouchableOpacity
+                    key={chip.id}
+                    style={[
+                      styles.chip,
+                      { borderColor: active ? chip.colors[1] : chip.colors[0] + "55" },
+                      active && { backgroundColor: chip.colors[0] + "33" },
+                    ]}
+                    onPress={() => setCategoryFilter(chip.id)}
+                    activeOpacity={0.8}
+                  >
+                    <Text style={styles.chipEmoji}>{chip.icon}</Text>
+                    <Text style={[styles.chipTxt, active && { color: chip.colors[1] }]} numberOfLines={1}>
+                      {chip.label}
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </ScrollView>
+
+            {questionsLoading ? (
+              <ActivityIndicator size="small" color={Colors.accent} style={styles.spinner} />
+            ) : questions.length === 0 ? (
+              <Text style={[styles.emptyTxt, isRtl && styles.rtl]}>{t.admin.noQuestions}</Text>
+            ) : (
+              <View style={styles.list}>
+                {questions.map((q) => {
+                  const badge = categoryBadge(q.category);
+                  const isEditing = editingQuestionId === q.id;
+                  const isExpanded = expandedQuestionIds.has(q.id);
+                  const clampLines = isExpanded ? undefined : 2;
+                  return (
+                    <View key={q.id} style={styles.card}>
+                      <View style={[styles.cardTop, flexRow(isRtl)]}>
+                        <View style={styles.cardBody}>
+                          <TouchableOpacity
+                            style={styles.langStack}
+                            onPress={() => toggleExpanded(q.id)}
+                            activeOpacity={0.7}
+                          >
+                            <View style={styles.langRow}>
+                              <Text style={styles.langFlag}>🇩🇪</Text>
+                              <Text style={styles.langTxt} numberOfLines={clampLines}>{q.text_de}</Text>
+                            </View>
+                            <View style={[styles.langRow, styles.langRowRtl]}>
+                              <Text style={styles.langFlag}>🇸🇦</Text>
+                              <Text style={[styles.langTxt, styles.rtl]} numberOfLines={clampLines}>{q.text_ar}</Text>
+                            </View>
+                            <View style={styles.langRow}>
+                              <Text style={styles.langFlag}>🇬🇧</Text>
+                              <Text style={[styles.langTxt, !q.text_en && styles.langTxtMuted]} numberOfLines={clampLines}>
+                                {q.text_en ?? "—"}
+                              </Text>
+                            </View>
+                          </TouchableOpacity>
+                          <View style={[styles.tagRow, flexRow(isRtl)]}>
+                            {badge ? (
+                              <View style={[styles.categoryTag, { backgroundColor: badge.colors[0] + "33", borderColor: badge.colors[1] }]}>
+                                <Text style={[styles.categoryTagTxt, { color: badge.colors[1] }]}>{badge.label}</Text>
+                              </View>
+                            ) : (
+                              <View style={styles.tag}><Text style={styles.tagTxt}>{q.category ?? "—"}</Text></View>
+                            )}
+                            <View style={styles.tag}><Text style={styles.tagTxt}>{q.tier}</Text></View>
+                            {!q.is_active && (
+                              <View style={styles.inactiveTag}><Text style={styles.inactiveTagTxt}>{t.admin.inactiveBadge}</Text></View>
+                            )}
+                          </View>
+                        </View>
+                        <View style={styles.cardActions}>
+                          <TouchableOpacity
+                            style={styles.editBtn}
+                            onPress={() => (isEditing ? handleCancelEdit() : handleStartEdit(q))}
+                            activeOpacity={0.8}
+                          >
+                            <Text style={styles.editBtnTxt}>✏️ {t.admin.editBtn}</Text>
+                          </TouchableOpacity>
+                          <TouchableOpacity
+                            style={styles.deleteBtn}
+                            onPress={() => handleDeleteQuestion(q)}
+                            disabled={deletingQuestionId === q.id}
+                            activeOpacity={0.8}
+                          >
+                            {deletingQuestionId === q.id
+                              ? <ActivityIndicator size="small" color="#fff" />
+                              : <Text style={styles.deleteBtnTxt}>{t.admin.deleteBtn}</Text>}
+                          </TouchableOpacity>
+                        </View>
+                      </View>
+
+                      {isEditing && renderQuestionEditForm(q.id)}
+                    </View>
+                  );
+                })}
+
+                {hasMoreQuestions && (
+                  <TouchableOpacity
+                    style={styles.loadMoreBtn}
+                    onPress={handleLoadMoreQuestions}
+                    disabled={loadingMoreQuestions}
+                    activeOpacity={0.8}
+                  >
+                    {loadingMoreQuestions
+                      ? <ActivityIndicator size="small" color={Colors.accent} />
+                      : <Text style={styles.loadMoreBtnTxt}>{t.admin.loadMoreQuestions}</Text>}
+                  </TouchableOpacity>
+                )}
+              </View>
+            )}
+          </View>
+        )}
+
+        {/* ── Nutzer-Suche ── */}
+        {section === "users" && (
+          <View>
+            <TextInput
+              style={[styles.input, isRtl && styles.rtl]}
+              placeholder={t.admin.searchUserPlaceholder}
+              placeholderTextColor={Colors.muted}
+              value={userQuery}
+              onChangeText={(v) => { setUserQuery(v); setSelectedUser(null); }}
+              autoCapitalize="none"
+              autoCorrect={false}
+            />
+            {userSearchLoading ? (
+              <ActivityIndicator size="small" color={Colors.accent} style={styles.spinner} />
+            ) : userQuery.trim() !== "" && userResults.length === 0 ? (
+              <Text style={[styles.emptyTxt, isRtl && styles.rtl]}>{t.admin.noUsers}</Text>
+            ) : (
+              <View style={styles.list}>
+                {userResults.map((u) => (
+                  <TouchableOpacity
+                    key={u.id}
+                    style={[styles.userRow, flexRow(isRtl), selectedUser?.id === u.id && styles.userRowOn]}
+                    onPress={() => handleSelectUser(u)}
+                    activeOpacity={0.75}
+                  >
+                    <Avatar uri={u.avatar_url} label={u.display_name ?? u.username} size={36} />
+                    <Text style={styles.username}>@{u.username}</Text>
+                  </TouchableOpacity>
+                ))}
+              </View>
+            )}
+
+            {selectedUserLoading && <ActivityIndicator size="small" color={Colors.accent} style={styles.spinner} />}
+
+            {selectedUser && (
+              <View style={styles.statsCard}>
+                <View style={[styles.statsHeader, flexRow(isRtl)]}>
+                  <Avatar uri={selectedUser.avatar_url} label={selectedUser.display_name ?? selectedUser.username} size={44} />
+                  <Text style={styles.username}>@{selectedUser.username}</Text>
+                </View>
+                <View style={[styles.statsGrid, flexRow(isRtl)]}>
+                  <View style={styles.statBox}>
+                    <Text style={styles.statVal}>{selectedUser.xp}</Text>
+                    <Text style={styles.statLabel}>{t.admin.statXp}</Text>
+                  </View>
+                  <View style={styles.statBox}>
+                    <Text style={styles.statVal}>{selectedUser.level}</Text>
+                    <Text style={styles.statLabel}>{t.admin.statLevel}</Text>
+                  </View>
+                  <View style={styles.statBox}>
+                    <Text style={styles.statVal}>{selectedUser.total_answers}</Text>
+                    <Text style={styles.statLabel}>{t.admin.statAnswers}</Text>
+                  </View>
+                  <View style={styles.statBox}>
+                    <Text style={styles.statVal}>{selectedUser.total_wins}</Text>
+                    <Text style={styles.statLabel}>{t.admin.statWins}</Text>
+                  </View>
+                </View>
+
+                <TouchableOpacity
+                  style={[styles.secondaryBtn, selectedUser.id !== currentUser?.id && styles.secondaryBtnDisabled]}
+                  onPress={handleClearLocal}
+                  disabled={clearLocalBusy || selectedUser.id !== currentUser?.id}
+                  activeOpacity={0.8}
+                >
+                  {clearLocalBusy
+                    ? <ActivityIndicator size="small" color={Colors.accent} />
+                    : <Text style={styles.secondaryBtnTxt}>{t.admin.clearLocalBtn}</Text>}
+                </TouchableOpacity>
+                {selectedUser.id !== currentUser?.id && (
+                  <Text style={[styles.hint, isRtl && styles.rtl]}>{t.admin.localOnlyHint}</Text>
+                )}
+
+                <TouchableOpacity
+                  style={styles.dangerBtn}
+                  onPress={() => handleDeleteDb(selectedUser)}
+                  disabled={deleteDbBusy}
+                  activeOpacity={0.85}
+                >
+                  {deleteDbBusy
+                    ? <ActivityIndicator size="small" color="#fff" />
+                    : <Text style={styles.dangerBtnTxt}>{t.admin.deleteDbBtn}</Text>}
+                </TouchableOpacity>
+              </View>
+            )}
+          </View>
+        )}
+
+        {/* ── Meine Antworten löschen ── */}
+        {section === "self" && (
+          <View style={styles.statsCard}>
+            <Text style={[styles.cardTxt, isRtl && styles.rtl]}>{t.admin.selfIntro}</Text>
+            <TouchableOpacity
+              style={styles.dangerBtn}
+              onPress={handleDeleteSelf}
+              disabled={selfBusy}
+              activeOpacity={0.85}
+            >
+              {selfBusy
+                ? <ActivityIndicator size="small" color="#fff" />
+                : <Text style={styles.dangerBtnTxt}>{t.admin.selfDeleteBtn}</Text>}
+            </TouchableOpacity>
+          </View>
+        )}
+      </ScrollView>
+    </KeyboardAvoidingView>
+  );
+}
+
+const styles = StyleSheet.create({
+  root: { flex: 1, backgroundColor: Colors.bg },
+  content: { paddingHorizontal: Spacing.md, gap: Spacing.md },
+
+  title: { ...Typography.h1, color: Colors.text },
+
+  segmentPill: {
+    backgroundColor: Colors.surface,
+    borderRadius: BorderRadius.full,
+    borderWidth: 1,
+    borderColor: Colors.border,
+    padding: 4,
+    gap: 4,
+  },
+  segmentBtn: { flex: 1, paddingVertical: 8, borderRadius: BorderRadius.full, alignItems: "center" },
+  segmentBtnOn: { backgroundColor: Colors.accent },
+  segmentTxt: { ...Typography.caption, fontWeight: "700", color: Colors.muted },
+  segmentTxtOn: { color: "#fff" },
+
+  dailyCard: {
+    backgroundColor: Colors.accentDim,
+    borderRadius: BorderRadius.lg,
+    borderWidth: 1,
+    borderColor: Colors.accent + "55",
+    padding: Spacing.md,
+    gap: Spacing.sm,
+    marginBottom: Spacing.md,
+  },
+  dailyHeader: { alignItems: "center", gap: Spacing.xs },
+  dailyIcon: { fontSize: 18 },
+  dailyTitle: { ...Typography.h3, color: Colors.text },
+  dailyActions: { gap: Spacing.sm, marginTop: Spacing.xs },
+  pickDailyBtn: { flex: 1, backgroundColor: Colors.accent, borderRadius: BorderRadius.md, paddingVertical: 10, alignItems: "center" },
+  pickDailyBtnTxt: { ...Typography.button, color: "#fff" },
+
+  input: {
+    ...Typography.body,
+    color: Colors.text,
+    backgroundColor: Colors.surface,
+    borderRadius: BorderRadius.lg,
+    borderWidth: 1,
+    borderColor: Colors.border,
+    paddingHorizontal: Spacing.md,
+    paddingVertical: 10,
+  },
+
+  chipRow: { gap: Spacing.sm, paddingVertical: Spacing.xs, paddingHorizontal: 2, marginTop: Spacing.sm },
+  chip: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    paddingHorizontal: Spacing.md,
+    paddingVertical: Spacing.sm,
+    borderRadius: BorderRadius.full,
+    borderWidth: 1.5,
+    backgroundColor: Colors.surface,
+  },
+  chipEmoji: { fontSize: 14 },
+  chipTxt: { ...Typography.label, color: Colors.text, fontWeight: "600" },
+
+  categoryTag: { borderRadius: BorderRadius.sm, borderWidth: 1, paddingHorizontal: 8, paddingVertical: 2 },
+  categoryTagTxt: { ...Typography.label, fontWeight: "700" },
+  inactiveTag: { backgroundColor: Colors.surfaceHigh, borderRadius: BorderRadius.sm, paddingHorizontal: 8, paddingVertical: 2, borderWidth: 1, borderColor: Colors.muted },
+  inactiveTagTxt: { ...Typography.label, color: Colors.muted, fontWeight: "700" },
+
+  spinner: { marginTop: Spacing.lg },
+  emptyTxt: { ...Typography.body, color: Colors.muted, textAlign: "center", marginTop: Spacing.lg },
+
+  list: { gap: Spacing.sm, marginTop: Spacing.md },
+
+  card: {
+    backgroundColor: Colors.surface,
+    borderRadius: BorderRadius.lg,
+    borderWidth: 1,
+    borderColor: Colors.border,
+    padding: Spacing.md,
+    gap: Spacing.sm,
+  },
+  cardTop: { gap: Spacing.sm, alignItems: "flex-start" },
+  cardBody: { flex: 1, gap: Spacing.xs },
+  cardTxt: { ...Typography.body, color: Colors.text, lineHeight: 20 },
+
+  langStack: { gap: 3 },
+  langRow: { flexDirection: "row", alignItems: "flex-start", gap: 6 },
+  // Independent of the app's own UI language (isRtl) — text_ar is always
+  // RTL content, so its row is always mirrored (flag stays on the reading
+  // start side) regardless of whether the admin is using the DE/EN/AR UI.
+  langRowRtl: { flexDirection: "row-reverse" },
+  langFlag: { fontSize: 13, lineHeight: 18 },
+  langTxt: { fontSize: 13, lineHeight: 18, color: Colors.text, flex: 1 },
+  langTxtMuted: { color: Colors.muted, fontStyle: "italic" },
+
+  tagRow: { gap: Spacing.xs },
+  tag: { backgroundColor: Colors.surfaceHigh, borderRadius: BorderRadius.sm, paddingHorizontal: 8, paddingVertical: 2 },
+  tagTxt: { ...Typography.label, color: Colors.sub },
+
+  cardActions: { gap: Spacing.xs },
+  editBtn: { backgroundColor: Colors.accentDim, borderRadius: BorderRadius.md, paddingHorizontal: Spacing.md, paddingVertical: 8, minWidth: 72, alignItems: "center", borderWidth: 1, borderColor: Colors.accent + "55" },
+  editBtnTxt: { ...Typography.caption, fontWeight: "700", color: Colors.accent },
+
+  deleteBtn: { backgroundColor: Colors.red, borderRadius: BorderRadius.md, paddingHorizontal: Spacing.md, paddingVertical: 8, minWidth: 72, alignItems: "center" },
+  deleteBtnTxt: { ...Typography.caption, fontWeight: "700", color: "#fff" },
+
+  editForm: {
+    gap: Spacing.xs,
+    marginTop: Spacing.sm,
+    paddingTop: Spacing.md,
+    borderTopWidth: 1,
+    borderTopColor: Colors.border,
+  },
+  editLabel: { ...Typography.label, color: Colors.muted, fontWeight: "700", marginTop: Spacing.xs },
+  editTextArea: { minHeight: 56, textAlignVertical: "top" },
+
+  tierRow: { gap: Spacing.sm },
+  tierChip: {
+    flex: 1,
+    alignItems: "center",
+    paddingVertical: 8,
+    borderRadius: BorderRadius.md,
+    borderWidth: 1,
+    borderColor: Colors.border,
+    backgroundColor: Colors.surfaceHigh,
+  },
+  tierChipOn: { backgroundColor: Colors.accentDim, borderColor: Colors.accent },
+  tierChipTxt: { ...Typography.caption, fontWeight: "600", color: Colors.sub },
+  tierChipTxtOn: { color: Colors.accent, fontWeight: "700" },
+
+  editActions: { gap: Spacing.sm, marginTop: Spacing.sm },
+  editCancelBtn: { flex: 1 },
+  saveBtn: { flex: 1, backgroundColor: Colors.accent, borderRadius: BorderRadius.md, paddingVertical: 10, alignItems: "center" },
+  saveBtnTxt: { ...Typography.button, color: "#fff" },
+
+  loadMoreBtn: {
+    backgroundColor: Colors.surface,
+    borderRadius: BorderRadius.lg,
+    borderWidth: 1,
+    borderColor: Colors.border,
+    paddingVertical: 12,
+    alignItems: "center",
+  },
+  loadMoreBtnTxt: { ...Typography.button, color: Colors.accent },
+
+  userRow: {
+    alignItems: "center",
+    gap: Spacing.sm,
+    backgroundColor: Colors.surface,
+    borderRadius: BorderRadius.lg,
+    borderWidth: 1,
+    borderColor: Colors.border,
+    padding: Spacing.sm,
+  },
+  userRowOn: { borderColor: Colors.accent },
+  username: { ...Typography.body, fontWeight: "700", color: Colors.text },
+
+  statsCard: {
+    backgroundColor: Colors.surface,
+    borderRadius: BorderRadius.lg,
+    borderWidth: 1,
+    borderColor: Colors.border,
+    padding: Spacing.md,
+    gap: Spacing.md,
+    marginTop: Spacing.md,
+  },
+  statsHeader: { alignItems: "center", gap: Spacing.sm },
+  statsGrid: { gap: Spacing.sm },
+  statBox: { flex: 1, alignItems: "center", backgroundColor: Colors.surfaceHigh, borderRadius: BorderRadius.md, paddingVertical: Spacing.sm },
+  statVal: { ...Typography.h2, color: Colors.accent },
+  statLabel: { ...Typography.label, color: Colors.muted, marginTop: 2 },
+
+  secondaryBtn: { backgroundColor: Colors.accentDim, borderRadius: BorderRadius.md, paddingVertical: 10, alignItems: "center", borderWidth: 1, borderColor: Colors.accent + "55" },
+  secondaryBtnDisabled: { opacity: 0.4 },
+  secondaryBtnTxt: { ...Typography.button, color: Colors.accent },
+  hint: { ...Typography.label, color: Colors.muted, textAlign: "center", marginTop: -Spacing.sm },
+
+  dangerBtn: { backgroundColor: Colors.red, borderRadius: BorderRadius.md, paddingVertical: 12, alignItems: "center" },
+  dangerBtnTxt: { ...Typography.button, color: "#fff" },
+
+  rtl: { textAlign: "right", writingDirection: "rtl" },
+});

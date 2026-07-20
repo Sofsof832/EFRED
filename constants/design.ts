@@ -33,6 +33,13 @@ export const Colors = {
   purpleLight: "#EDE9FE",
 } as const;
 
+// Couple mode's warmer accent — a purple-pink gradient distinct from the
+// rest of the app's single-purple accent, used only in app/(tabs)/play/couple.tsx.
+export const CoupleColors = {
+  from: "#6D28D9",
+  to:   "#D4537E",
+} as const;
+
 export const Spacing = {
   xs:  4,
   sm:  8,

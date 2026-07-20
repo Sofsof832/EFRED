@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from "react";
+import React, { useState, useEffect, useMemo, useRef } from "react";
 import {
   View,
   Text,
@@ -15,13 +15,15 @@ import {
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
 import * as ImagePicker from "expo-image-picker";
-import { Colors, Spacing, Typography, BorderRadius } from "../../constants/design";
+import { Colors, Spacing, Typography, BorderRadius, type StyleKey } from "../../constants/design";
 import { auth, supabase, social } from "../../lib/supabase";
 import { useLangStore, useAuthStore, useProgressStore, type AnswerHistoryEntry, type User } from "../../store";
 import { translations, LANGS, type Lang } from "../../lib/i18n";
 import { flexRow } from "../../lib/rtl";
 import { xpForLevel } from "../../lib/leveling";
 import { Avatar } from "../../components/Avatar";
+import { Companion, CompanionEgg, type CompanionHandle } from "../../components/Companion";
+import { companionForStyle, stageForLevel, dominantStyleFromCounts } from "../../lib/companions";
 
 const HISTORY_STYLE_META: Record<string, { emoji: string; color: string }> = {
   funny:   { emoji: "😂", color: Colors.amber },
@@ -60,9 +62,25 @@ export default function ProfileScreen() {
   // for the answer-list cards below (and for totalWins, which Supabase
   // doesn't track per-round).
   const answerHistory = useAuthStore((s) => s.answerHistory);
-  const { xp: totalScore, level, streakDays, totalAnswers } = useProgressStore();
+  const {
+    xp: totalScore, level, streakDays, totalAnswers,
+    pendingEvolution, setPendingEvolution, pendingWin, setPendingWin,
+  } = useProgressStore();
   const totalWins     = answerHistory.filter((e) => e.won).length;
   const nextLevelXp   = xpForLevel(level + 1);
+
+  const dominantStyle = useMemo(() => {
+    const counts: Partial<Record<StyleKey, number>> = {};
+    for (const entry of answerHistory) {
+      const k = entry.style as StyleKey;
+      counts[k] = (counts[k] ?? 0) + 1;
+    }
+    return dominantStyleFromCounts(counts);
+  }, [answerHistory]);
+  const companion = dominantStyle ? companionForStyle(dominantStyle) : null;
+  const companionStage = stageForLevel(level);
+  const langKey = lang.toLowerCase() as "de" | "ar" | "en";
+  const companionRef = useRef<CompanionHandle>(null);
 
   const [phase,    setPhase]    = useState<Phase>("loading");
   const [mode,     setMode]     = useState<AuthMode>("login");
@@ -80,6 +98,31 @@ export default function ProfileScreen() {
   const [confirmedEmail, setConfirmedEmail] = useState("");
 
   const xpAnim = useRef(new Animated.Value(0)).current;
+
+  // 'evolve' reaction: fired once by app/_layout.tsx detecting a level
+  // increase since this device's last session (see pendingEvolution's
+  // definition in store/index.ts). Consumed here since this is where the
+  // mounted Companion instance actually lives.
+  useEffect(() => {
+    // Only consume the flag once the Companion is actually mounted (profile
+    // phase + a resolved companion) — otherwise the ref is still null and
+    // the reaction would be silently dropped instead of shown next visit.
+    if (!pendingEvolution || phase !== "profile" || !companion) return;
+    companionRef.current?.triggerReaction("evolve");
+    setPendingEvolution(false);
+  }, [pendingEvolution, phase, companion, setPendingEvolution]);
+
+  // 'win' reaction: fired by Home/Solo/Party the instant the local player's
+  // own answer is revealed as a winner — profile.tsx is usually *not*
+  // mounted at that moment (the player is on the play screen), so this
+  // reads the same durable pendingWin flag those screens set, exactly like
+  // pendingEvolution above, instead of watching answerHistory (which would
+  // only fire if Profile happened to already be mounted in the background).
+  useEffect(() => {
+    if (!pendingWin || phase !== "profile" || !companion) return;
+    companionRef.current?.triggerReaction("win");
+    setPendingWin(false);
+  }, [pendingWin, phase, companion, setPendingWin]);
 
   // ── Auth state listener ────────────────────────────────────
   useEffect(() => {
@@ -120,7 +163,8 @@ export default function ProfileScreen() {
           data.level,
           data.streak_days,
           data.total_answers,
-          data.streak_last ?? null
+          data.streak_last ?? null,
+          data.win_streak ?? undefined
         );
         setPhase("profile");
       } else {
@@ -509,6 +553,23 @@ export default function ProfileScreen() {
         </Text>
       </View>
 
+      {/* ── Soul companion ───────────────────────────────── */}
+      <View style={styles.companionSection}>
+        {companion ? (
+          <>
+            <Companion ref={companionRef} type={companion.id} stage={companionStage} size={140} />
+            <Text style={[styles.companionName, isRtl && styles.rtl]}>
+              {t.companion.stageLine(companion.stageNames[langKey][companionStage - 1], companionStage)}
+            </Text>
+          </>
+        ) : (
+          <>
+            <CompanionEgg size={140} />
+            <Text style={[styles.companionName, isRtl && styles.rtl]}>{t.companion.eggHint}</Text>
+          </>
+        )}
+      </View>
+
       {/* ── Stats grid ───────────────────────────────────── */}
       <View style={styles.statsGrid}>
         <View style={[styles.statCard, styles.statCardAccent]}>
@@ -673,6 +734,9 @@ const styles = StyleSheet.create({
   xpTrack:   { height: 8, backgroundColor: Colors.surfaceHigh, borderRadius: BorderRadius.full, overflow: "hidden" },
   xpFill:    { height: "100%", backgroundColor: Colors.accent, borderRadius: BorderRadius.full, shadowColor: Colors.accent, shadowOffset: { width: 0, height: 0 }, shadowOpacity: 0.6, shadowRadius: 6 },
   xpHint:    { ...Typography.caption, color: Colors.muted },
+
+  companionSection: { alignItems: "center", gap: Spacing.xs, paddingVertical: Spacing.sm },
+  companionName: { ...Typography.body, color: Colors.sub, fontWeight: "700" },
 
   statsGrid: { flexDirection: "row", flexWrap: "wrap", gap: Spacing.sm },
   statCard:  { flex: 1, minWidth: "45%", backgroundColor: Colors.surface, borderRadius: BorderRadius.lg, padding: Spacing.md, alignItems: "center", gap: 4, borderWidth: 1, borderColor: Colors.border },

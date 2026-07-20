@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from "react";
+import React, { useState, useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import {
   View,
   Text,
@@ -14,13 +14,18 @@ import {
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
 import * as Notifications from "expo-notifications";
-import { Colors, Spacing, Typography, BorderRadius } from "../../constants/design";
-import { useLangStore, useProgressStore, useAuthStore } from "../../store";
+import * as Haptics from "expo-haptics";
+import { safeImpact, safeNotification } from "../../lib/haptics";
+import { Colors, Spacing, Typography, BorderRadius, type StyleKey } from "../../constants/design";
+import { useLangStore, useProgressStore, useAuthStore, comboMultiplierForStreak } from "../../store";
 import { translations, LANGS, type Lang } from "../../lib/i18n";
 import { flexRow } from "../../lib/rtl";
 import { useAccentColor } from "../../lib/useAccentColor";
 import { supabase, auth, questions as questionsApi, answers as answersApi, stats as statsApi, social } from "../../lib/supabase";
 import { Avatar } from "../../components/Avatar";
+import { ComboBadge } from "../../components/ComboBadge";
+import { Companion, CompanionEgg, type CompanionHandle } from "../../components/Companion";
+import { companionForStyle, stageForLevel, dominantStyleFromCounts } from "../../lib/companions";
 
 // Wrap once at module level
 const AnimatedTouchable = Animated.createAnimatedComponent(TouchableOpacity);
@@ -162,6 +167,12 @@ function deriveStatsFromAnswers(list: { style: Style }[]): Record<Style, number>
   };
 }
 
+// World Pulse Teaser count formatting — "23.4k" above 1000, plain digits
+// below (no point abbreviating "340").
+function formatCount(n: number): string {
+  return n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n);
+}
+
 // ── Component ──────────────────────────────────────────────────
 export default function HomeScreen() {
   const insets = useSafeAreaInsets();
@@ -184,10 +195,58 @@ export default function HomeScreen() {
   const [xpShown,  setXpShown]  = useState(false);
   const [xpGained, setXpGained] = useState(0);
 
+  // isBonusRound flips true the first time a round is loaded via "Neue
+  // Runde" (as opposed to the very first question shown on mount), driving
+  // the "Bonus-Frage" label swap below. No category/arena selection on
+  // this screen — every bonus round pulls a random question from every
+  // category, same as the initial daily-question fetch.
+  const [isBonusRound, setIsBonusRound] = useState(false);
+
   // ── Progress: XP / level / streak ──
-  const { streakDays, addXP, recordAnswerSubmitted, checkStreakOnOpen } = useProgressStore();
+  const { streakDays, winStreak, level, addXP, recordAnswerSubmitted, checkStreakOnOpen, recordRoundResult, setPendingWin } = useProgressStore();
   const { addAnswerToHistory, updateLatestAnswer, answeredQuestionIds, addAnsweredQuestionId } = useAuthStore();
   const currentUser = useAuthStore((s) => s.user);
+  const answerHistory = useAuthStore((s) => s.answerHistory);
+
+  // ── Soul companion: same dominant-style derivation as profile.tsx, so the
+  // creature "presenting" the question here is always the player's own —
+  // mounted directly on this screen (unlike profile's pendingWin/pendingEvolution
+  // flags) since the reaction moment below needs its ref the instant the
+  // player submits, not on some later profile visit.
+  const dominantStyle = useMemo(() => {
+    const counts: Partial<Record<StyleKey, number>> = {};
+    for (const entry of answerHistory) {
+      const k = entry.style as StyleKey;
+      counts[k] = (counts[k] ?? 0) + 1;
+    }
+    return dominantStyleFromCounts(counts);
+  }, [answerHistory]);
+  const companion = dominantStyle ? companionForStyle(dominantStyle) : null;
+  const companionStage = stageForLevel(level);
+
+  // ── Post-answer reaction overlay: brief celebratory moment, ~2s total
+  // (200ms in + 1500ms hold + 300ms out), then falls through to whatever
+  // phase was already set (voting/results) underneath.
+  const [reactionVisible, setReactionVisible] = useState(false);
+  const reactionOpacity = useRef(new Animated.Value(0)).current;
+  const reactionCompanionRef = useRef<CompanionHandle>(null);
+
+  const triggerAnswerReaction = () => {
+    if (!companion) return; // no dominant style yet (very first answer) — nothing to react with
+    reactionOpacity.setValue(0);
+    setReactionVisible(true);
+    Animated.sequence([
+      Animated.timing(reactionOpacity, { toValue: 1, duration: 200, useNativeDriver: true }),
+      Animated.delay(1500),
+      Animated.timing(reactionOpacity, { toValue: 0, duration: 300, useNativeDriver: true }),
+    ]).start(() => setReactionVisible(false));
+  };
+
+  // Fires the win/happy animation once the reaction Companion instance is
+  // actually mounted (it only exists while reactionVisible is true).
+  useEffect(() => {
+    if (reactionVisible) reactionCompanionRef.current?.triggerReaction("win");
+  }, [reactionVisible]);
   const [levelUpValue, setLevelUpValue] = useState<number | null>(null);
   const [streakBrokenVisible, setStreakBrokenVisible] = useState(false);
   const goldFlashAnim = useRef(new Animated.Value(0)).current;
@@ -207,6 +266,11 @@ export default function HomeScreen() {
   const [questionLoading, setQuestionLoading] = useState(true);
   const backendLiveRef = useRef(false);
   const [worldStats, setWorldStats] = useState<Record<Style, number> | null>(null);
+  // World Pulse Teaser (pre-answer FOMO strip) — today's total_answers from
+  // daily_stats, independent of worldStats above (which is the style-mix
+  // bar and only loads once results are shown). Null/0 hides the teaser
+  // entirely rather than showing a hollow "0 people answered."
+  const [todayAnswerCount, setTodayAnswerCount] = useState<number | null>(null);
   // Real Supabase question ids already shown this session — passed to
   // questionsApi.getRandom() so "Neue Runde" never repeats one.
   const usedRealIdsRef = useRef<string[]>([]);
@@ -228,6 +292,7 @@ export default function HomeScreen() {
   };
 
   const questionText = extraQuestion?.text[lang] ?? pickQuestionText(supaQuestion, lang) ?? t.home.question;
+  const questionLabelText = isBonusRound ? t.home.bonusQuestionLabel : t.home.questionLabel;
   // Same priority as questionText above — always the question_id for
   // whatever prompt is actually on screen, real or hardcoded.
   const effectiveQuestionId = extraQuestion
@@ -313,6 +378,44 @@ export default function HomeScreen() {
     brave:   new Animated.Value(1),
     empathy: new Animated.Value(1),
   }).current;
+  // Separate from chipScales above — this is press-in/press-out feedback
+  // (0.97 while held), composed as a second `scale` transform entry
+  // alongside chipScales' select-pulse so the two never fight over the
+  // same Animated.Value.
+  const chipPressScales = useRef<Record<Style, Animated.Value>>({
+    funny:   new Animated.Value(1),
+    honest:  new Animated.Value(1),
+    brave:   new Animated.Value(1),
+    empathy: new Animated.Value(1),
+  }).current;
+  // Style-picker stagger entrance (opacity + translateY), replayed every
+  // time the style phase becomes visible again (mount, "Neue Runde", lang
+  // switch) — see the `[phase]` effect below.
+  const chipEntranceAnims = useRef<Record<Style, { opacity: Animated.Value; translateY: Animated.Value }>>({
+    funny:   { opacity: new Animated.Value(0), translateY: new Animated.Value(14) },
+    honest:  { opacity: new Animated.Value(0), translateY: new Animated.Value(14) },
+    brave:   { opacity: new Animated.Value(0), translateY: new Animated.Value(14) },
+    empathy: { opacity: new Animated.Value(0), translateY: new Animated.Value(14) },
+  }).current;
+
+  // ── Hero staging: slogan → divider → question card → world pulse ──
+  // All transform/opacity only, native driver — no shadow/border/color
+  // animation (see the shadowColor crash comment above). Plays once on
+  // mount; the ambient glow and live-dot pulse loops it also starts keep
+  // running for the lifetime of the screen.
+  const sloganOpacity      = useRef(new Animated.Value(0)).current;
+  const sloganTranslateY   = useRef(new Animated.Value(10)).current;
+  const dividerScale       = useRef(new Animated.Value(0)).current;
+  const cardEntranceOpacity    = useRef(new Animated.Value(0)).current;
+  const cardEntranceTranslateY = useRef(new Animated.Value(24)).current;
+  const worldPulseOpacity  = useRef(new Animated.Value(0)).current;
+  // Ambient "star of the show" glow — always-on gentle breathing, distinct
+  // from cardBorderAnim above (that one only pulses when timeLeft≤10).
+  const ambientGlowAnim = useRef(new Animated.Value(0.15)).current;
+  // Broadcast-style pulsing dot next to the "🌍 HEUTE" badge.
+  const liveDotAnim = useRef(new Animated.Value(0.4)).current;
+  const ambientGlowLoopRef = useRef<Animated.CompositeAnimation | null>(null);
+  const liveDotLoopRef     = useRef<Animated.CompositeAnimation | null>(null);
 
   // ── Emotional color theming (JS driver) ──
   const { accentColor, tintBgColor, tintOpacity } = useAccentColor(style);
@@ -333,6 +436,12 @@ export default function HomeScreen() {
   const isRtl    = lang === "AR";
   const winner   = [...answers].sort((a, b) => b.votes - a.votes)[0];
   const isUrgent = timeLeft <= 10 && timeLeft > 0;
+  // Near-miss: how many votes the player's own (non-winning) answer fell
+  // short by — null when there's no own answer yet, or it won outright.
+  const ownAnswer = answers.find((a) => a.isOwn);
+  const nearMissMargin = ownAnswer && winner && winner.id !== ownAnswer.id
+    ? winner.votes - ownAnswer.votes
+    : null;
 
   // ── Sync refs to avoid stale closures in timer callback ───────
   useEffect(() => { inputRef.current = input; }, [input]);
@@ -343,26 +452,134 @@ export default function HomeScreen() {
     if (checkStreakOnOpen().broken) setStreakBrokenVisible(true);
   }, []);
 
-  // ── Load a random Supabase question on mount, mock fallback ────
-  // Previously used questions.getDaily() (is_daily=true AND
-  // daily_date=today) — with no row ever flagged that way, this always
-  // returned null and silently fell back to the hardcoded prompt, which
-  // is why the app "still showed hardcoded local questions." Fetches
-  // once per mount (not per lang switch — pickQuestionText re-derives the
-  // display text from the same row instead of re-fetching a new one).
+  // ── Hero staging sequence: slogan → divider → question card → world
+  // pulse — independent, overlapping tracks (each its own delay) rather
+  // than one long Animated.sequence, so the card lands at the spec'd
+  // ~400ms instead of only starting after the slogan+divider fully finish
+  // (which would push it past ~950ms — dead air before "the star" appears
+  // is exactly wrong for a staged game-event reveal). Plays once, on mount.
+  useEffect(() => {
+    Animated.parallel([
+      // Slogan: immediate.
+      Animated.parallel([
+        Animated.timing(sloganOpacity, { toValue: 1, duration: 350, useNativeDriver: true }),
+        Animated.spring(sloganTranslateY, { toValue: 0, useNativeDriver: true, bounciness: 6, speed: 12 }),
+      ]),
+      // Divider: draws in slightly after the slogan starts, not after it finishes.
+      Animated.sequence([
+        Animated.delay(150),
+        Animated.timing(dividerScale, { toValue: 1, duration: 300, useNativeDriver: true }),
+      ]),
+      // Question card: the star — lands at ~400ms as specced.
+      Animated.sequence([
+        Animated.delay(400),
+        Animated.parallel([
+          Animated.timing(cardEntranceOpacity, { toValue: 1, duration: 400, useNativeDriver: true }),
+          Animated.spring(cardEntranceTranslateY, { toValue: 0, useNativeDriver: true, bounciness: 8, speed: 10 }),
+        ]),
+      ]),
+      // World pulse: right after the card settles.
+      Animated.sequence([
+        Animated.delay(700),
+        Animated.timing(worldPulseOpacity, { toValue: 1, duration: 350, useNativeDriver: true }),
+      ]),
+    ]).start();
+
+    // Ambient card glow — gentle breathing loop, independent of urgency.
+    ambientGlowLoopRef.current = Animated.loop(
+      Animated.sequence([
+        Animated.timing(ambientGlowAnim, { toValue: 0.5, duration: 1600, useNativeDriver: true }),
+        Animated.timing(ambientGlowAnim, { toValue: 0.15, duration: 1600, useNativeDriver: true }),
+      ])
+    );
+    ambientGlowLoopRef.current.start();
+
+    // Broadcast-badge dot — quicker pulse, like a recording indicator.
+    liveDotLoopRef.current = Animated.loop(
+      Animated.sequence([
+        Animated.timing(liveDotAnim, { toValue: 1, duration: 700, useNativeDriver: true }),
+        Animated.timing(liveDotAnim, { toValue: 0.4, duration: 700, useNativeDriver: true }),
+      ])
+    );
+    liveDotLoopRef.current.start();
+
+    return () => {
+      ambientGlowLoopRef.current?.stop();
+      liveDotLoopRef.current?.stop();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // ── World Pulse Teaser count — today's total_answers, best-effort ──
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const row = await statsApi.getToday();
+        if (!cancelled) setTodayAnswerCount(row?.total_answers ?? null);
+      } catch {
+        if (!cancelled) setTodayAnswerCount(null);
+      }
+    })();
+    return () => { cancelled = true; };
+  }, []);
+
+  // ── Style-picker stagger entrance — replays every time the style phase
+  // becomes visible again (mount, "Neue Runde", lang switch reset).
+  // useLayoutEffect, not useEffect: on re-entry the chips are still at
+  // their previous entrance's rest values (opacity 1, translateY 0) until
+  // this resets them — a plain useEffect runs after paint, so that reset
+  // would flash a frame of fully-visible chips before snapping back to
+  // hidden and animating in again.
+  useLayoutEffect(() => {
+    if (phase !== "style") return;
+    STYLE_META.forEach(({ key }) => {
+      chipEntranceAnims[key].opacity.setValue(0);
+      chipEntranceAnims[key].translateY.setValue(14);
+    });
+    Animated.stagger(
+      80,
+      STYLE_META.map(({ key }) =>
+        Animated.parallel([
+          Animated.timing(chipEntranceAnims[key].opacity, { toValue: 1, duration: 250, useNativeDriver: true }),
+          Animated.spring(chipEntranceAnims[key].translateY, { toValue: 0, useNativeDriver: true, bounciness: 8, speed: 14 }),
+        ])
+      )
+    ).start();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [phase]);
+
+  const handleChipPressIn = (key: Style) => {
+    Animated.timing(chipPressScales[key], { toValue: 0.97, duration: 90, useNativeDriver: true }).start();
+  };
+  const handleChipPressOut = (key: Style) => {
+    Animated.timing(chipPressScales[key], { toValue: 1, duration: 150, useNativeDriver: true }).start();
+  };
+
+  // ── Load today's daily question on mount, mock fallback ────────
+  // This screen is the one shared daily question, so it prefers
+  // questions.getDaily() (is_daily=true AND daily_date=today — set by the
+  // admin panel's "Tagesfrage" picker, see supabase/sql/admin_daily_question.sql)
+  // over a random pick. Falls back to a random question only when no admin
+  // has set one yet, so the screen never shows nothing. Fetches once per
+  // mount (not per lang switch — pickQuestionText re-derives the display
+  // text from the same row instead of re-fetching a new one).
   useEffect(() => {
     let cancelled = false;
     (async () => {
       setQuestionLoading(true);
       try {
-        const rows = await questionsApi.getRandom([]);
-        const row = rows?.[0] ?? null;
+        let row = await questionsApi.getDaily();
+        if (!row) {
+          const rows = await questionsApi.getRandom([]);
+          row = rows?.[0] ?? null;
+        }
         if (cancelled) return;
         setSupaQuestion(row);
         if (row) usedRealIdsRef.current = [row.id];
         await enterQuestion(row?.id ?? HARDCODED_QUESTION_IDS.fallback);
       } catch (err) {
-        console.error("[Home] initial random question fetch failed, using hardcoded fallback:", err);
+        console.error("[Home] daily question fetch failed, using hardcoded fallback:", err);
         if (!cancelled) setSupaQuestion(null);
       } finally {
         if (!cancelled) setQuestionLoading(false);
@@ -504,7 +721,8 @@ export default function HomeScreen() {
           fresh.level,
           fresh.streak_days,
           fresh.total_answers,
-          fresh.streak_last ?? null
+          fresh.streak_last ?? null,
+          fresh.win_streak ?? undefined
         );
       }
     } catch {
@@ -521,6 +739,20 @@ export default function HomeScreen() {
       if (user) await auth.recordAnswerStats();
     } catch {
       // Local useProgressStore streak already reflects this; server sync is best-effort.
+    }
+  };
+
+  // Called whenever this round resolves as a loss for the local player —
+  // there's no "loss" XP event to piggyback the reset on (award_xp_event
+  // only fires for answer/vote/win), so this is a dedicated RPC. Guests
+  // (no session) never had a server-side streak to reset; local
+  // recordRoundResult(false) already handles their combo badge.
+  const syncStreakResetToBackend = async () => {
+    try {
+      const { data: { user } } = await supabase.auth.getUser();
+      if (user) await auth.resetWinStreak();
+    } catch {
+      // Local useProgressStore.winStreak already reflects the reset; server sync is best-effort.
     }
   };
 
@@ -595,6 +827,8 @@ export default function HomeScreen() {
 
   // ── Level-up: full-screen gold flash + "Level X!" ─────────────
   const triggerLevelUp = (newLevel: number) => {
+    safeNotification(Haptics.NotificationFeedbackType.Success);
+    setTimeout(() => safeImpact(Haptics.ImpactFeedbackStyle.Heavy), 100);
     setLevelUpValue(newLevel);
     goldFlashAnim.setValue(0);
     goldTextOpacity.setValue(0);
@@ -721,7 +955,9 @@ export default function HomeScreen() {
     timerRef.current = setInterval(() => {
       setTimeLeft((tv) => {
         if (tv <= 1) { clearInterval(timerRef.current!); handleTimeUp(); return 0; }
-        return tv - 1;
+        const next = tv - 1;
+        if (next <= 5 && next > 0) safeImpact(Haptics.ImpactFeedbackStyle.Light);
+        return next;
       });
     }, 1000);
   };
@@ -770,6 +1006,7 @@ export default function HomeScreen() {
         syncXPToBackend("answer");
         syncStatsToBackend();
         syncAnswerToBackend(newAnswer);
+        triggerAnswerReaction();
       }
       setPhase("voting");
     });
@@ -801,6 +1038,8 @@ export default function HomeScreen() {
     charShakeAnim.setValue(0);
     flashAnim.setValue(0);
     lastCharLenRef.current = 0;
+    setReactionVisible(false);
+    reactionOpacity.setValue(0);
     // The default reset above always lands on "style" — override back to
     // "voting" with real answers if this question was already answered
     // (otherwise a lang toggle would let the same question be answered
@@ -822,6 +1061,7 @@ export default function HomeScreen() {
 
   // ── Style select → pulse → start timer ───────────────────────
   const handleStyleSelect = (s: Style) => {
+    safeImpact(Haptics.ImpactFeedbackStyle.Light);
     pulseChip(s);
     setStyle(s);
     setPhase("answering");
@@ -831,6 +1071,7 @@ export default function HomeScreen() {
   // ── Submit ────────────────────────────────────────────────────
   const submitAnswer = () => {
     if (!input.trim() && !style) return;
+    safeImpact(Haptics.ImpactFeedbackStyle.Medium);
     stopTimer();
     const newAnswer: Answer = {
       id: `local-${Date.now()}`,
@@ -857,11 +1098,13 @@ export default function HomeScreen() {
     syncXPToBackend("answer");
     syncStatsToBackend();
     syncAnswerToBackend(newAnswer);
+    triggerAnswerReaction();
   };
 
   // ── Vote ──────────────────────────────────────────────────────
   const handleVote = (id: string) => {
     if (voted !== null) return;
+    safeImpact(Haptics.ImpactFeedbackStyle.Medium);
     setVoted(id);
 
     const updated = [...answers]
@@ -869,20 +1112,34 @@ export default function HomeScreen() {
       .sort((a, b) => b.votes - a.votes);
     setAnswers(updated);
 
-    // +25 XP for voting, +100 more on top if the player's own answer wins the round
-    const voteXp = addXP(25);
+    // +25 XP for voting, +100 more (combo-multiplied) if the player's own
+    // answer wins the round. recordRoundResult must run before the win-XP
+    // award so the multiplier reflects the streak *including* this round.
     const winnerNow = updated[0];
-    const winXp = winnerNow?.isOwn ? addXP(100) : null;
+    const iWon = !!winnerNow?.isOwn;
+    const { streak } = recordRoundResult(iWon);
+    const comboMult = comboMultiplierForStreak(streak);
+
+    const voteXp = addXP(25);
+    const winXp = iWon ? addXP(Math.round(100 * comboMult)) : null;
     const totalXp = voteXp.xpGained + (winXp?.xpGained ?? 0);
     const leveledUp = voteXp.leveledUp || winXp?.leveledUp || false;
     const finalLevel = winXp?.leveledUp ? winXp.newLevel : voteXp.newLevel;
 
-    updateLatestAnswer({ xpDelta: totalXp, won: !!winnerNow?.isOwn });
+    updateLatestAnswer({ xpDelta: totalXp, won: iWon });
     syncXPToBackend("vote");
-    if (winnerNow?.isOwn) syncXPToBackend("win");
+    if (iWon) syncXPToBackend("win");
+    else syncStreakResetToBackend();
     syncVoteToBackend(id);
 
     setTimeout(() => {
+      if (winnerNow?.isOwn) {
+        safeNotification(Haptics.NotificationFeedbackType.Success);
+        // Profile (where the companion lives) may not be mounted right now
+        // — this durable flag is what lets the 'win' reaction still fire
+        // next time the player opens it, instead of being missed.
+        setPendingWin(true);
+      }
       setPhase("results");
       animateXP(totalXp);
       if (leveledUp) triggerLevelUp(finalLevel);
@@ -899,17 +1156,21 @@ export default function HomeScreen() {
   };
 
   // ── New round: load the next bonus question, never repeat the last one ──
+  // No category filter — this screen has no arena/category selection, so
+  // every bonus round pulls from the full random pool, same as the initial
+  // daily-question fetch on mount.
   const handleNewRound = async () => {
     stopTimer();
     setQuestionLoading(true);
     let resolvedId: string;
     try {
-      const rows = await questionsApi.getRandom(usedRealIdsRef.current);
+      const rows = await questionsApi.getRandom(usedRealIdsRef.current, undefined);
       const row = rows?.[0] ?? null;
       if (!row) throw new Error("no more random questions available");
       usedRealIdsRef.current = [...usedRealIdsRef.current, row.id];
       setSupaQuestion(row);
       setExtraQuestion(null);
+      setIsBonusRound(true);
       resolvedId = row.id;
     } catch (err) {
       console.error("[Home] Neue Runde: random question fetch failed, using local pool:", err);
@@ -917,6 +1178,7 @@ export default function HomeScreen() {
       setUsedQuestionIds((prev) => [...prev, next.id]);
       setExtraQuestion(next);
       setSupaQuestion(null);
+      setIsBonusRound(true);
       resolvedId = HARDCODED_QUESTION_IDS[next.id];
     } finally {
       setQuestionLoading(false);
@@ -959,6 +1221,8 @@ export default function HomeScreen() {
         style={[StyleSheet.absoluteFillObject, { backgroundColor: tintBgColor, opacity: tintOpacity }]}
       />
 
+      <ComboBadge streak={winStreak} label={t.common.comboBadge(winStreak)} top={insets.top + 8} isRtl={isRtl} />
+
       {/* ── Main content ─────────────────────────────────── */}
       <KeyboardAvoidingView
         style={{ flex: 1 }}
@@ -996,36 +1260,116 @@ export default function HomeScreen() {
               <LiveBanner lang={lang} onPress={() => router.push("/(tabs)/play/starduell")} />
             )}
 
-            {/* ── Question card ─────────────────────────────── */}
-            {/* Outer: native scale (transform only) */}
-            <Animated.View style={{ transform: [{ scale: cardScaleAnim }], marginBottom: Spacing.lg }}>
-              {/* Shadow lives on a plain View, never on an Animated.View —
-                  see the accentColorHex comment above for why. Must NOT have
-                  overflow:hidden (that clips the shadow) and needs a matching
-                  backgroundColor + borderRadius so iOS still casts a proper
-                  rounded shadow instead of a hard-edged square. */}
-              <View style={[styles.questionCardShadow, { backgroundColor: Colors.surface, shadowColor: accentColorHex }]}>
-                {/* Inner: animated borderColor (color IS natively animatable; borderWidth is not) */}
-                <Animated.View style={[
-                  styles.questionCard,
-                  { marginBottom: 0, borderColor: accentColor },
-                ]}>
-                  {/* Animated accent bar */}
-                  <Animated.View style={[styles.accentBar, { backgroundColor: accentColor }]} />
-                  {/* Urgency pulse: fixed-width border overlay, opacity-animated */}
-                  <Animated.View pointerEvents="none" style={[
-                    styles.cardBorderPulse,
-                    { borderColor: accentColor, opacity: cardBorderAnim },
-                  ]} />
-                  <Text style={[styles.qLabel, isRtl && styles.rtl]}>{t.home.questionLabel}</Text>
-                  {questionLoading ? (
-                    <ActivityIndicator style={styles.qLoading} size="small" color={Colors.accent} />
-                  ) : (
-                    <Text style={[styles.qText, isRtl && styles.rtl]}>{questionText}</Text>
-                  )}
-                </Animated.View>
-              </View>
+            {/* ── Slogan — the stage curtain: dramatic opener, glow + entrance ── */}
+            <Animated.Text
+              style={[
+                styles.slogan,
+                isRtl && styles.rtl,
+                {
+                  textShadowColor: accentColorHex,
+                  opacity: sloganOpacity,
+                  transform: [{ translateY: sloganTranslateY }],
+                },
+              ]}
+            >
+              {t.home.slogan}
+            </Animated.Text>
+            <Animated.View style={[styles.sloganDivider, { backgroundColor: accentColorHex, transform: [{ scaleX: dividerScale }] }]} />
+
+            {/* ── Question card — the star of the show ────────── */}
+            {/* Outermost: mount entrance (opacity + translateY spring, native) */}
+            <Animated.View style={{ opacity: cardEntranceOpacity, transform: [{ translateY: cardEntranceTranslateY }], marginBottom: Spacing.lg }}>
+              {/* Middle: native scale (urgency pulse loop, unrelated to entrance) */}
+              <Animated.View style={{ transform: [{ scale: cardScaleAnim }] }}>
+                {/* Shadow lives on a plain View, never on an Animated.View —
+                    see the accentColorHex comment above for why. Must NOT have
+                    overflow:hidden (that clips the shadow) and needs a matching
+                    backgroundColor + borderRadius so iOS still casts a proper
+                    rounded shadow instead of a hard-edged square. */}
+                <View style={[styles.questionCardShadow, { backgroundColor: Colors.surface, shadowColor: accentColorHex }]}>
+                  {/* Soul companion "presenting" the question — peeks above the
+                      card's top corner (questionCardShadow has no overflow:hidden,
+                      unlike questionCard below it, so this isn't clipped). Egg
+                      state until a dominant style exists. */}
+                  <View pointerEvents="none" style={[styles.cardCompanionWrap, { [isRtl ? "left" : "right"]: 14 } as any]}>
+                    {companion ? (
+                      <Companion type={companion.id} stage={companionStage} size={70} />
+                    ) : (
+                      <CompanionEgg size={70} />
+                    )}
+                  </View>
+                  {/* Inner: animated borderColor (color IS natively animatable; borderWidth is not) */}
+                  <Animated.View style={[
+                    styles.questionCard,
+                    { marginBottom: 0, borderColor: accentColor },
+                  ]}>
+                    {/* Animated accent bar */}
+                    <Animated.View style={[styles.accentBar, { backgroundColor: accentColor }]} />
+                    {/* Ambient glow: always-on gentle breathing, opacity-only overlay
+                        (fixed border, never animate shadow/borderColor/borderWidth) */}
+                    <Animated.View pointerEvents="none" style={[
+                      styles.cardAmbientGlow,
+                      { borderColor: accentColor, opacity: ambientGlowAnim },
+                    ]} />
+                    {/* Urgency pulse: fixed-width border overlay, opacity-animated */}
+                    <Animated.View pointerEvents="none" style={[
+                      styles.cardBorderPulse,
+                      { borderColor: accentColor, opacity: cardBorderAnim },
+                    ]} />
+                    <View style={[styles.qLabelRow, flexRow(isRtl)]}>
+                      {isBonusRound ? (
+                        <Text style={[styles.qLabel, isRtl && styles.rtl]}>{questionLabelText}</Text>
+                      ) : (
+                        <View style={[styles.liveBadge, flexRow(isRtl)]}>
+                          <Animated.View style={[styles.liveDot, { backgroundColor: accentColor, opacity: liveDotAnim }]} />
+                          <Text style={styles.liveBadgeTxt}>{t.home.liveBadge}</Text>
+                        </View>
+                      )}
+                    </View>
+                    {questionLoading ? (
+                      <View style={styles.qLoadingWrap}>
+                        {companion ? (
+                          <Companion type={companion.id} stage={companionStage} size={56} />
+                        ) : (
+                          <CompanionEgg size={56} />
+                        )}
+                        <WaitingDots />
+                      </View>
+                    ) : (
+                      <Text style={[styles.qText, isRtl && styles.rtl]}>{questionText}</Text>
+                    )}
+                  </Animated.View>
+                </View>
+              </Animated.View>
             </Animated.View>
+
+            {/* ── World Pulse Teaser — FOMO strip, real count only ── */}
+            {phase === "style" && !!todayAnswerCount && (
+              <Animated.View style={[styles.worldPulse, flexRow(isRtl), { opacity: worldPulseOpacity }]}>
+                <View style={[styles.worldPulseDots, flexRow(isRtl)]}>
+                  {/* Overlap direction must follow reading direction, not a
+                      fixed marginLeft — row-reverse (RTL) lays items out
+                      the other way, so the "pull toward the previous dot"
+                      margin has to flip to marginRight there too. */}
+                  {[0, 1, 2, 3, 4].map((i) => (
+                    <View
+                      key={i}
+                      style={[
+                        styles.worldPulseDot,
+                        {
+                          backgroundColor: accentColorHex,
+                          opacity: 1 - i * 0.15,
+                          [isRtl ? "marginRight" : "marginLeft"]: i === 0 ? 0 : -8,
+                        },
+                      ]}
+                    />
+                  ))}
+                </View>
+                <Text style={[styles.worldPulseTxt, isRtl && styles.rtl]}>
+                  {t.home.worldPulseTeaser(formatCount(todayAnswerCount))}
+                </Text>
+              </Animated.View>
+            )}
 
             {/* ── Timer bar (answering phase) ───────────────── */}
             {phase === "answering" && (
@@ -1071,11 +1415,23 @@ export default function HomeScreen() {
                   {STYLE_META.map(({ key, emoji, color }) => (
                     <Animated.View
                       key={key}
-                      style={[styles.styleCardWrap, { transform: [{ scale: chipScales[key] }] }]}
+                      style={[
+                        styles.styleCardWrap,
+                        {
+                          opacity: chipEntranceAnims[key].opacity,
+                          transform: [
+                            { translateY: chipEntranceAnims[key].translateY },
+                            { scale: chipScales[key] },
+                            { scale: chipPressScales[key] },
+                          ],
+                        },
+                      ]}
                     >
                       <TouchableOpacity
                         style={[styles.styleCard, { borderColor: color + "55" }]}
                         onPress={() => handleStyleSelect(key)}
+                        onPressIn={() => handleChipPressIn(key)}
+                        onPressOut={() => handleChipPressOut(key)}
                         activeOpacity={1}
                       >
                         <View style={[styles.styleIconWrap, { backgroundColor: color + "22" }]}>
@@ -1237,6 +1593,12 @@ export default function HomeScreen() {
                   </View>
                 )}
 
+                {nearMissMargin !== null && nearMissMargin >= 1 && nearMissMargin <= 3 && (
+                  <View style={styles.nearMissBadge}>
+                    <Text style={[styles.nearMissTxt, isRtl && styles.rtl]}>{t.common.nearMiss(nearMissMargin)}</Text>
+                  </View>
+                )}
+
                 <Text style={[styles.sectionLabel, { marginTop: Spacing.lg }, isRtl && styles.rtl]}>
                   {t.solo.allResults}
                 </Text>
@@ -1308,7 +1670,10 @@ export default function HomeScreen() {
                   <View style={[styles.playAgainBtnShadow, { backgroundColor: accentColorHex }]}>
                     <AnimatedTouchable
                       style={[styles.playAgainBtn, { backgroundColor: accentColor }]}
-                      onPress={handleNewRound}
+                      onPress={() => {
+                        safeImpact(Haptics.ImpactFeedbackStyle.Light);
+                        handleNewRound();
+                      }}
                       activeOpacity={0.85}
                     >
                       <Text style={styles.playAgainTxt}>{t.common.newRound}</Text>
@@ -1353,6 +1718,16 @@ export default function HomeScreen() {
         </>
       )}
 
+      {/* ── ANSWER REACTION: brief companion celebration overlay ──────── */}
+      {reactionVisible && companion && (
+        <Animated.View pointerEvents="none" style={[styles.reactionOverlay, { opacity: reactionOpacity }]}>
+          <View style={styles.reactionCard}>
+            <Companion ref={reactionCompanionRef} type={companion.id} stage={companionStage} size={120} />
+            <Text style={[styles.reactionText, isRtl && styles.rtl]}>{t.companion.reactions[companion.id]}</Text>
+          </View>
+        </Animated.View>
+      )}
+
       {/* ── STREAK BROKEN modal ──────────────────────────────── */}
       {streakBrokenVisible && (
         <View style={styles.modalScrim}>
@@ -1373,6 +1748,30 @@ export default function HomeScreen() {
     </View>
   );
 }
+
+// ── Waiting dots — pulsing "..." next to the companion while the daily
+// question loads, so it reads as "the companion waits with you" rather
+// than a generic spinner ──────────────────────────────────────────
+function WaitingDots() {
+  const anim = useRef(new Animated.Value(0.3)).current;
+
+  useEffect(() => {
+    const loop = Animated.loop(
+      Animated.sequence([
+        Animated.timing(anim, { toValue: 1,   duration: 500, useNativeDriver: true }),
+        Animated.timing(anim, { toValue: 0.3, duration: 500, useNativeDriver: true }),
+      ])
+    );
+    loop.start();
+    return () => loop.stop();
+  }, []);
+
+  return <Animated.Text style={[waitingDotsStyles.txt, { opacity: anim }]}>...</Animated.Text>;
+}
+
+const waitingDotsStyles = StyleSheet.create({
+  txt: { fontSize: 22, fontWeight: "800", color: Colors.muted, letterSpacing: 2 },
+});
 
 // ── Streak flame ───────────────────────────────────────────────
 function StreakFlame({ days }: { days: number }) {
@@ -1755,16 +2154,56 @@ const styles = StyleSheet.create({
   langTxt:   { ...Typography.label, color: Colors.muted, fontWeight: "700" },
   langTxtOn: { color: "#fff" },
 
+  // The dramatic opener — textShadow* here is a static style (not
+  // animated), so it's always safe; only the entrance opacity/translateY
+  // above are Animated props. fontSize 28 sits in the requested 26-30 range.
+  slogan: {
+    fontSize: 28,
+    fontWeight: "800",
+    color: Colors.text,
+    textAlign: "center",
+    letterSpacing: -0.3,
+    marginBottom: Spacing.md,
+    textShadowOffset: { width: 0, height: 0 },
+    textShadowRadius: 14,
+  },
+  // Draws in on mount via scaleX 0→1 (native, transform-only) — RN scales
+  // from the element's center by default, which reads as the divider
+  // "opening outward," a fine stage-curtain substitute for a directional
+  // wipe without needing transformOrigin.
+  sloganDivider: { alignSelf: "center", width: 64, height: 2, borderRadius: 1, marginBottom: Spacing.lg },
+
   questionCard: { backgroundColor: Colors.surface, borderRadius: BorderRadius.xl, padding: Spacing.lg, marginBottom: Spacing.lg, borderWidth: 1, borderColor: Colors.border, overflow: "hidden" },
   // Shadow wrapper for questionCard — kept separate (see the Animated.View
   // usage above) and deliberately has NO overflow:hidden, unlike
   // questionCard itself.
-  questionCardShadow: { borderRadius: BorderRadius.xl, shadowOffset: { width: 0, height: 0 }, shadowRadius: 20, shadowOpacity: 0.2, elevation: 8 },
+  questionCardShadow: { position: "relative", borderRadius: BorderRadius.xl, shadowOffset: { width: 0, height: 0 }, shadowRadius: 20, shadowOpacity: 0.2, elevation: 8 },
+  // Companion mascot "presenting" the question — peeks above the card's
+  // top corner, on the questionCardShadow layer (no overflow:hidden there)
+  // so it isn't clipped by questionCard's rounded corners below it.
+  cardCompanionWrap: { position: "absolute", top: -22, zIndex: 5 },
+  // Ambient "star of the show" glow — same fixed-border/opacity-only shape
+  // as cardBorderPulse below (see the shadowColor crash comment above),
+  // just a separate instance so its own always-on breathing loop never
+  // fights with cardBorderPulse's urgency-only pulse.
+  cardAmbientGlow: { ...StyleSheet.absoluteFillObject, borderRadius: BorderRadius.xl, borderWidth: 1.5 },
   cardBorderPulse: { ...StyleSheet.absoluteFillObject, borderRadius: BorderRadius.xl, borderWidth: 2.5 },
   accentBar:    { position: "absolute", top: 0, left: 0, right: 0, height: 3 },
-  qLabel:       { ...Typography.label, color: Colors.accent, textTransform: "uppercase", letterSpacing: 1.5, marginBottom: Spacing.sm, marginTop: 2 },
-  qText:        { fontSize: 20, fontWeight: "700", color: Colors.text, lineHeight: 28, letterSpacing: -0.2 },
-  qLoading:     { alignSelf: "flex-start", marginVertical: 6 },
+  qLabelRow:    { alignItems: "center", justifyContent: "space-between", marginBottom: Spacing.sm, marginTop: 2 },
+  qLabel:       { ...Typography.label, color: Colors.accent, textTransform: "uppercase", letterSpacing: 1.5 },
+  // Broadcast-style badge replacing qLabel for the real daily question
+  // (never for bonus rounds — those aren't the shared global event).
+  liveBadge:    { alignItems: "center", gap: 6, backgroundColor: Colors.surfaceHigh, borderRadius: BorderRadius.full, paddingHorizontal: 10, paddingVertical: 4 },
+  liveDot:      { width: 6, height: 6, borderRadius: 3 },
+  liveBadgeTxt: { ...Typography.label, color: Colors.text, fontWeight: "700", letterSpacing: 1 },
+  qText:        { fontSize: 23, fontWeight: "700", color: Colors.text, lineHeight: 31, letterSpacing: -0.2 },
+  qLoadingWrap: { flexDirection: "row", alignItems: "center", gap: Spacing.sm, marginVertical: 6 },
+
+  // World Pulse Teaser — pre-answer FOMO strip.
+  worldPulse:     { alignItems: "center", gap: Spacing.sm, marginBottom: Spacing.lg, marginTop: -Spacing.xs },
+  worldPulseDots: { alignItems: "center" },
+  worldPulseDot:  { width: 16, height: 16, borderRadius: 8, borderWidth: 2, borderColor: Colors.bg },
+  worldPulseTxt:  { ...Typography.caption, color: Colors.muted },
 
   timerRow:   { flexDirection: "row", alignItems: "center", gap: Spacing.sm, marginBottom: Spacing.md },
   timerTrack: { flex: 1, height: 10, backgroundColor: Colors.border, borderRadius: BorderRadius.full, overflow: "hidden", position: "relative" },
@@ -1833,6 +2272,9 @@ const styles = StyleSheet.create({
   winnerTxt:  { fontSize: 18, fontWeight: "700", color: Colors.text, lineHeight: 26, marginBottom: Spacing.sm },
   winnerVotes:{ ...Typography.caption, color: Colors.amber, fontWeight: "700" },
 
+  nearMissBadge: { backgroundColor: Colors.amberDim, borderRadius: BorderRadius.lg, borderWidth: 1, borderColor: Colors.amber + "66", paddingVertical: 10, paddingHorizontal: Spacing.md, marginBottom: Spacing.sm },
+  nearMissTxt:   { ...Typography.body, color: Colors.amber, fontWeight: "700", textAlign: "center" },
+
   resultRow:    { flexDirection: "row", alignItems: "flex-start", gap: Spacing.sm, backgroundColor: Colors.surface, borderRadius: BorderRadius.lg, padding: Spacing.md, marginBottom: Spacing.sm, borderWidth: 1, borderColor: Colors.border },
   rank:         { ...Typography.h2, color: Colors.muted, width: 28 },
   resultBody:   { flex: 1 },
@@ -1873,6 +2315,17 @@ const styles = StyleSheet.create({
     textShadowOffset: { width: 0, height: 0 },
     textShadowRadius: 24,
   },
+
+  // Answer-reaction overlay
+  reactionOverlay: {
+    position: "absolute",
+    top: 0, left: 0, right: 0, bottom: 0,
+    backgroundColor: "rgba(10,10,15,0.55)",
+    justifyContent: "center",
+    alignItems: "center",
+  },
+  reactionCard: { alignItems: "center", gap: Spacing.md },
+  reactionText: { ...Typography.h2, color: "#fff", textAlign: "center" },
 
   // Streak-broken modal
   modalScrim: {

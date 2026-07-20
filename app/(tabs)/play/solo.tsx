@@ -11,11 +11,14 @@ import {
   Platform,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import * as Haptics from "expo-haptics";
+import { safeImpact, safeNotification } from "../../../lib/haptics";
 import { Colors, Spacing, Typography, BorderRadius } from "../../../constants/design";
-import { useLangStore, useAuthStore } from "../../../store";
+import { useLangStore, useAuthStore, useProgressStore, comboMultiplierForStreak } from "../../../store";
 import { translations, LANGS, type Lang } from "../../../lib/i18n";
 import { flexRow } from "../../../lib/rtl";
 import { useAccentColor } from "../../../lib/useAccentColor";
+import { ComboBadge } from "../../../components/ComboBadge";
 
 // Wrap once at module level
 const AnimatedTouchable = Animated.createAnimatedComponent(TouchableOpacity);
@@ -72,6 +75,7 @@ export default function SoloScreen() {
   const { lang, setLang } = useLangStore();
   const t = translations[lang];
   const { addAnswerToHistory, updateLatestAnswer } = useAuthStore();
+  const { winStreak, recordRoundResult, setPendingWin } = useProgressStore();
 
   const [phase,    setPhase]    = useState<Phase>("style");
   const [style,    setStyle]    = useState<Style | null>(null);
@@ -134,6 +138,10 @@ export default function SoloScreen() {
   const isRtl    = lang === "AR";
   const winner   = [...answers].sort((a, b) => b.votes - a.votes)[0];
   const isUrgent = timeLeft <= 10 && timeLeft > 0;
+  const ownAnswer = answers.find((a) => a.isOwn);
+  const nearMissMargin = ownAnswer && winner && winner.id !== ownAnswer.id
+    ? winner.votes - ownAnswer.votes
+    : null;
 
   // ── Sync refs to avoid stale closures in timer callback ───────
   useEffect(() => { inputRef.current = input; }, [input]);
@@ -247,7 +255,9 @@ export default function SoloScreen() {
     timerRef.current = setInterval(() => {
       setTimeLeft((t) => {
         if (t <= 1) { clearInterval(timerRef.current!); handleTimeUp(); return 0; }
-        return t - 1;
+        const next = t - 1;
+        if (next <= 5 && next > 0) safeImpact(Haptics.ImpactFeedbackStyle.Light);
+        return next;
       });
     }, 1000);
   };
@@ -329,6 +339,7 @@ export default function SoloScreen() {
 
   // ── Style select → pulse → start timer ───────────────────────
   const handleStyleSelect = (s: Style) => {
+    safeImpact(Haptics.ImpactFeedbackStyle.Light);
     pulseChip(s);
     setStyle(s);
     setPhase("answering");
@@ -338,6 +349,7 @@ export default function SoloScreen() {
   // ── Submit ────────────────────────────────────────────────────
   const submitAnswer = () => {
     if (!input.trim() && !style) return;
+    safeImpact(Haptics.ImpactFeedbackStyle.Medium);
     stopTimer();
     const newAnswer: Answer = {
       id: Date.now(),
@@ -362,14 +374,24 @@ export default function SoloScreen() {
   // ── Vote ──────────────────────────────────────────────────────
   const handleVote = (id: number) => {
     if (voted !== null) return;
+    safeImpact(Haptics.ImpactFeedbackStyle.Medium);
     setVoted(id);
     const updated = [...answers]
       .map((a) => (a.id === id ? { ...a, votes: a.votes + 1 } : a))
       .sort((a, b) => b.votes - a.votes);
     setAnswers(updated);
     const won = !!updated[0]?.isOwn;
-    updateLatestAnswer({ xpDelta: 25 + (won ? 100 : 0), won });
-    setTimeout(() => { setPhase("results"); animateXP(); }, 800);
+    const { streak } = recordRoundResult(won);
+    const comboMult = comboMultiplierForStreak(streak);
+    updateLatestAnswer({ xpDelta: 25 + (won ? Math.round(100 * comboMult) : 0), won });
+    setTimeout(() => {
+      if (won) {
+        safeNotification(Haptics.NotificationFeedbackType.Success);
+        setPendingWin(true);
+      }
+      setPhase("results");
+      animateXP();
+    }, 800);
   };
 
   const animateXP = () => {
@@ -408,6 +430,8 @@ export default function SoloScreen() {
         pointerEvents="none"
         style={[StyleSheet.absoluteFillObject, { backgroundColor: tintBgColor, opacity: tintOpacity }]}
       />
+
+      <ComboBadge streak={winStreak} label={t.common.comboBadge(winStreak)} top={insets.top + 8} isRtl={isRtl} />
 
       {/* ── Main content ─────────────────────────────────── */}
       <KeyboardAvoidingView
@@ -674,6 +698,12 @@ export default function SoloScreen() {
                   </View>
                 )}
 
+                {nearMissMargin !== null && nearMissMargin >= 1 && nearMissMargin <= 3 && (
+                  <View style={styles.nearMissBadge}>
+                    <Text style={[styles.nearMissTxt, isRtl && styles.rtl]}>{t.common.nearMiss(nearMissMargin)}</Text>
+                  </View>
+                )}
+
                 <Text style={[styles.sectionLabel, { marginTop: Spacing.lg }, isRtl && styles.rtl]}>
                   {t.solo.allResults}
                 </Text>
@@ -815,6 +845,9 @@ const styles = StyleSheet.create({
   winnerGlow: { position: "absolute", top: 0, left: 0, right: 0, height: 3, backgroundColor: Colors.amber },
   winnerTxt:  { fontSize: 18, fontWeight: "700", color: Colors.text, lineHeight: 26, marginBottom: Spacing.sm },
   winnerVotes:{ ...Typography.caption, color: Colors.amber, fontWeight: "700" },
+
+  nearMissBadge: { backgroundColor: Colors.amberDim, borderRadius: BorderRadius.lg, borderWidth: 1, borderColor: Colors.amber + "66", paddingVertical: 10, paddingHorizontal: Spacing.md, marginBottom: Spacing.sm },
+  nearMissTxt:   { ...Typography.body, color: Colors.amber, fontWeight: "700", textAlign: "center" },
 
   resultRow:    { flexDirection: "row", alignItems: "flex-start", gap: Spacing.sm, backgroundColor: Colors.surface, borderRadius: BorderRadius.lg, padding: Spacing.md, marginBottom: Spacing.sm, borderWidth: 1, borderColor: Colors.border },
   rank:         { ...Typography.h2, color: Colors.muted, width: 28 },

@@ -81,11 +81,19 @@ export const auth = {
     const { data: { user } } = await supabase.auth.getUser();
     if (!user) return null;
 
+    // is_admin lives in admin_flags, not a users column (see
+    // supabase/sql/admin_setup.sql for why) — a separate, best-effort RPC
+    // call rather than a join, so a hiccup here never blocks login.
+    const isAdmin = await supabase.rpc("is_admin").then(
+      ({ data }) => !!data,
+      () => false
+    );
+
     // maybeSingle (not single): zero rows is a valid outcome here, not an
     // error — single() would 406 instead of returning null.
     const { data, error } = await supabase.from("users").select("*").eq("id", user.id).maybeSingle();
     if (error) throw error;
-    if (data) return data;
+    if (data) return { ...data, isAdmin };
 
     // Self-heal: the profile row is missing (e.g. an insert failed before
     // the RLS fix, or a race at signup time). Create it now so the caller
@@ -99,7 +107,7 @@ export const auth = {
       .select()
       .single();
     if (createError) throw createError;
-    return created;
+    return { ...created, isAdmin };
   },
 
   // Fixed-amount XP events, resolved and credited entirely server-side
@@ -116,6 +124,15 @@ export const auth = {
   // answer, independent of awardXP.
   recordAnswerStats: async () => {
     const { error } = await supabase.rpc("record_answer_stats");
+    if (error) throw error;
+  },
+
+  // Resets users.win_streak to 0 server-side (see supabase/sql/combo_system.sql)
+  // — call whenever the signed-in player's own round resolves as a loss or
+  // tie, so the combo multiplier award_xp_event('win') applies next time
+  // stays in sync with what the client displays.
+  resetWinStreak: async () => {
+    const { error } = await supabase.rpc("reset_win_streak");
     if (error) throw error;
   },
 
@@ -220,8 +237,16 @@ export const questions = {
   // .order() only takes column names, not `random()`, so the actual random
   // ordering happens server-side in get_random_question() (see
   // supabase/sql/random_question_rpc.sql). Returns at most one row.
-  getRandom: async (excludeIds: string[] = []) => {
-    const { data, error } = await supabase.rpc("get_random_question", { exclude_ids: excludeIds });
+  //
+  // `category` narrows the pool to a single Arena (see lib/arenas.ts) via
+  // the RPC's p_category param (see supabase/sql/couple_mode.sql) — pass
+  // undefined/omit for the default "Gemischt" (mixed) pool; the ARENAS
+  // "mixed" entry is a client-only sentinel and must never be forwarded
+  // here as a literal category value.
+  getRandom: async (excludeIds: string[] = [], category?: string) => {
+    const params: { exclude_ids: string[]; p_category?: string } = { exclude_ids: excludeIds };
+    if (category) params.p_category = category;
+    const { data, error } = await supabase.rpc("get_random_question", params);
     if (error) throw error;
     return data as { id: string; text_de: string; text_ar: string; text_en: string | null }[] | null;
   },
@@ -374,6 +399,14 @@ export const rooms = {
     total_rounds?: number;
     is_live_event?: boolean;
     creator_handle?: string;
+    max_players?: number;
+    // Arena (see lib/arenas.ts) the host picked for this room — every
+    // round's question comes from this category (see room-actions'
+    // create_room/advanceRoomRound). Omit or "mixed" for the default
+    // debate/standard pool; couple rooms ignore this entirely (they use
+    // their own round-based level progression, see coupleCategoryForRound
+    // in room-actions/index.ts).
+    category?: string;
   }) => {
     const session = await supabase.auth.getSession();
     const token = session.data.session?.access_token;
@@ -503,11 +536,21 @@ export const rooms = {
       // "which local phase should clients show", so this is signalled
       // directly over the realtime channel instead of postgres_changes.
       onAdvanceRound?: () => void;
+      // Couple mode only — fires on INSERT/UPDATE of the (room, question)
+      // couple_loves row, i.e. whenever either partner taps "Das trifft
+      // es" for the current question (see supabase/sql/couple_mode.sql).
+      onCoupleLoveUpdate?: (payload: any) => void;
     }
   ) => {
     return supabase
       .channel(`room:${room_id}`)
       .on("broadcast", { event: "advance_round" }, () => callbacks.onAdvanceRound?.())
+      .on("postgres_changes", {
+        event: "*",
+        schema: "public",
+        table: "couple_loves",
+        filter: `room_id=eq.${room_id}`,
+      }, callbacks.onCoupleLoveUpdate ?? (() => {}))
       .on("postgres_changes", {
         event: "INSERT",
         schema: "public",
@@ -561,6 +604,115 @@ export const rooms = {
       throw new Error(err.error ?? "Failed to advance round");
     }
     return res.json();
+  },
+
+  // Host-only: accepts a tie as-is (flat 50 XP each, no combo — see
+  // supabase/functions/room-actions/index.ts) and advances the round.
+  // Also the escape hatch out of a stalled Sudden Death (nobody submitted
+  // in time) — the server accepts this from phase 'tie_pending' or
+  // 'sudden_death' alike.
+  resolveTie: async (room_id: string) => {
+    const session = await supabase.auth.getSession();
+    const token = session.data.session?.access_token;
+
+    const res = await fetch(`${SUPABASE_URL}/functions/v1/room-actions`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ action: "resolve_tie_continue", payload: { room_id } }),
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.error ?? "Failed to resolve tie");
+    }
+    return res.json();
+  },
+
+  // Host-only: starts the 15s Sudden Death blitz on the still-tied
+  // question. Every client (host included) picks this up via the realtime
+  // `rooms` UPDATE subscription — the returned room is only a convenience
+  // for the host's own immediate UI update.
+  startSuddenDeath: async (room_id: string) => {
+    const session = await supabase.auth.getSession();
+    const token = session.data.session?.access_token;
+
+    const res = await fetch(`${SUPABASE_URL}/functions/v1/room-actions`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ action: "sudden_death", payload: { room_id, stage: "start" } }),
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.error ?? "Failed to start sudden death");
+    }
+    return res.json();
+  },
+
+  // Called by an eligible (originally tied) player right after they've
+  // posted a normal answer row for the SAME question (via answers.submit)
+  // — first eligible, in-window caller to reach this on the server wins
+  // outright. answer_id is that just-submitted answer's id.
+  submitSuddenDeath: async (room_id: string, answer_id: string) => {
+    const session = await supabase.auth.getSession();
+    const token = session.data.session?.access_token;
+
+    const res = await fetch(`${SUPABASE_URL}/functions/v1/room-actions`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ action: "sudden_death", payload: { room_id, stage: "submit", answer_id } }),
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.error ?? "Failed to submit sudden death answer");
+    }
+    return res.json();
+  },
+
+  // Couple mode only — current (room, question) mutual-love state, so a
+  // client can reflect "partner already loved this" (e.g. after a realtime
+  // onCoupleLoveUpdate event) without waiting on its own tap's response.
+  getCoupleLove: async (room_id: string, question_id: string) => {
+    const { data, error } = await supabase
+      .from("couple_loves")
+      .select("loved_user_ids")
+      .eq("room_id", room_id)
+      .eq("question_id", question_id)
+      .maybeSingle();
+    if (error) throw error;
+    return data as { loved_user_ids: string[] } | null;
+  },
+
+  // Couple mode only: tap "😍 Das trifft es" on the PARTNER's answer
+  // (never your own — the server 400s that). answer_id is the partner's
+  // answer for the current question. Returns { matched: true } only for
+  // whichever of the two taps completes the mutual match (see
+  // couple_love_answer in supabase/sql/couple_mode.sql) — that's the one
+  // call that actually earns both partners +15 XP.
+  coupleReveal: async (room_id: string, answer_id: string) => {
+    const session = await supabase.auth.getSession();
+    const token = session.data.session?.access_token;
+
+    const res = await fetch(`${SUPABASE_URL}/functions/v1/room-actions`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ action: "couple_reveal", payload: { room_id, answer_id } }),
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.error ?? "Failed to react");
+    }
+    return res.json() as Promise<{ matched: boolean }>;
   },
 };
 
@@ -694,5 +846,148 @@ export const social = {
       questions: { text_de: row.question_text_de, text_ar: row.question_text_ar },
       users: { username: row.username, avatar_url: row.avatar_url, level: row.level },
     }));
+  },
+};
+
+// ── ADMIN ────────────────────────────────────────────────────
+// Every mutation here is re-checked server-side by its RPC (is_admin() —
+// see supabase/sql/admin_setup.sql) regardless of what the client believes
+// currentUser.isAdmin is; that flag only ever gates local UI.
+export const admin = {
+  // Active AND soft-deleted (is_active = false, see delete_question below)
+  // questions alike — unlike get_random_question's pool, the admin list
+  // needs deactivated questions visible too (marked with an "Inaktiv"
+  // badge client-side) so admins can find and review them.
+  //
+  // Ordered by category then text_de (not created_at): questions are
+  // imported in large single-timestamp batches (e.g. 100 "love" rows all
+  // sharing one created_at), so ordering by created_at with any limit can
+  // return an entire page of just one category — category+text_de gives a
+  // stable, evenly-spread order regardless of import batching.
+  //
+  // `category` filters server-side so a filtered view (and its pagination)
+  // stays fast against 700+ rows instead of fetching everything and
+  // filtering client-side. "couple" is a sentinel for "any couple_*
+  // category" (see coupleCategoryForRound in lib/couple.ts) — every other
+  // value is matched exactly.
+  //
+  // offset/limit is simple range-based pagination for the admin screen's
+  // "Mehr laden" button — callers treat a page shorter than `limit` as the
+  // last page.
+  listQuestions: async (opts: {
+    search?: string;
+    category?: string;
+    offset?: number;
+    limit?: number;
+  } = {}) => {
+    const { search, category, offset = 0, limit = 100 } = opts;
+    let q = supabase
+      .from("questions")
+      .select("id, text_de, text_ar, text_en, category, tier, is_active")
+      .order("category", { ascending: true })
+      .order("text_de", { ascending: true })
+      .range(offset, offset + limit - 1);
+
+    if (search?.trim()) q = q.ilike("text_de", `%${search.trim()}%`);
+    if (category === "couple") q = q.like("category", "couple_%");
+    else if (category && category !== "all") q = q.eq("category", category);
+
+    const { data, error } = await q;
+    if (error) throw error;
+    return data;
+  },
+
+  // Soft delete (flips is_active) — a real DELETE would hit the
+  // answers.question_id foreign key for any already-answered question.
+  // See supabase/sql/admin_setup.sql's delete_question.
+  deleteQuestion: async (questionId: string) => {
+    const { error } = await supabase.rpc("delete_question", { question_id: questionId });
+    if (error) throw error;
+  },
+
+  // Inline editor (app/(tabs)/admin/index.tsx) — updates all three
+  // translations, category, and tier in one call. See
+  // supabase/sql/admin_update_question.sql's admin_update_question.
+  // text_en is nullable (unlike text_de/text_ar) — pass null, not "", for
+  // "no English translation yet".
+  updateQuestion: async (
+    questionId: string,
+    fields: { text_de: string; text_ar: string; text_en: string | null; category: string; tier: string }
+  ) => {
+    const { error } = await supabase.rpc("admin_update_question", {
+      question_id: questionId,
+      p_text_de: fields.text_de,
+      p_text_ar: fields.text_ar,
+      p_text_en: fields.text_en,
+      p_category: fields.category,
+      p_tier: fields.tier,
+    });
+    if (error) throw error;
+  },
+
+  // Today's daily question for the admin panel's "Tagesfrage" card. After
+  // admin_set_daily_question runs, at most one row has is_daily = true at
+  // any given time (it clears every other one first — see
+  // supabase/sql/admin_daily_question.sql), so the most recently stamped
+  // one is simply the current one; no separate "today vs most recent"
+  // fallback query is needed.
+  getDailyQuestion: async () => {
+    const { data, error } = await supabase
+      .from("questions")
+      .select("id, text_de, text_ar, text_en, category, tier")
+      .eq("is_daily", true)
+      .order("daily_date", { ascending: false, nullsFirst: false })
+      .limit(1)
+      .maybeSingle();
+    if (error) throw error;
+    return data;
+  },
+
+  // Candidate pool for "🎲 Neue Tagesfrage": any active, not-currently-daily
+  // question, picked randomly on the client. Only ids are fetched (~700
+  // rows of bare uuids is trivial payload) — get_random_question's RPC
+  // isn't reused here since its pool is scoped to category='debate' OR
+  // tier='standard' (see lib/supabase.ts's questions.getRandom), which
+  // would silently exclude most of the catalog from ever becoming the
+  // daily question.
+  getRandomNonDailyQuestionId: async (): Promise<string | null> => {
+    const { data, error } = await supabase
+      .from("questions")
+      .select("id")
+      .eq("is_active", true)
+      .eq("is_daily", false);
+    if (error) throw error;
+    if (!data || data.length === 0) return null;
+    return data[Math.floor(Math.random() * data.length)].id;
+  },
+
+  // Promotes questionId to today's daily question — see
+  // supabase/sql/admin_daily_question.sql's admin_set_daily_question.
+  setDailyQuestion: async (questionId: string) => {
+    const { error } = await supabase.rpc("admin_set_daily_question", { question_id: questionId });
+    if (error) throw error;
+  },
+
+  // Profile stats for the "Nutzer-Suche" result card — all public fields,
+  // already readable by anyone via users_read_public; no admin check
+  // needed for a read of data that's public elsewhere in the app too.
+  getUserStats: async (userId: string) => {
+    const { data, error } = await supabase
+      .from("users")
+      .select("id, username, display_name, avatar_url, xp, level, total_answers, total_wins")
+      .eq("id", userId)
+      .maybeSingle();
+    if (error) throw error;
+    return data;
+  },
+
+  // Hard-deletes every answer row for targetUserId (votes cascade with
+  // them). Used both for a searched user and, with target = the calling
+  // admin's own id, for "Meine Antworten löschen" — no separate RPC for
+  // the self case. See admin_delete_user_answers in
+  // supabase/sql/admin_setup.sql.
+  deleteUserAnswersDB: async (targetUserId: string) => {
+    const { error } = await supabase.rpc("admin_delete_user_answers", { target_user_id: targetUserId });
+    if (error) throw error;
   },
 };

@@ -63,6 +63,20 @@ function RootLayout() {
   // first — screens like ProfileBanner in app/(tabs)/index.tsx read from
   // this store and must never see a stale/never-set null while logged in.
   useEffect(() => {
+    // useProgressStore persists to AsyncStorage and rehydrates asynchronously
+    // — reading .level before that finishes would see the pre-hydration
+    // default (1) instead of this device's real last-known level, and
+    // falsely flag every returning user above level 1 as having evolved.
+    const waitForProgressHydration = () =>
+      useProgressStore.persist.hasHydrated()
+        ? Promise.resolve()
+        : new Promise<void>((resolve) => {
+            const unsub = useProgressStore.persist.onFinishHydration(() => {
+              unsub();
+              resolve();
+            });
+          });
+
     // Supabase is the single source of truth for xp/level/streak_days —
     // every path that resolves a session (cold start via getSession() below,
     // or a later SIGNED_IN/TOKEN_REFRESHED/etc. via onAuthStateChange) reseeds
@@ -73,13 +87,19 @@ function RootLayout() {
         const data = await auth.getUser();
         useAuthStore.getState().setUser(data as User | null);
         if (data) {
+          await waitForProgressHydration();
+          const prevLevel = useProgressStore.getState().level;
           useProgressStore.getState().setFromDB(
             data.xp,
             data.level,
             data.streak_days,
             data.total_answers,
-            data.streak_last ?? null
+            data.streak_last ?? null,
+            data.win_streak ?? undefined
           );
+          // Player leveled up since this device last synced (typically:
+          // between app sessions) — profile.tsx's Companion reacts to this.
+          if (data.level > prevLevel) useProgressStore.getState().setPendingEvolution(true);
         }
       } catch {
         useAuthStore.getState().setUser(null);
