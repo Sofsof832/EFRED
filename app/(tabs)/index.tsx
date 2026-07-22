@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useLayoutEffect, useMemo, useRef } from "react";
+import React, { useState, useEffect, useLayoutEffect, useRef } from "react";
 import {
   View,
   Text,
@@ -16,8 +16,9 @@ import { useRouter } from "expo-router";
 import * as Notifications from "expo-notifications";
 import * as Haptics from "expo-haptics";
 import { safeImpact, safeNotification } from "../../lib/haptics";
-import { Colors, Spacing, Typography, BorderRadius, type StyleKey } from "../../constants/design";
-import { useLangStore, useProgressStore, useAuthStore, comboMultiplierForStreak } from "../../store";
+import { playSound } from "../../lib/sound";
+import { Colors, Spacing, Typography, BorderRadius } from "../../constants/design";
+import { useLangStore, useProgressStore, useAuthStore, useNotificationStore, comboMultiplierForStreak } from "../../store";
 import { translations, LANGS, type Lang } from "../../lib/i18n";
 import { flexRow } from "../../lib/rtl";
 import { useAccentColor } from "../../lib/useAccentColor";
@@ -25,7 +26,13 @@ import { supabase, auth, questions as questionsApi, answers as answersApi, stats
 import { Avatar } from "../../components/Avatar";
 import { ComboBadge } from "../../components/ComboBadge";
 import { Companion, CompanionEgg, type CompanionHandle } from "../../components/Companion";
-import { companionForStyle, stageForLevel, dominantStyleFromCounts } from "../../lib/companions";
+import { useOwnCompanion } from "../../lib/useOwnCompanion";
+import ViewShot from "react-native-view-shot";
+import { ShareCard } from "../../components/ShareCard";
+import { captureAndShare } from "../../lib/share";
+import { showAlert } from "../../lib/alert";
+import { requestPermissionAndEnable, syncDailyReminder } from "../../lib/notifications";
+import { ReactionBar } from "../../components/ReactionBar";
 
 // Wrap once at module level
 const AnimatedTouchable = Animated.createAnimatedComponent(TouchableOpacity);
@@ -40,11 +47,15 @@ interface Answer {
   style: Style;
   votes: number;
   isOwn?: boolean;
-  // Only set for real backend answers (see syncAnswerToBackend) — used to
-  // reveal a tappable public-profile link once voting is over.
+  // Only set for real backend answers (see syncAnswerToBackend) — userId
+  // undefined (not null) means this is still a local mock/seed row with no
+  // real author at all; explicitly null means a real guest answer.
   userId?: string | null;
   username?: string | null;
   avatarUrl?: string | null;
+  // Guest's own display name (answers.guest_name) — null/undefined for a
+  // registered user's answer.
+  guestName?: string | null;
 }
 
 // ── Static content ─────────────────────────────────────────────
@@ -81,78 +92,6 @@ const SEED_ANSWERS: Record<Lang, Omit<Answer, "id">[]> = {
 
 const ANSWER_TIME = 45;
 
-// Extra local "what if" prompts for bonus rounds after today's question —
-// the backend only ever provides one question per day. usedQuestionIds
-// tracks which of these have already been shown this session so "Neue
-// Runde" never repeats one back-to-back.
-const EXTRA_QUESTIONS: { id: string; text: Record<Lang, string> }[] = [
-  {
-    id: "extra-1",
-    text: {
-      DE: "Was wäre wenn du für einen Tag unsichtbar wärst?",
-      AR: "ماذا لو كنت غير مرئي ليوم واحد؟",
-      EN: "What if you were invisible for a day?",
-    },
-  },
-  {
-    id: "extra-2",
-    text: {
-      DE: "Was wäre wenn Tiere sprechen könnten?",
-      AR: "ماذا لو استطاعت الحيوانات التحدث؟",
-      EN: "What if animals could talk?",
-    },
-  },
-  {
-    id: "extra-3",
-    text: {
-      DE: "Was wäre wenn du in die Zukunft reisen könntest?",
-      AR: "ماذا لو استطعت السفر إلى المستقبل؟",
-      EN: "What if you could travel to the future?",
-    },
-  },
-  {
-    id: "extra-4",
-    text: {
-      DE: "Was wäre wenn es kein Geld mehr gäbe?",
-      AR: "ماذا لو لم يعد هناك مال؟",
-      EN: "What if money no longer existed?",
-    },
-  },
-  {
-    id: "extra-5",
-    text: {
-      DE: "Was wäre wenn du jede Sprache der Welt sprechen könntest?",
-      AR: "ماذا لو استطعت التحدث بكل لغات العالم؟",
-      EN: "What if you could speak every language in the world?",
-    },
-  },
-];
-
-// Fixed, stable UUIDs for every hardcoded/local prompt (the 5 bonus
-// questions above, plus the static per-language fallback shown when no
-// real daily question is configured — see `questionText` below). answers
-// has a NOT NULL FK to questions.id, so these ids must exist as real rows
-// — seeded once via supabase/sql/hardcoded_questions_seed.sql — before an
-// answer against them can be inserted. Using a fixed id per prompt (instead
-// of generating one per submission) is what lets everyone's answers to the
-// same local prompt land on the same question_id, which is what makes them
-// show up together in results/feed queries.
-const HARDCODED_QUESTION_IDS: Record<string, string> = {
-  fallback: "00000000-0000-4000-8000-000000000000",
-  "extra-1": "00000000-0000-4000-8000-000000000001",
-  "extra-2": "00000000-0000-4000-8000-000000000002",
-  "extra-3": "00000000-0000-4000-8000-000000000003",
-  "extra-4": "00000000-0000-4000-8000-000000000004",
-  "extra-5": "00000000-0000-4000-8000-000000000005",
-};
-
-function pickNextExtraQuestion(usedIds: string[], excludeId: string | null) {
-  let pool = EXTRA_QUESTIONS.filter((q) => !usedIds.includes(q.id));
-  if (pool.length === 0) pool = EXTRA_QUESTIONS.filter((q) => q.id !== excludeId);
-  if (pool.length === 0) pool = EXTRA_QUESTIONS;
-  return pool[Math.floor(Math.random() * pool.length)];
-}
-
 // Mock fallback for the world-mood bar: derive a style breakdown from
 // whatever answers are already on screen instead of a separate random generator.
 function deriveStatsFromAnswers(list: { style: Style }[]): Record<Style, number> {
@@ -171,6 +110,13 @@ function deriveStatsFromAnswers(list: { style: Style }[]): Record<Style, number>
 // below (no point abbreviating "340").
 function formatCount(n: number): string {
   return n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n);
+}
+
+// ReactionBar needs a real answers.id (FK-constrained) — the local seed
+// answers and the player's own answer before syncAnswerToBackend swaps in
+// the real DB id are never valid targets for it.
+function isRealAnswerId(id: string): boolean {
+  return !id.startsWith("local-") && !id.startsWith("seed-");
 }
 
 // ── Component ──────────────────────────────────────────────────
@@ -195,34 +141,20 @@ export default function HomeScreen() {
   const [xpShown,  setXpShown]  = useState(false);
   const [xpGained, setXpGained] = useState(0);
 
-  // isBonusRound flips true the first time a round is loaded via "Neue
-  // Runde" (as opposed to the very first question shown on mount), driving
-  // the "Bonus-Frage" label swap below. No category/arena selection on
-  // this screen — every bonus round pulls a random question from every
-  // category, same as the initial daily-question fetch.
-  const [isBonusRound, setIsBonusRound] = useState(false);
-
   // ── Progress: XP / level / streak ──
   const { streakDays, winStreak, level, addXP, recordAnswerSubmitted, checkStreakOnOpen, recordRoundResult, setPendingWin } = useProgressStore();
   const { addAnswerToHistory, updateLatestAnswer, answeredQuestionIds, addAnsweredQuestionId } = useAuthStore();
   const currentUser = useAuthStore((s) => s.user);
-  const answerHistory = useAuthStore((s) => s.answerHistory);
+  // Admin-test-reset signal — see the effect near handleNextDaily below
+  // for what consuming it actually does.
+  const pendingAnswersReset = useAuthStore((s) => s.pendingAnswersReset);
+  const setPendingAnswersReset = useAuthStore((s) => s.setPendingAnswersReset);
 
-  // ── Soul companion: same dominant-style derivation as profile.tsx, so the
-  // creature "presenting" the question here is always the player's own —
-  // mounted directly on this screen (unlike profile's pendingWin/pendingEvolution
-  // flags) since the reaction moment below needs its ref the instant the
-  // player submits, not on some later profile visit.
-  const dominantStyle = useMemo(() => {
-    const counts: Partial<Record<StyleKey, number>> = {};
-    for (const entry of answerHistory) {
-      const k = entry.style as StyleKey;
-      counts[k] = (counts[k] ?? 0) + 1;
-    }
-    return dominantStyleFromCounts(counts);
-  }, [answerHistory]);
-  const companion = dominantStyle ? companionForStyle(dominantStyle) : null;
-  const companionStage = stageForLevel(level);
+  // ── Soul companion: mounted directly on this screen (unlike profile's
+  // pendingWin/pendingEvolution flags) since the reaction moment below
+  // needs its ref the instant the player submits, not on some later
+  // profile visit. Also reused as the share card's corner mascot.
+  const { companion, companionStage } = useOwnCompanion();
 
   // ── Post-answer reaction overlay: brief celebratory moment, ~2s total
   // (200ms in + 1500ms hold + 300ms out), then falls through to whatever
@@ -265,19 +197,64 @@ export default function HomeScreen() {
   const [supaQuestion, setSupaQuestion] = useState<{ id: string; text_de: string; text_ar: string; text_en: string | null } | null>(null);
   const [questionLoading, setQuestionLoading] = useState(true);
   const backendLiveRef = useRef(false);
+
+  // ── Daily questions: exactly 3 per day, admin-confirmed (see
+  // supabase/sql/daily_confirm.sql) — the player steps through them in
+  // sequence (dailyIndex 0→1→2), then lands on the end-of-day state.
+  // Empty array means the admin hasn't confirmed today's 3 questions yet
+  // — this screen then shows the "coming soon" state instead of a
+  // question (see the dailyNotConfigured render branch and the
+  // mount-fetch effect below). There is no other question source anymore
+  // — no random/bonus fallback.
+  const [dailyQuestions, setDailyQuestions] = useState<
+    { id: string; text_de: string; text_ar: string; text_en: string | null }[]
+  >([]);
+  const [dailyIndex, setDailyIndex] = useState(0);
+  // True only while there's a next daily slot left to advance to — once
+  // false, the player has reached the 3rd (last) question's results and
+  // the results-phase button becomes the end-of-day message instead.
+  const hasMoreDaily = dailyQuestions.length > 0 && dailyIndex + 1 < dailyQuestions.length;
+  // Derived once loading finishes: true means the admin hasn't confirmed
+  // today's 3 questions (or the fetch failed) — drives the "coming soon"
+  // render branch further down, replacing the entire question flow.
+  const dailyNotConfigured = !questionLoading && dailyQuestions.length === 0;
+
+  // ── "Antwort des Tages": yesterday's top-voted answer, featured above
+  // today's question. Null (no answer, or no daily questions configured
+  // yesterday) simply hides the card — see supabase/sql/reactions.sql's
+  // get_answer_of_the_day.
+  const [answerOfTheDay, setAnswerOfTheDay] = useState<{
+    answer_id: string;
+    answer_text: string;
+    style: string | null;
+    vote_count: number;
+    username: string | null;
+    avatar_url: string | null;
+    question_text_de: string;
+    question_text_ar: string;
+    question_text_en: string | null;
+  } | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const row = await questionsApi.getAnswerOfTheDay();
+        if (!cancelled) setAnswerOfTheDay(row);
+      } catch (err) {
+        console.error("[Home] answer of the day fetch failed:", err);
+        if (!cancelled) setAnswerOfTheDay(null);
+      }
+    })();
+    return () => { cancelled = true; };
+  }, []);
+
   const [worldStats, setWorldStats] = useState<Record<Style, number> | null>(null);
   // World Pulse Teaser (pre-answer FOMO strip) — today's total_answers from
   // daily_stats, independent of worldStats above (which is the style-mix
   // bar and only loads once results are shown). Null/0 hides the teaser
   // entirely rather than showing a hollow "0 people answered."
   const [todayAnswerCount, setTodayAnswerCount] = useState<number | null>(null);
-  // Real Supabase question ids already shown this session — passed to
-  // questionsApi.getRandom() so "Neue Runde" never repeats one.
-  const usedRealIdsRef = useRef<string[]>([]);
-
-  // ── Local hardcoded pool: only used if Supabase fetch fails ────
-  const [usedQuestionIds, setUsedQuestionIds] = useState<string[]>([]);
-  const [extraQuestion, setExtraQuestion] = useState<{ id: string; text: Record<Lang, string> } | null>(null);
 
   const pickQuestionText = (
     row: { text_de: string; text_ar: string; text_en: string | null } | null,
@@ -291,13 +268,34 @@ export default function HomeScreen() {
     return row.text_en ?? row.text_de;
   };
 
-  const questionText = extraQuestion?.text[lang] ?? pickQuestionText(supaQuestion, lang) ?? t.home.question;
-  const questionLabelText = isBonusRound ? t.home.bonusQuestionLabel : t.home.questionLabel;
-  // Same priority as questionText above — always the question_id for
-  // whatever prompt is actually on screen, real or hardcoded.
-  const effectiveQuestionId = extraQuestion
-    ? HARDCODED_QUESTION_IDS[extraQuestion.id]
-    : supaQuestion?.id ?? HARDCODED_QUESTION_IDS.fallback;
+  const questionText = pickQuestionText(supaQuestion, lang) ?? t.home.question;
+  // The question flow (style/answering/voting/results) only ever renders
+  // once supaQuestion is set (see the dailyNotConfigured render branch
+  // below), so "" here is an unreachable-in-practice placeholder, not a
+  // real fallback id.
+  const effectiveQuestionId = supaQuestion?.id ?? "";
+
+  // Bug fix (2026-07-21): "answers from other questions appear under the
+  // current question" — every answers.getForQuestion()/getRecent() call
+  // was already correctly scoped by question_id in the query itself, but
+  // several async fetches (the results-phase refetch effect,
+  // syncAnswerToBackend) weren't cancelled when the player advanced to
+  // the next daily question before they resolved. Worse, the results
+  // refetch effect only depended on `[phase]` — when advancing from one
+  // already-answered daily question straight to another (both landing
+  // directly on "results", e.g. after answeredQuestionIds already
+  // contains both from a past session), `phase` never
+  // actually changes value, so React never re-ran or cancelled it,
+  // letting a slow, stale fetch for the OLD question overwrite the new
+  // question's already-correct answers whenever it finally resolved.
+  // This ref is the single source of truth for "which question is
+  // actually on screen right now" — every async answer fetch below checks
+  // it immediately before calling setAnswers, and discards its result if
+  // the player has since moved to a different question.
+  const activeQuestionIdRef = useRef(effectiveQuestionId);
+  useEffect(() => {
+    activeQuestionIdRef.current = effectiveQuestionId;
+  }, [effectiveQuestionId]);
 
   // ── Follow buttons on results-phase answer cards ───────────────
   const [followingIds, setFollowingIds] = useState<Set<string>>(new Set());
@@ -308,11 +306,18 @@ export default function HomeScreen() {
   // entirely and land on the voting phase with the question's real
   // answers loaded, instead of letting the same question be answered
   // again. Returns whether it took over the phase, so the caller (mount
-  // fetch / handleNewRound / lang reset) can skip its own "style" reset.
+  // fetch / handleNextDaily / lang reset) can skip its own "style" reset.
   const enterQuestion = async (questionId: string): Promise<boolean> => {
     if (!useAuthStore.getState().answeredQuestionIds.includes(questionId)) return false;
     try {
       const rows = await answersApi.getForQuestion(questionId, undefined, 10);
+      console.log(`[Home] enterQuestion: question_id=${questionId} -> ${rows?.length ?? 0} answers`);
+      // The player may have already moved on to a different question by
+      // the time this resolves (e.g. tapped through a chain of
+      // already-answered daily questions faster than this fetch) — never
+      // let a stale fetch for a question that's no longer on screen apply
+      // its answers to whatever IS on screen now.
+      if (activeQuestionIdRef.current !== questionId) return false;
       const mapped: Answer[] = (rows ?? []).map((r: any) => ({
         id: r.id,
         text: r.text,
@@ -322,6 +327,7 @@ export default function HomeScreen() {
         userId: r.user_id ?? null,
         username: r.users?.username ?? null,
         avatarUrl: r.users?.avatar_url ?? null,
+        guestName: r.guest_name ?? null,
       }));
       // No rows found for a question we supposedly already answered —
       // data inconsistency (e.g. the answer was deleted server-side).
@@ -335,7 +341,8 @@ export default function HomeScreen() {
       // Voting only makes sense if there's at least one non-own answer to
       // vote on — otherwise every card is disabled (isOwn) and, unlike a
       // fresh voting phase, there's no timer/skip to move the player out.
-      // Land on results instead, which always has a working "Neue Runde" exit.
+      // Land on results instead, which always has a working exit (next
+      // daily question, or the end-of-day message).
       const hasVotable = mapped.some((a) => !a.isOwn);
       setPhase(hasVotable ? "voting" : "results");
       return true;
@@ -389,8 +396,8 @@ export default function HomeScreen() {
     empathy: new Animated.Value(1),
   }).current;
   // Style-picker stagger entrance (opacity + translateY), replayed every
-  // time the style phase becomes visible again (mount, "Neue Runde", lang
-  // switch) — see the `[phase]` effect below.
+  // time the style phase becomes visible again (mount, next daily
+  // question, lang switch) — see the `[phase]` effect below.
   const chipEntranceAnims = useRef<Record<Style, { opacity: Animated.Value; translateY: Animated.Value }>>({
     funny:   { opacity: new Animated.Value(0), translateY: new Animated.Value(14) },
     honest:  { opacity: new Animated.Value(0), translateY: new Animated.Value(14) },
@@ -432,6 +439,15 @@ export default function HomeScreen() {
   // as useAccentColor's COLOR_RANGE, so this matches accentColor's settled
   // value — it just snaps instead of smoothly interpolating.
   const accentColorHex = STYLE_META.find((s) => s.key === style)?.color ?? Colors.accent;
+
+  // ── Share as image: viral loop — "📤 Teilen" button in results phase ──
+  const [shareBusy, setShareBusy] = useState(false);
+  const shareCardRef = useRef<ViewShot>(null);
+
+  // ── Notification pre-prompt: shown once, right after the player's
+  // first-ever answer (see maybeShowNotificationPrompt below).
+  const [showNotificationPrompt, setShowNotificationPrompt] = useState(false);
+  const [notifBusy, setNotifBusy] = useState(false);
 
   const isRtl    = lang === "AR";
   const winner   = [...answers].sort((a, b) => b.votes - a.votes)[0];
@@ -525,7 +541,7 @@ export default function HomeScreen() {
   }, []);
 
   // ── Style-picker stagger entrance — replays every time the style phase
-  // becomes visible again (mount, "Neue Runde", lang switch reset).
+  // becomes visible again (mount, next daily question, lang switch reset).
   // useLayoutEffect, not useEffect: on re-entry the chips are still at
   // their previous entrance's rest values (opacity 1, translateY 0) until
   // this resets them — a plain useEffect runs after paint, so that reset
@@ -556,31 +572,51 @@ export default function HomeScreen() {
     Animated.timing(chipPressScales[key], { toValue: 1, duration: 150, useNativeDriver: true }).start();
   };
 
-  // ── Load today's daily question on mount, mock fallback ────────
-  // This screen is the one shared daily question, so it prefers
-  // questions.getDaily() (is_daily=true AND daily_date=today — set by the
-  // admin panel's "Tagesfrage" picker, see supabase/sql/admin_daily_question.sql)
-  // over a random pick. Falls back to a random question only when no admin
-  // has set one yet, so the screen never shows nothing. Fetches once per
-  // mount (not per lang switch — pickQuestionText re-derives the display
-  // text from the same row instead of re-fetching a new one).
+  // ── Load today's 3 admin-confirmed daily questions on mount ──────
+  // questions.getDaily() (lib/supabase.ts) returns either exactly 3 rows
+  // (is_daily=true AND daily_date=today AND daily_slot set — admin-
+  // confirmed via the admin panel's "Tagesfragen" card, see supabase/sql/
+  // daily_confirm.sql) or none. No random/bonus fallback anymore — an
+  // empty result means the admin hasn't confirmed today's questions yet,
+  // which the render below turns into the "coming soon" state (see
+  // dailyNotConfigured) instead of ever substituting a random question.
+  // Fetches once per mount (not per lang switch — pickQuestionText
+  // re-derives the display text from the same row instead of re-fetching).
   useEffect(() => {
     let cancelled = false;
     (async () => {
       setQuestionLoading(true);
       try {
-        let row = await questionsApi.getDaily();
-        if (!row) {
-          const rows = await questionsApi.getRandom([]);
-          row = rows?.[0] ?? null;
-        }
+        const dailyRows = await questionsApi.getDaily();
         if (cancelled) return;
-        setSupaQuestion(row);
-        if (row) usedRealIdsRef.current = [row.id];
-        await enterQuestion(row?.id ?? HARDCODED_QUESTION_IDS.fallback);
+        if (dailyRows.length === 3) {
+          // Resume at the first not-yet-answered slot (e.g. the player
+          // answered question 1 earlier today, closed the app, and is
+          // back) instead of always restarting at slot 1 — falls back to
+          // the last slot if all 3 are already answered, same as the old
+          // single-question system landing on that question's results.
+          const answeredIds = useAuthStore.getState().answeredQuestionIds;
+          const firstUnanswered = dailyRows.findIndex((r) => !answeredIds.includes(r.id));
+          const startIndex = firstUnanswered === -1 ? dailyRows.length - 1 : firstUnanswered;
+          setDailyQuestions(dailyRows);
+          setDailyIndex(startIndex);
+          setSupaQuestion(dailyRows[startIndex]);
+          await enterQuestion(dailyRows[startIndex].id);
+          // "On app open" reminder resync — not awaited (and given its own
+          // catch, isolated from the surrounding try/catch) so a
+          // notification-scheduling hiccup can never look like the daily
+          // question itself failed to load.
+          syncDailyReminder(lang, firstUnanswered === -1).catch(() => {});
+        } else {
+          // Not (yet) confirmed for today — dailyNotConfigured below
+          // shows the "coming soon" state; nothing to answer, so no
+          // reminder to sync either.
+          setDailyQuestions([]);
+          setSupaQuestion(null);
+        }
       } catch (err) {
-        console.error("[Home] daily question fetch failed, using hardcoded fallback:", err);
-        if (!cancelled) setSupaQuestion(null);
+        console.error("[Home] daily questions fetch failed:", err);
+        if (!cancelled) { setDailyQuestions([]); setSupaQuestion(null); }
       } finally {
         if (!cancelled) setQuestionLoading(false);
       }
@@ -620,8 +656,21 @@ export default function HomeScreen() {
   // answers/votes that existed at that instant — other real players may
   // have answered or voted since. Re-fetch the top 10 by vote_count once
   // voting is done so results reflect everyone, not a stale snapshot.
-  // Guarded to backendLiveRef so this never touches the local mock/bonus
-  // round flow, and only replaces state on a non-empty result.
+  // Guarded to backendLiveRef so this never touches the local mock/seed
+  // flow, and only replaces state on a non-empty result.
+  //
+  // Bug fix (2026-07-21): this used to depend on [phase] alone. Advancing
+  // from one already-answered daily question straight to another (both
+  // landing directly on "results" via enterQuestion, e.g. because
+  // answeredQuestionIds already contained both from a past session) never
+  // changes `phase`'s VALUE ("results" -> "results"), so React never
+  // re-ran or tore down this effect for the new question — a slow fetch
+  // for the OLD question could then resolve after the switch and overwrite
+  // the new question's correct answers with the old one's. Depending on
+  // effectiveQuestionId too forces a fresh (and properly cancelled)
+  // instance per question regardless of whether `phase` itself changed;
+  // the activeQuestionIdRef check below is the second, belt-and-suspenders
+  // guard for the same race.
   useEffect(() => {
     if (phase !== "results" || !backendLiveRef.current) return;
     const questionId = effectiveQuestionId;
@@ -629,7 +678,8 @@ export default function HomeScreen() {
     (async () => {
       try {
         const rows = await answersApi.getForQuestion(questionId, undefined, 10);
-        if (cancelled || !rows || rows.length === 0) return;
+        console.log(`[Home] results refetch: question_id=${questionId} -> ${rows?.length ?? 0} answers`);
+        if (cancelled || activeQuestionIdRef.current !== questionId || !rows || rows.length === 0) return;
         const mapped: Answer[] = rows.map((r: any) => ({
           id: r.id,
           text: r.text,
@@ -639,6 +689,7 @@ export default function HomeScreen() {
           userId: r.user_id ?? null,
           username: r.users?.username ?? null,
           avatarUrl: r.users?.avatar_url ?? null,
+          guestName: r.guest_name ?? null,
         }));
         // Own answer may have fallen outside the top 10 by votes — keep it
         // visible rather than letting the player lose sight of their own
@@ -656,7 +707,7 @@ export default function HomeScreen() {
       }
     })();
     return () => { cancelled = true; };
-  }, [phase]);
+  }, [phase, effectiveQuestionId]);
 
   // ── Follow buttons: batch-check once per results view ──────────
   // One query for every other user on screen (social.getFollowingAmong)
@@ -775,9 +826,17 @@ export default function HomeScreen() {
       });
       submittedAnswerId.current = real.id;
       backendLiveRef.current = true;
+      // This whole function is fire-and-forget from submitAnswer/handleTimeUp
+      // (not awaited by the phase-transition code), so by the time either
+      // network round-trip below resolves, a fast player may have already
+      // voted, reached results, and advanced to the NEXT daily question —
+      // never let that stale data land on top of the new question's answers.
+      if (activeQuestionIdRef.current !== questionId) return;
       setAnswers((prev) => prev.map((a) => (a.id === localAnswer.id ? { ...a, id: real.id } : a)));
 
       const recent = await answersApi.getRecent(questionId, real.id, 5);
+      console.log(`[Home] syncAnswerToBackend: question_id=${questionId} -> ${recent?.length ?? 0} recent answers`);
+      if (activeQuestionIdRef.current !== questionId) return;
       const others: Answer[] = (recent ?? []).map((r: any) => ({
         id: r.id,
         text: r.text,
@@ -787,14 +846,15 @@ export default function HomeScreen() {
         userId: r.user_id ?? null,
         username: r.users?.username ?? null,
         avatarUrl: r.users?.avatar_url ?? null,
+        guestName: r.guest_name ?? null,
       }));
       // Only swap in the real list once there's at least one other real
-      // answer to vote on — being first to answer a hardcoded/bonus
-      // question (very common right after seeding) would otherwise
-      // collapse the voting screen down to a single disabled "own" card
-      // with nothing left to tap, stranding the player mid-round. Keep
-      // the local seed answers on screen until real ones exist; the
-      // results-phase refetch still picks up real data afterward.
+      // answer to vote on — being first to answer a freshly-published
+      // daily question would otherwise collapse the voting screen down to
+      // a single disabled "own" card with nothing left to tap, stranding
+      // the player mid-round. Keep the local seed answers on screen until
+      // real ones exist; the results-phase refetch still picks up real
+      // data afterward.
       if (others.length > 0) {
         setAnswers((prev) => {
           const own = prev.find((a) => a.id === real.id);
@@ -828,6 +888,7 @@ export default function HomeScreen() {
   // ── Level-up: full-screen gold flash + "Level X!" ─────────────
   const triggerLevelUp = (newLevel: number) => {
     safeNotification(Haptics.NotificationFeedbackType.Success);
+    playSound("levelup");
     setTimeout(() => safeImpact(Haptics.ImpactFeedbackStyle.Heavy), 100);
     setLevelUpValue(newLevel);
     goldFlashAnim.setValue(0);
@@ -956,7 +1017,7 @@ export default function HomeScreen() {
       setTimeLeft((tv) => {
         if (tv <= 1) { clearInterval(timerRef.current!); handleTimeUp(); return 0; }
         const next = tv - 1;
-        if (next <= 5 && next > 0) safeImpact(Haptics.ImpactFeedbackStyle.Light);
+        if (next <= 5 && next > 0) { safeImpact(Haptics.ImpactFeedbackStyle.Light); playSound("tick"); }
         return next;
       });
     }, 1000);
@@ -981,6 +1042,7 @@ export default function HomeScreen() {
       const currentInput = inputRef.current;
       const currentStyle = styleRef.current;
       if (currentInput.trim()) {
+        const wasFirstEverAnswer = useAuthStore.getState().answerHistory.length === 0;
         const finalStyle = currentStyle ?? "honest";
         const newAnswer: Answer = {
           id: `local-${Date.now()}`,
@@ -1007,6 +1069,7 @@ export default function HomeScreen() {
         syncStatsToBackend();
         syncAnswerToBackend(newAnswer);
         triggerAnswerReaction();
+        maybeShowNotificationPrompt(wasFirstEverAnswer);
       }
       setPhase("voting");
     });
@@ -1068,11 +1131,25 @@ export default function HomeScreen() {
     startTimer();
   };
 
+  // Shows the "🌍 Willst du erinnert werden..." pre-prompt exactly once
+  // per account/device, right after the player's first-ever answer (not
+  // first-of-the-day) — "they've experienced the value" before being
+  // asked. Marks hasPromptedNotifications the instant it's shown, not on
+  // whichever button they eventually tap, so it can never show twice.
+  const maybeShowNotificationPrompt = (wasFirstEverAnswer: boolean) => {
+    if (!wasFirstEverAnswer) return;
+    if (useNotificationStore.getState().hasPromptedNotifications) return;
+    useNotificationStore.getState().setHasPromptedNotifications(true);
+    setShowNotificationPrompt(true);
+  };
+
   // ── Submit ────────────────────────────────────────────────────
   const submitAnswer = () => {
     if (!input.trim() && !style) return;
     safeImpact(Haptics.ImpactFeedbackStyle.Medium);
+    playSound("submit");
     stopTimer();
+    const wasFirstEverAnswer = useAuthStore.getState().answerHistory.length === 0;
     const newAnswer: Answer = {
       id: `local-${Date.now()}`,
       text: input.trim() || t.common.noAnswer,
@@ -1099,12 +1176,14 @@ export default function HomeScreen() {
     syncStatsToBackend();
     syncAnswerToBackend(newAnswer);
     triggerAnswerReaction();
+    maybeShowNotificationPrompt(wasFirstEverAnswer);
   };
 
   // ── Vote ──────────────────────────────────────────────────────
   const handleVote = (id: string) => {
     if (voted !== null) return;
     safeImpact(Haptics.ImpactFeedbackStyle.Medium);
+    playSound("vote");
     setVoted(id);
 
     const updated = [...answers]
@@ -1135,6 +1214,7 @@ export default function HomeScreen() {
     setTimeout(() => {
       if (winnerNow?.isOwn) {
         safeNotification(Haptics.NotificationFeedbackType.Success);
+        playSound("win");
         // Profile (where the companion lives) may not be mounted right now
         // — this durable flag is what lets the 'win' reaction still fire
         // next time the player opens it, instead of being missed.
@@ -1155,41 +1235,48 @@ export default function HomeScreen() {
     ]).start();
   };
 
-  // ── New round: load the next bonus question, never repeat the last one ──
-  // No category filter — this screen has no arena/category selection, so
-  // every bonus round pulls from the full random pool, same as the initial
-  // daily-question fetch on mount.
-  const handleNewRound = async () => {
-    stopTimer();
-    setQuestionLoading(true);
-    let resolvedId: string;
+  // Captures the off-screen ShareCard (rendered below, mounted whenever
+  // phase === "results" so it's already had time to paint before this can
+  // even be tapped) and opens the native share sheet.
+  const handleShare = async () => {
+    setShareBusy(true);
     try {
-      const rows = await questionsApi.getRandom(usedRealIdsRef.current, undefined);
-      const row = rows?.[0] ?? null;
-      if (!row) throw new Error("no more random questions available");
-      usedRealIdsRef.current = [...usedRealIdsRef.current, row.id];
-      setSupaQuestion(row);
-      setExtraQuestion(null);
-      setIsBonusRound(true);
-      resolvedId = row.id;
+      await captureAndShare(shareCardRef, t.share.dialogTitle);
     } catch (err) {
-      console.error("[Home] Neue Runde: random question fetch failed, using local pool:", err);
-      const next = pickNextExtraQuestion(usedQuestionIds, extraQuestion?.id ?? null);
-      setUsedQuestionIds((prev) => [...prev, next.id]);
-      setExtraQuestion(next);
-      setSupaQuestion(null);
-      setIsBonusRound(true);
-      resolvedId = HARDCODED_QUESTION_IDS[next.id];
+      console.error("[Home] share failed:", err);
+      showAlert("", t.share.shareFailed);
     } finally {
-      setQuestionLoading(false);
+      setShareBusy(false);
     }
+  };
 
+  // "Ja, erinnere mich" — only past this tap does the real OS permission
+  // dialog ever appear (requestPermissionAndEnable), never on cold start.
+  const handleNotificationPromptYes = async () => {
+    setNotifBusy(true);
+    try {
+      const granted = await requestPermissionAndEnable(lang);
+      if (!granted) showAlert("", t.notifications.permissionDeniedMsg);
+    } catch (err) {
+      console.error("[Home] notification permission request failed:", err);
+    } finally {
+      setNotifBusy(false);
+      setShowNotificationPrompt(false);
+    }
+  };
+
+  const handleNotificationPromptLater = () => {
+    setShowNotificationPrompt(false);
+  };
+
+  // ── Enter a fresh round for a given question ──────────────────
+  // Shared by the mount fetch and handleNextDaily below: lands on the
+  // freshly loaded question's voting/results phase if it's already been
+  // answered, otherwise resets every per-round animation/input value back
+  // to a fresh "style" phase.
+  const enterFreshRound = async (questionId: string) => {
     setFollowingIds(new Set());
-    // Land on "voting" with real answers instead of "style" if this
-    // question (possibly a repeat from a previous session, though
-    // usedRealIdsRef makes that unlikely within one session) was already
-    // answered.
-    const alreadyAnswered = await enterQuestion(resolvedId);
+    const alreadyAnswered = await enterQuestion(questionId);
     if (!alreadyAnswered) {
       setPhase("style");
       setStyle(null);
@@ -1211,6 +1298,78 @@ export default function HomeScreen() {
     charShakeAnim.setValue(0);
     flashAnim.setValue(0);
     lastCharLenRef.current = 0;
+  };
+
+  // Advances to the next of today's 3 admin-confirmed daily questions
+  // (dailyIndex+1) — used by the results-phase button while hasMoreDaily
+  // is true; once the 3rd question's results are in, that button becomes
+  // the end-of-day message instead (see the playAgainWrap render below).
+  const handleNextDaily = async () => {
+    const nextIndex = dailyIndex + 1;
+    const nextQ = dailyQuestions[nextIndex];
+    if (!nextQ) return;
+    stopTimer();
+    setDailyIndex(nextIndex);
+    setSupaQuestion(nextQ);
+    await enterFreshRound(nextQ.id);
+  };
+
+  // ── Admin test-reset: "Meine Antworten löschen" in the admin panel
+  // clears answeredQuestionIds and flips pendingAnswersReset — this
+  // screen usually stays mounted across tab switches (Expo Router keeps
+  // tab screens alive), so without this effect it would keep showing its
+  // stale "already answered" phase/dailyIndex for today's questions even
+  // though the underlying answers were just deleted server-side. Resets
+  // back to daily_slot 1; a no-op if today's questions aren't confirmed
+  // (dailyQuestions empty — nothing to reset into).
+  useEffect(() => {
+    if (!pendingAnswersReset) return;
+    setPendingAnswersReset(false);
+    if (dailyQuestions.length === 0) return;
+    stopTimer();
+    setDailyIndex(0);
+    setSupaQuestion(dailyQuestions[0]);
+    enterFreshRound(dailyQuestions[0].id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pendingAnswersReset]);
+
+  // Author label shown on every answer (voting + results phase alike) —
+  // never an avatar, just text (avatars stay profile-only). Own answer ->
+  // "Du", tappable to your own profile only if you're actually signed in
+  // (a guest playing has no profile to link to); a registered author's
+  // answer -> "@username", tappable to their public profile; a guest's
+  // answer -> their guest_name (or the generic fallback), never tappable.
+  // Returns null for the local SEED_ANSWERS mock rows shown before any
+  // real data has loaded — those have no author at all, real or guest
+  // (userId is `undefined` there, never `null`), so there's nothing
+  // honest to label them with.
+  const renderAuthorLabel = (a: Answer) => {
+    const hasAuthorInfo = a.isOwn || a.userId !== undefined;
+    if (!hasAuthorInfo) return null;
+
+    let label: string;
+    let onPress: (() => void) | undefined;
+    if (a.isOwn) {
+      label = t.common.ownTag;
+      if (currentUser && a.userId === currentUser.id) {
+        onPress = () => router.push(`/player/${currentUser.id}`);
+      }
+    } else if (a.userId && a.username) {
+      label = `@${a.username}`;
+      onPress = () => router.push(`/player/${a.userId}`);
+    } else {
+      label = a.guestName?.trim() || t.party.guestLabel;
+    }
+
+    return (
+      <Text
+        style={[styles.authorName, onPress && styles.authorNameLink, isRtl && styles.rtl]}
+        onPress={onPress}
+        numberOfLines={1}
+      >
+        {label}
+      </Text>
+    );
   };
 
   return (
@@ -1255,6 +1414,15 @@ export default function HomeScreen() {
 
           <Animated.View style={{ opacity: fadeAnim }}>
 
+            {/* ── Daily progress: "Frage 1 von 3" ──────────────── */}
+            {dailyQuestions.length > 0 && (
+              <View style={styles.dailyProgressWrap}>
+                <Text style={styles.dailyProgressTxt}>
+                  {t.home.dailyProgress(dailyIndex + 1, dailyQuestions.length)}
+                </Text>
+              </View>
+            )}
+
             {/* ── LIVE banner slot ──────────────────────────── */}
             {isLiveEventActive && (
               <LiveBanner lang={lang} onPress={() => router.push("/(tabs)/play/starduell")} />
@@ -1264,7 +1432,7 @@ export default function HomeScreen() {
             <Animated.Text
               style={[
                 styles.slogan,
-                isRtl && styles.rtl,
+                isRtl && styles.centerRtl,
                 {
                   textShadowColor: accentColorHex,
                   opacity: sloganOpacity,
@@ -1276,8 +1444,50 @@ export default function HomeScreen() {
             </Animated.Text>
             <Animated.View style={[styles.sloganDivider, { backgroundColor: accentColorHex, transform: [{ scaleX: dividerScale }] }]} />
 
-            {/* ── Question card — the star of the show ────────── */}
-            {/* Outermost: mount entrance (opacity + translateY spring, native) */}
+            {/* ── Antwort des Tages: yesterday's top-voted answer ── */}
+            {answerOfTheDay && (() => {
+              const aotdQuestionText = lang === "AR"
+                ? answerOfTheDay.question_text_ar
+                : lang === "EN"
+                ? (answerOfTheDay.question_text_en ?? answerOfTheDay.question_text_de)
+                : answerOfTheDay.question_text_de;
+              const m = STYLE_META.find((s) => s.key === answerOfTheDay.style);
+              return (
+                <View style={styles.aotdCard}>
+                  <Text style={[styles.aotdTitle, isRtl && styles.centerRtl]}>{t.answerOfTheDay.title}</Text>
+                  <Text style={[styles.aotdSubtitle, isRtl && styles.centerRtl]}>{t.answerOfTheDay.subtitle}</Text>
+                  <Text style={[styles.aotdQuestion, isRtl && styles.rtl]} numberOfLines={2}>{aotdQuestionText}</Text>
+
+                  {m && (
+                    <View style={[styles.styleBadge, { backgroundColor: m.color + "22", alignSelf: isRtl ? "flex-end" : "flex-start" }]}>
+                      <Text style={styles.styleBadgeEmoji}>{m.emoji}</Text>
+                      <Text style={[styles.styleBadgeTxt, { color: m.color }]}>{t.common.styles[m.key]}</Text>
+                    </View>
+                  )}
+                  <Text style={[styles.aotdAnswerTxt, isRtl && styles.rtl]}>{answerOfTheDay.answer_text}</Text>
+
+                  <View style={[styles.aotdAuthorRow, flexRow(isRtl)]}>
+                    <Avatar uri={answerOfTheDay.avatar_url} label={answerOfTheDay.username ?? t.party.guestLabel} size={22} />
+                    <Text style={styles.aotdAuthor} numberOfLines={1}>@{answerOfTheDay.username ?? t.party.guestLabel}</Text>
+                    <Text style={styles.aotdVotes}>❤️ {answerOfTheDay.vote_count}</Text>
+                  </View>
+
+                  <ReactionBar answerId={answerOfTheDay.answer_id} isRtl={isRtl} />
+                </View>
+              );
+            })()}
+
+            {dailyNotConfigured ? (
+              <View style={styles.comingSoonCard}>
+                <Text style={styles.comingSoonEmoji}>🌍</Text>
+                <Text style={[styles.comingSoonTxt, isRtl && styles.centerRtl]}>
+                  {t.home.dailyNotConfiguredMsg}
+                </Text>
+              </View>
+            ) : (
+              <>
+              {/* ── Question card — the star of the show ────────── */}
+              {/* Outermost: mount entrance (opacity + translateY spring, native) */}
             <Animated.View style={{ opacity: cardEntranceOpacity, transform: [{ translateY: cardEntranceTranslateY }], marginBottom: Spacing.lg }}>
               {/* Middle: native scale (urgency pulse loop, unrelated to entrance) */}
               <Animated.View style={{ transform: [{ scale: cardScaleAnim }] }}>
@@ -1317,14 +1527,10 @@ export default function HomeScreen() {
                       { borderColor: accentColor, opacity: cardBorderAnim },
                     ]} />
                     <View style={[styles.qLabelRow, flexRow(isRtl)]}>
-                      {isBonusRound ? (
-                        <Text style={[styles.qLabel, isRtl && styles.rtl]}>{questionLabelText}</Text>
-                      ) : (
-                        <View style={[styles.liveBadge, flexRow(isRtl)]}>
-                          <Animated.View style={[styles.liveDot, { backgroundColor: accentColor, opacity: liveDotAnim }]} />
-                          <Text style={styles.liveBadgeTxt}>{t.home.liveBadge}</Text>
-                        </View>
-                      )}
+                      <View style={[styles.liveBadge, flexRow(isRtl)]}>
+                        <Animated.View style={[styles.liveDot, { backgroundColor: accentColor, opacity: liveDotAnim }]} />
+                        <Text style={styles.liveBadgeTxt}>{t.home.liveBadge}</Text>
+                      </View>
                     </View>
                     {questionLoading ? (
                       <View style={styles.qLoadingWrap}>
@@ -1543,15 +1749,16 @@ export default function HomeScreen() {
                           <Text style={styles.styleBadgeEmoji}>{m.emoji}</Text>
                           <Text style={[styles.styleBadgeTxt, { color: m.color }]}>{t.common.styles[a.style]}</Text>
                         </View>
-                        {a.isOwn
-                          ? <Text style={styles.ownTag}>{t.common.ownTag}</Text>
-                          : <Text style={[styles.voteHint, voted !== null && styles.voteHintHidden]}>
-                              {t.common.voteHint}
-                            </Text>
-                        }
+                        {!a.isOwn && (
+                          <Text style={[styles.voteHint, voted !== null && styles.voteHintHidden]}>
+                            {t.common.voteHint}
+                          </Text>
+                        )}
                       </View>
+                      {renderAuthorLabel(a)}
                       <Text style={[styles.answerTxt, isRtl && styles.rtl]}>{a.text}</Text>
                       {isVoted && <Text style={styles.votedMark}>❤️ {t.common.yourPick}</Text>}
+                      {isRealAnswerId(a.id) && <ReactionBar answerId={a.id} isRtl={isRtl} />}
                     </TouchableOpacity>
                   );
                 })}
@@ -1573,6 +1780,19 @@ export default function HomeScreen() {
                   </Animated.View>
                 )}
 
+                {ownAnswer && (
+                  <TouchableOpacity
+                    style={styles.shareBtn}
+                    onPress={handleShare}
+                    disabled={shareBusy}
+                    activeOpacity={0.85}
+                  >
+                    {shareBusy
+                      ? <ActivityIndicator size="small" color="#fff" />
+                      : <Text style={styles.shareBtnTxt}>📤 {t.share.shareBtn}</Text>}
+                  </TouchableOpacity>
+                )}
+
                 <Text style={[styles.sectionLabel, isRtl && styles.rtl]}>{t.solo.bestAnswer}</Text>
                 {winner && (
                   <View style={styles.winnerCard}>
@@ -1585,8 +1805,10 @@ export default function HomeScreen() {
                             <Text style={styles.styleBadgeEmoji}>{m.emoji}</Text>
                             <Text style={[styles.styleBadgeTxt, { color: m.color }]}>{t.common.styles[winner.style]}</Text>
                           </View>
+                          {renderAuthorLabel(winner)}
                           <Text style={[styles.winnerTxt, isRtl && styles.rtl]}>{winner.text}</Text>
                           <Text style={styles.winnerVotes}>❤️ {winner.votes} {t.solo.votes}</Text>
+                          {isRealAnswerId(winner.id) && <ReactionBar answerId={winner.id} isRtl={isRtl} />}
                         </>
                       );
                     })()}
@@ -1595,7 +1817,7 @@ export default function HomeScreen() {
 
                 {nearMissMargin !== null && nearMissMargin >= 1 && nearMissMargin <= 3 && (
                   <View style={styles.nearMissBadge}>
-                    <Text style={[styles.nearMissTxt, isRtl && styles.rtl]}>{t.common.nearMiss(nearMissMargin)}</Text>
+                    <Text style={[styles.nearMissTxt, isRtl && styles.centerRtl]}>{t.common.nearMiss(nearMissMargin)}</Text>
                   </View>
                 )}
 
@@ -1615,41 +1837,29 @@ export default function HomeScreen() {
                             <Text style={styles.styleBadgeEmoji}>{m.emoji}</Text>
                             <Text style={[styles.styleBadgeTxt, { color: m.color }]}>{t.common.styles[a.style]}</Text>
                           </View>
-                          {a.isOwn && <Text style={styles.ownTag}>{t.common.ownTag}</Text>}
-                          {/* Names only ever appear here, in the post-vote results view —
-                              never during "voting" phase, where answers stay anonymous. */}
-                          {!a.isOwn && a.userId && a.username && (
-                            <View style={[styles.playerFollowGroup, flexRow(isRtl)]}>
+                        </View>
+                        <View style={[styles.authorRow, flexRow(isRtl)]}>
+                          {renderAuthorLabel(a)}
+                          {!a.isOwn && a.userId && currentUser && (() => {
+                            const uid = a.userId as string;
+                            const isFollowing = followingIds.has(uid);
+                            return (
                               <TouchableOpacity
-                                style={[styles.playerLinkRow, flexRow(isRtl)]}
-                                onPress={() => router.push(`/player/${a.userId}`)}
-                                activeOpacity={0.7}
+                                style={[styles.miniFollowBtn, isFollowing && styles.miniFollowBtnOn]}
+                                onPress={() => handleToggleFollow(uid)}
+                                disabled={followBusyId === uid}
+                                activeOpacity={0.85}
                               >
-                                <Avatar uri={a.avatarUrl} label={a.username} size={18} />
-                                <Text style={styles.playerLink}>@{a.username}</Text>
+                                {followBusyId === uid ? (
+                                  <ActivityIndicator size="small" color={isFollowing ? Colors.accent : "#fff"} />
+                                ) : (
+                                  <Text style={[styles.miniFollowBtnTxt, isFollowing && styles.miniFollowBtnTxtOn]}>
+                                    {isFollowing ? t.player.followingBtn : t.player.followBtn}
+                                  </Text>
+                                )}
                               </TouchableOpacity>
-                              {currentUser && (() => {
-                                const uid = a.userId as string;
-                                const isFollowing = followingIds.has(uid);
-                                return (
-                                  <TouchableOpacity
-                                    style={[styles.miniFollowBtn, isFollowing && styles.miniFollowBtnOn]}
-                                    onPress={() => handleToggleFollow(uid)}
-                                    disabled={followBusyId === uid}
-                                    activeOpacity={0.85}
-                                  >
-                                    {followBusyId === uid ? (
-                                      <ActivityIndicator size="small" color={isFollowing ? Colors.accent : "#fff"} />
-                                    ) : (
-                                      <Text style={[styles.miniFollowBtnTxt, isFollowing && styles.miniFollowBtnTxtOn]}>
-                                        {isFollowing ? t.player.followingBtn : t.player.followBtn}
-                                      </Text>
-                                    )}
-                                  </TouchableOpacity>
-                                );
-                              })()}
-                            </View>
-                          )}
+                            );
+                          })()}
                         </View>
                         <Text style={[styles.answerTxt, isRtl && styles.rtl]}>{a.text}</Text>
                         <View style={[styles.resultBarRow, flexRow(isRtl)]}>
@@ -1658,6 +1868,7 @@ export default function HomeScreen() {
                           </View>
                           <Text style={[styles.resultPct, { color: m.color }]}>{pct}%</Text>
                         </View>
+                        {isRealAnswerId(a.id) && <ReactionBar answerId={a.id} isRtl={isRtl} />}
                       </View>
                     </View>
                   );
@@ -1666,23 +1877,31 @@ export default function HomeScreen() {
                 {worldStats && <WorldEmotionBar lang={lang} stats={worldStats} />}
 
                 <View style={styles.playAgainWrap}>
-                  {/* Shadow on a plain wrapper — see accentColorHex comment above */}
-                  <View style={[styles.playAgainBtnShadow, { backgroundColor: accentColorHex }]}>
-                    <AnimatedTouchable
-                      style={[styles.playAgainBtn, { backgroundColor: accentColor }]}
-                      onPress={() => {
-                        safeImpact(Haptics.ImpactFeedbackStyle.Light);
-                        handleNewRound();
-                      }}
-                      activeOpacity={0.85}
-                    >
-                      <Text style={styles.playAgainTxt}>{t.common.newRound}</Text>
-                    </AnimatedTouchable>
-                  </View>
+                  {hasMoreDaily ? (
+                    // Shadow on a plain wrapper — see accentColorHex comment above
+                    <View style={[styles.playAgainBtnShadow, { backgroundColor: accentColorHex }]}>
+                      <AnimatedTouchable
+                        style={[styles.playAgainBtn, { backgroundColor: accentColor }]}
+                        onPress={() => {
+                          safeImpact(Haptics.ImpactFeedbackStyle.Light);
+                          handleNextDaily();
+                        }}
+                        activeOpacity={0.85}
+                      >
+                        <Text style={styles.playAgainTxt}>{t.home.nextQuestionBtn}</Text>
+                      </AnimatedTouchable>
+                    </View>
+                  ) : (
+                    <View style={styles.dailyDoneCard}>
+                      <Text style={[styles.dailyDoneTxt, isRtl && styles.centerRtl]}>{t.home.dailyDoneMsg}</Text>
+                    </View>
+                  )}
                 </View>
 
-                <CliffhangerCard lang={lang} />
+                {!hasMoreDaily && <CliffhangerCard lang={lang} />}
               </View>
+            )}
+              </>
             )}
 
             <ProfileBanner lang={lang} />
@@ -1723,9 +1942,32 @@ export default function HomeScreen() {
         <Animated.View pointerEvents="none" style={[styles.reactionOverlay, { opacity: reactionOpacity }]}>
           <View style={styles.reactionCard}>
             <Companion ref={reactionCompanionRef} type={companion.id} stage={companionStage} size={120} />
-            <Text style={[styles.reactionText, isRtl && styles.rtl]}>{t.companion.reactions[companion.id]}</Text>
+            <Text style={[styles.reactionText, isRtl && styles.centerRtl]}>{t.companion.reactions[companion.id]}</Text>
           </View>
         </Animated.View>
+      )}
+
+      {/* ── Share-as-image: ShareCard rendered off-screen (far outside the
+          viewport, not opacity:0 — some platforms skip rendering fully
+          transparent views) so it's already painted by the time the
+          "Teilen" button above can be tapped. Mounted only in the results
+          phase, matching when the button itself is visible. ── */}
+      {phase === "results" && ownAnswer && (
+        <View style={styles.shareCardOffscreen} pointerEvents="none">
+          <ViewShot ref={shareCardRef} options={{ format: "png", quality: 1, width: 1080, height: 1920 }}>
+            <ShareCard
+              variant="answer"
+              lang={lang}
+              questionText={questionText}
+              answerText={ownAnswer.text}
+              style={ownAnswer.style}
+              username={currentUser?.username ?? t.party.guestLabel}
+              level={level}
+              companion={companion}
+              companionStage={companionStage}
+            />
+          </ViewShot>
+        </View>
       )}
 
       {/* ── STREAK BROKEN modal ──────────────────────────────── */}
@@ -1733,14 +1975,43 @@ export default function HomeScreen() {
         <View style={styles.modalScrim}>
           <View style={styles.modalCard}>
             <Text style={styles.modalIcon}>💔</Text>
-            <Text style={[styles.modalTitle, isRtl && styles.rtl]}>{t.progress.streakBrokenTitle}</Text>
-            <Text style={[styles.modalMsg, isRtl && styles.rtl]}>{t.progress.streakBrokenMsg}</Text>
+            <Text style={[styles.modalTitle, isRtl && styles.centerRtl]}>{t.progress.streakBrokenTitle}</Text>
+            <Text style={[styles.modalMsg, isRtl && styles.centerRtl]}>{t.progress.streakBrokenMsg}</Text>
             <TouchableOpacity
               style={styles.modalBtn}
               onPress={() => setStreakBrokenVisible(false)}
               activeOpacity={0.85}
             >
               <Text style={styles.modalBtnTxt}>{t.progress.streakBrokenCta}</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      )}
+
+      {/* ── NOTIFICATION PRE-PROMPT modal — shown once, right after the
+          player's first-ever answer; real OS permission dialog only ever
+          fires from the "Ja, erinnere mich" button below, never on its own. */}
+      {showNotificationPrompt && (
+        <View style={styles.modalScrim}>
+          <View style={styles.modalCard}>
+            <Text style={[styles.modalMsg, isRtl && styles.centerRtl]}>{t.notifications.prePromptMsg}</Text>
+            <TouchableOpacity
+              style={styles.modalBtn}
+              onPress={handleNotificationPromptYes}
+              disabled={notifBusy}
+              activeOpacity={0.85}
+            >
+              {notifBusy
+                ? <ActivityIndicator size="small" color="#fff" />
+                : <Text style={styles.modalBtnTxt}>{t.notifications.prePromptYes}</Text>}
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={styles.modalSecondaryBtn}
+              onPress={handleNotificationPromptLater}
+              disabled={notifBusy}
+              activeOpacity={0.7}
+            >
+              <Text style={styles.modalSecondaryBtnTxt}>{t.notifications.prePromptLater}</Text>
             </TouchableOpacity>
           </View>
         </View>
@@ -1863,7 +2134,7 @@ function CliffhangerCard({ lang }: { lang: Lang }) {
 
   return (
     <View style={cliffStyles.card}>
-      <Text style={[cliffStyles.blurredTitle, isRtl && styles.rtl]} numberOfLines={1}>
+      <Text style={[cliffStyles.blurredTitle, isRtl && styles.centerRtl]} numberOfLines={1}>
         {t.progress.cliffhangerTitle}
       </Text>
       <View style={cliffStyles.scrim} />
@@ -2088,7 +2359,7 @@ function ProfileBanner({ lang }: { lang: Lang }) {
       <View style={bannerStyles.card}>
         <View style={bannerStyles.topAccent} />
         <Text style={bannerStyles.icon}>✦</Text>
-        <Text style={[bannerStyles.msg, isRtl && bannerStyles.rtl]}>{t.home.profileMsg}</Text>
+        <Text style={[bannerStyles.msg, isRtl && bannerStyles.centerRtl]}>{t.home.profileMsg}</Text>
         <TouchableOpacity
           style={bannerStyles.btn}
           onPress={() => router.push("/(tabs)/profile")}
@@ -2139,6 +2410,11 @@ const bannerStyles = StyleSheet.create({
   },
   btnTxt: { ...Typography.button, color: "#fff" },
   rtl:    { textAlign: "right", writingDirection: "rtl" },
+  // For text that's centered regardless of language (msg above) — RTL
+  // still needs writingDirection for correct Arabic shaping, but must NOT
+  // also flip textAlign to "right" the way `rtl` does, or a centered
+  // element shifts to the reading-direction edge instead of staying centered.
+  centerRtl: { writingDirection: "rtl" },
 });
 
 // ── Styles ─────────────────────────────────────────────────────
@@ -2153,6 +2429,46 @@ const styles = StyleSheet.create({
   langBtn:   { paddingHorizontal: 11, paddingVertical: 5, borderRadius: BorderRadius.full },
   langTxt:   { ...Typography.label, color: Colors.muted, fontWeight: "700" },
   langTxtOn: { color: "#fff" },
+
+  // Daily progress pill — always centered regardless of language (no
+  // isRtl-driven textAlign flip; see the centerRtl style comment below).
+  dailyProgressWrap: { alignItems: "center", marginBottom: Spacing.sm },
+  dailyProgressTxt: {
+    ...Typography.label,
+    color: Colors.accent,
+    fontWeight: "800",
+    letterSpacing: 1,
+    backgroundColor: Colors.accentDim,
+    borderRadius: BorderRadius.full,
+    paddingHorizontal: 12,
+    paddingVertical: 4,
+    overflow: "hidden",
+  },
+
+  // "Coming soon" state — admin hasn't confirmed today's 3 questions yet.
+  comingSoonCard: {
+    backgroundColor: Colors.surface,
+    borderRadius: BorderRadius.xl,
+    borderWidth: 1,
+    borderColor: Colors.border,
+    padding: Spacing.xl,
+    alignItems: "center",
+    marginBottom: Spacing.lg,
+  },
+  comingSoonEmoji: { fontSize: 40, marginBottom: Spacing.sm },
+  comingSoonTxt: { ...Typography.body, color: Colors.muted, textAlign: "center", fontWeight: "600" },
+
+  // End-of-day state — all 3 daily questions answered, replaces the
+  // playAgainBtn in playAgainWrap.
+  dailyDoneCard: {
+    backgroundColor: Colors.surface,
+    borderRadius: BorderRadius.xl,
+    borderWidth: 1,
+    borderColor: Colors.border,
+    padding: Spacing.lg,
+    alignItems: "center",
+  },
+  dailyDoneTxt: { ...Typography.body, color: Colors.text, textAlign: "center", fontWeight: "700", lineHeight: 22 },
 
   // The dramatic opener — textShadow* here is a static style (not
   // animated), so it's always safe; only the entrance opacity/translateY
@@ -2173,6 +2489,24 @@ const styles = StyleSheet.create({
   // wipe without needing transformOrigin.
   sloganDivider: { alignSelf: "center", width: 64, height: 2, borderRadius: 1, marginBottom: Spacing.lg },
 
+  // "Antwort des Tages" — yesterday's featured top-voted answer.
+  aotdCard: {
+    backgroundColor: Colors.amberDim,
+    borderRadius: BorderRadius.xl,
+    borderWidth: 1,
+    borderColor: Colors.amber + "66",
+    padding: Spacing.lg,
+    marginBottom: Spacing.lg,
+    gap: Spacing.xs,
+  },
+  aotdTitle: { fontSize: 16, fontWeight: "800", color: Colors.amber, textAlign: "center" },
+  aotdSubtitle: { ...Typography.caption, color: Colors.muted, textAlign: "center", marginBottom: Spacing.xs },
+  aotdQuestion: { ...Typography.body, color: Colors.sub, fontWeight: "600", marginBottom: 2 },
+  aotdAnswerTxt: { ...Typography.body, color: Colors.text, fontWeight: "700", lineHeight: 21, marginTop: 4 },
+  aotdAuthorRow: { alignItems: "center", gap: Spacing.xs, marginTop: Spacing.xs },
+  aotdAuthor: { ...Typography.caption, color: Colors.text, fontWeight: "700", flex: 1 },
+  aotdVotes: { ...Typography.caption, color: Colors.amber, fontWeight: "700" },
+
   questionCard: { backgroundColor: Colors.surface, borderRadius: BorderRadius.xl, padding: Spacing.lg, marginBottom: Spacing.lg, borderWidth: 1, borderColor: Colors.border, overflow: "hidden" },
   // Shadow wrapper for questionCard — kept separate (see the Animated.View
   // usage above) and deliberately has NO overflow:hidden, unlike
@@ -2190,9 +2524,7 @@ const styles = StyleSheet.create({
   cardBorderPulse: { ...StyleSheet.absoluteFillObject, borderRadius: BorderRadius.xl, borderWidth: 2.5 },
   accentBar:    { position: "absolute", top: 0, left: 0, right: 0, height: 3 },
   qLabelRow:    { alignItems: "center", justifyContent: "space-between", marginBottom: Spacing.sm, marginTop: 2 },
-  qLabel:       { ...Typography.label, color: Colors.accent, textTransform: "uppercase", letterSpacing: 1.5 },
-  // Broadcast-style badge replacing qLabel for the real daily question
-  // (never for bonus rounds — those aren't the shared global event).
+  // Broadcast-style badge shown above every daily question.
   liveBadge:    { alignItems: "center", gap: 6, backgroundColor: Colors.surfaceHigh, borderRadius: BorderRadius.full, paddingHorizontal: 10, paddingVertical: 4 },
   liveDot:      { width: 6, height: 6, borderRadius: 3 },
   liveBadgeTxt: { ...Typography.label, color: Colors.text, fontWeight: "700", letterSpacing: 1 },
@@ -2247,10 +2579,13 @@ const styles = StyleSheet.create({
   styleBadge:      { flexDirection: "row", alignItems: "center", gap: 4, borderRadius: BorderRadius.full, paddingHorizontal: 10, paddingVertical: 4 },
   styleBadgeEmoji: { fontSize: 13 },
   styleBadgeTxt:   { ...Typography.caption, fontWeight: "600" },
-  ownTag:          { ...Typography.caption, color: Colors.accent, fontWeight: "700" },
-  playerFollowGroup: { alignItems: "center", gap: 8 },
-  playerLinkRow:   { alignItems: "center", gap: 4 },
-  playerLink:      { ...Typography.caption, color: Colors.accent, fontWeight: "700", textDecorationLine: "underline" },
+  // Author label shown on every answer (renderAuthorLabel) — plain text
+  // only, never an avatar (avatars stay profile-only). authorNameLink is
+  // layered on top when the label is tappable (registered author, or your
+  // own answer while signed in).
+  authorRow:       { alignItems: "center", justifyContent: "space-between", marginBottom: 4 },
+  authorName:      { ...Typography.caption, color: Colors.sub, fontWeight: "700" },
+  authorNameLink:  { color: Colors.accent, textDecorationLine: "underline" },
   miniFollowBtn: {
     minWidth: 74, alignItems: "center", justifyContent: "center",
     backgroundColor: Colors.accent, borderRadius: BorderRadius.full,
@@ -2266,6 +2601,19 @@ const styles = StyleSheet.create({
 
   xpBadge: { alignSelf: "center", backgroundColor: Colors.accent, borderRadius: BorderRadius.full, paddingHorizontal: 24, paddingVertical: 10, marginBottom: Spacing.lg, shadowColor: Colors.accent, shadowOffset: { width: 0, height: 8 }, shadowOpacity: 0.5, shadowRadius: 16, elevation: 8 },
   xpText:  { fontSize: 22, fontWeight: "900", color: "#fff", letterSpacing: -0.5 },
+
+  shareBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    backgroundColor: Colors.surfaceHigh,
+    borderRadius: BorderRadius.full,
+    borderWidth: 1.5,
+    borderColor: Colors.accent,
+    paddingVertical: 13,
+    marginBottom: Spacing.lg,
+  },
+  shareBtnTxt: { ...Typography.button, color: Colors.text, fontWeight: "800" },
 
   winnerCard: { backgroundColor: Colors.surface, borderRadius: BorderRadius.xl, padding: Spacing.lg, borderWidth: 1, borderColor: Colors.amber, marginBottom: Spacing.lg, overflow: "hidden" },
   winnerGlow: { position: "absolute", top: 0, left: 0, right: 0, height: 3, backgroundColor: Colors.amber },
@@ -2327,6 +2675,11 @@ const styles = StyleSheet.create({
   reactionCard: { alignItems: "center", gap: Spacing.md },
   reactionText: { ...Typography.h2, color: "#fff", textAlign: "center" },
 
+  // Off-screen ShareCard mount point — see the render comment above for
+  // why this is position:absolute far outside the viewport rather than
+  // opacity:0.
+  shareCardOffscreen: { position: "absolute", top: -100000, left: -100000 },
+
   // Streak-broken modal
   modalScrim: {
     position: "absolute",
@@ -2360,6 +2713,14 @@ const styles = StyleSheet.create({
     alignItems: "center",
   },
   modalBtnTxt: { ...Typography.button, color: "#fff" },
+  modalSecondaryBtn: { marginTop: Spacing.xs, paddingVertical: Spacing.sm, alignItems: "center" },
+  modalSecondaryBtnTxt: { ...Typography.button, color: Colors.muted },
 
   rtl: { textAlign: "right", writingDirection: "rtl" },
+  // For text that's centered regardless of language (slogan, nearMissTxt,
+  // reactionText, modalTitle, modalMsg, cliffStyles.blurredTitle) — RTL
+  // still needs writingDirection for correct Arabic shaping, but must NOT
+  // also flip textAlign to "right" the way `rtl` does, or a centered
+  // element shifts to the reading-direction edge instead of staying centered.
+  centerRtl: { writingDirection: "rtl" },
 });

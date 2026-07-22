@@ -4,10 +4,26 @@ import { ScrollView, Text, View } from "react-native";
 import { Stack, useRouter, useRootNavigationState } from "expo-router";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import AsyncStorage from "@react-native-async-storage/async-storage";
+import * as Notifications from "expo-notifications";
 import { Colors } from "../constants/design";
 import { ONBOARDED_KEY } from "./onboarding";
 import { supabase, auth } from "../lib/supabase";
 import { useAuthStore, useProgressStore, type User } from "../store";
+
+// Was missing entirely (found 2026-07-21 debugging "notifications aren't
+// being received"): without a handler, iOS in particular gives no banner/
+// sound/badge for a notification that fires while the app is in the
+// foreground — it just silently delivers to Notification Center, which
+// reads as "nothing happened" to anyone testing with the app open. Module
+// scope (not inside the component) so it's registered before anything
+// else mounts, exactly once per app process, per Expo's own docs.
+Notifications.setNotificationHandler({
+  handleNotification: async () => ({
+    shouldShowAlert: true,
+    shouldPlaySound: true,
+    shouldSetBadge: false,
+  }),
+});
 
 // Kept dependency-free (no Colors/theme import) so it still renders even if
 // something else in the startup chain is what's broken.

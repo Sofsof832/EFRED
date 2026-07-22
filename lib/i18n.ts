@@ -12,7 +12,6 @@ interface Translations {
     yourPick: string;
     voteHint: string;
     noAnswer: string;
-    newRound: string;
     chooseStyle: string;
     voteForBest: string;
     followers: string;
@@ -40,7 +39,8 @@ interface Translations {
   home: {
     slogan: string;
     question: string;
-    questionLabel: string;
+    dailyProgress: (current: number, total: number) => string;
+    nextQuestionBtn: string;
     placeholder: string;
     worldMood: string;
     allAnswers: string;
@@ -49,9 +49,10 @@ interface Translations {
     profileCta: string;
     liveBannerMsg: string;
     liveBannerCta: string;
-    bonusQuestionLabel: string;
     liveBadge: string;
     worldPulseTeaser: (count: string) => string;
+    dailyNotConfiguredMsg: string;
+    dailyDoneMsg: string;
   };
   progress: {
     xpGained: (n: number) => string;
@@ -202,6 +203,42 @@ interface Translations {
     stageLine: (name: string, stage: number) => string;
     reactions: Record<CompanionType, string>;
   };
+  share: {
+    shareBtn: string;
+    dialogTitle: string;
+    shareFailed: string;
+    wonBadge: string;
+    levelBadge: (level: number) => string;
+    hookLine: string;
+  };
+  notifications: {
+    prePromptMsg: string;
+    prePromptYes: string;
+    prePromptLater: string;
+    dailyReminderBody: string;
+    settingsLabel: string;
+    settingsHint: string;
+    permissionDeniedMsg: string;
+  };
+  sound: {
+    settingsLabel: string;
+    settingsHint: string;
+  };
+  ranks: {
+    titles: [string, string, string, string, string];
+  };
+  leaderboard: {
+    entryPoint: string;
+    title: string;
+    totalHeader: string;
+    totalXpLabel: string;
+    emptyMsg: string;
+    loadFailed: string;
+  };
+  answerOfTheDay: {
+    title: string;
+    subtitle: string;
+  };
   search: {
     placeholder: string;
     prompt: string;
@@ -272,10 +309,17 @@ interface Translations {
     tierAdult: string;
     updateQuestionFailed: string;
     dailyQuestionTitle: string;
+    dailySlotLabel: (slot: number) => string;
     noDailyQuestion: string;
     pickNewDailyBtn: string;
     setDailyQuestionFailed: string;
     noCandidateQuestions: string;
+    confirmDailyBtn: string;
+    confirmDailyHint: string;
+    confirmDailySuccessMsg: string;
+    confirmDailyFailedMsg: string;
+    confirmedForDate: (date: string) => string;
+    notConfirmedYet: string;
     searchUserPlaceholder: string;
     noUsers: string;
     statXp: string;
@@ -289,6 +333,7 @@ interface Translations {
     deleteAnswersFailed: string;
     deleteDone: string;
     selfIntro: string;
+    answeredCountLabel: (n: number) => string;
     selfDeleteBtn: string;
     selfDeleteConfirmMsg: string;
     cancel: string;
@@ -304,7 +349,6 @@ export const translations: Record<Lang, Translations> = {
       yourPick:    "Deine Wahl",
       voteHint:    "❤ wählen",
       noAnswer:    "(keine Antwort)",
-      newRound:    "↺  Neue Runde",
       chooseStyle: "Wähle deinen Stil",
       voteForBest: "Stimme für die beste Antwort",
       followers:   "Follower",
@@ -332,7 +376,8 @@ export const translations: Record<Lang, Translations> = {
     home: {
       slogan:        "Was denkt die Welt gerade?",
       question:      "Was wäre wenn du dein Lebensziel heute erreichst?",
-      questionLabel: "Frage des Tages",
+      dailyProgress: (current, total) => `Frage ${current} von ${total}`,
+      nextQuestionBtn: "Nächste Frage",
       placeholder:   "Deine Antwort… (max. 80 Zeichen)",
       worldMood:     "Weltstimmung heute",
       allAnswers:    "Alle Antworten",
@@ -341,9 +386,10 @@ export const translations: Record<Lang, Translations> = {
       profileCta:    "Profil erstellen",
       liveBannerMsg: "Sara Talks ist jetzt live — stell deine Frage!",
       liveBannerCta: "Zur Fan-Bühne →",
-      bonusQuestionLabel: "Bonus-Frage",
       liveBadge:       "🌍 HEUTE",
       worldPulseTeaser: (count) => `${count} Menschen haben heute schon geantwortet`,
+      dailyNotConfiguredMsg: "Die heutigen Fragen kommen bald…",
+      dailyDoneMsg: "Das war's für heute! 🌍 Komm morgen wieder für 3 neue Fragen.",
     },
     progress: {
       xpGained:                (n) => `+${n} XP`,
@@ -499,6 +545,42 @@ export const translations: Record<Lang, Translations> = {
         layla:   "Von Herzen. 💜",
       },
     },
+    share: {
+      shareBtn:     "Teilen",
+      dialogTitle:  "Antwort teilen",
+      shareFailed:  "Teilen fehlgeschlagen. Bitte versuche es erneut.",
+      wonBadge:     "Gewonnen!",
+      levelBadge:   (level) => `Level ${level}`,
+      hookLine:     "Was hättest du geantwortet? 👀 efred.app",
+    },
+    notifications: {
+      prePromptMsg:        "🌍 Willst du erinnert werden, wenn die Welt eine neue Frage denkt?",
+      prePromptYes:        "Ja, erinnere mich",
+      prePromptLater:      "Später",
+      dailyReminderBody:   "🌍 Die Welt denkt heute über etwas Neues nach...",
+      settingsLabel:       "Tägliche Erinnerung",
+      settingsHint:        "Erinnert dich um 19 Uhr, falls du die Tagesfragen noch nicht beantwortet hast.",
+      permissionDeniedMsg: "Benachrichtigungen sind deaktiviert. Aktiviere sie in den Systemeinstellungen.",
+    },
+    sound: {
+      settingsLabel: "Soundeffekte",
+      settingsHint:  "Kurze Sounds bei Antworten, Votes, Siegen und Levelaufstiegen.",
+    },
+    ranks: {
+      titles: ["Neuling", "Denker", "Visionär", "Meister", "Legende"],
+    },
+    leaderboard: {
+      entryPoint:    "🏆 Rangliste",
+      title:         "Rangliste",
+      totalHeader:   "Gesamt",
+      totalXpLabel:  "Gesamt-XP",
+      emptyMsg:      "Folge Freunden, um euch zu messen!",
+      loadFailed:    "Rangliste konnte nicht geladen werden.",
+    },
+    answerOfTheDay: {
+      title:    "🏆 Antwort des Tages",
+      subtitle: "Die meistgewählte Antwort von gestern",
+    },
     search: {
       placeholder: "Nach Nutzername suchen…",
       prompt:      "Suche nach anderen Spielern",
@@ -568,11 +650,18 @@ export const translations: Record<Lang, Translations> = {
       tierStandard:                "Standard",
       tierAdult:                   "Erwachsene",
       updateQuestionFailed:        "Speichern fehlgeschlagen.",
-      dailyQuestionTitle:          "Tagesfrage",
+      dailyQuestionTitle:          "Tagesfragen",
+      dailySlotLabel:              (slot) => `Frage ${slot}`,
       noDailyQuestion:             "Keine Tagesfrage gesetzt.",
-      pickNewDailyBtn:             "Neue Tagesfrage wählen",
+      pickNewDailyBtn:             "Neue Frage wählen",
       setDailyQuestionFailed:      "Tagesfrage konnte nicht gesetzt werden.",
       noCandidateQuestions:        "Keine passenden Fragen gefunden.",
+      confirmDailyBtn:             "Heutige Fragen bestätigen",
+      confirmDailyHint:            "Wähle alle 3 Fragen aus, um zu bestätigen.",
+      confirmDailySuccessMsg:      "Heutige Fragen sind live!",
+      confirmDailyFailedMsg:       "Bestätigen fehlgeschlagen.",
+      confirmedForDate:            (date) => `✅ Bestätigt für heute (${date})`,
+      notConfirmedYet:             "Noch nicht bestätigt für heute.",
       searchUserPlaceholder:       "Nutzername suchen…",
       noUsers:                     "Keine Nutzer gefunden.",
       statXp:                      "XP",
@@ -586,6 +675,7 @@ export const translations: Record<Lang, Translations> = {
       deleteAnswersFailed:         "Löschen fehlgeschlagen.",
       deleteDone:                  "Erledigt.",
       selfIntro:                   "Löscht deine eigenen Antworten — lokal und in der Datenbank.",
+      answeredCountLabel:          (n) => `Beantwortete Fragen auf diesem Gerät: ${n}`,
       selfDeleteBtn:               "Meine Antworten löschen",
       selfDeleteConfirmMsg:        "Deine Antworten werden dauerhaft gelöscht (lokal und in der Datenbank). Fortfahren?",
       cancel:                      "Abbrechen",
@@ -600,7 +690,6 @@ export const translations: Record<Lang, Translations> = {
       yourPick:    "اخترت هذه",
       voteHint:    "❤ اختر",
       noAnswer:    "(لا إجابة)",
-      newRound:    "↺  جولة جديدة",
       chooseStyle: "اختر أسلوبك",
       voteForBest: "صوّت للإجابة الأفضل",
       followers:   "متابع",
@@ -628,7 +717,8 @@ export const translations: Record<Lang, Translations> = {
     home: {
       slogan:        "ماذا يفكر العالم الآن؟",
       question:      "ماذا لو حققت هدف حياتك اليوم؟",
-      questionLabel: "سؤال اليوم",
+      dailyProgress: (current, total) => `السؤال ${current} من ${total}`,
+      nextQuestionBtn: "السؤال التالي",
       placeholder:   "إجابتك… (٨٠ حرفاً كحد أقصى)",
       worldMood:     "مزاج العالم اليوم",
       allAnswers:    "كل الإجابات",
@@ -637,9 +727,10 @@ export const translations: Record<Lang, Translations> = {
       profileCta:    "إنشاء ملف شخصي",
       liveBannerMsg: "سارة توكس مباشرة الآن — اطرح سؤالك!",
       liveBannerCta: "الذهاب إلى المسرح ←",
-      bonusQuestionLabel: "سؤال إضافي",
       liveBadge:       "🌍 اليوم",
       worldPulseTeaser: (count) => `أجاب ${count} شخص اليوم بالفعل`,
+      dailyNotConfiguredMsg: "أسئلة اليوم قادمة قريباً…",
+      dailyDoneMsg: "هذا كل شيء لليوم! 🌍 عد غداً لـ 3 أسئلة جديدة.",
     },
     progress: {
       xpGained:                (n) => `+${n} نقطة خبرة`,
@@ -795,6 +886,42 @@ export const translations: Record<Lang, Translations> = {
         layla:   "من القلب",
       },
     },
+    share: {
+      shareBtn:     "مشاركة",
+      dialogTitle:  "مشاركة الإجابة",
+      shareFailed:  "فشلت المشاركة. حاول مرة أخرى.",
+      wonBadge:     "فزت!",
+      levelBadge:   (level) => `المستوى ${level}`,
+      hookLine:     "ماذا كنت ستجيب؟ 👀 efred.app",
+    },
+    notifications: {
+      prePromptMsg:        "🌍 هل تريد أن نذكّرك عندما يفكر العالم بسؤال جديد؟",
+      prePromptYes:        "نعم، ذكّرني",
+      prePromptLater:      "لاحقاً",
+      dailyReminderBody:   "🌍 العالم يفكر اليوم بشيء جديد...",
+      settingsLabel:       "تذكير يومي",
+      settingsHint:        "يذكّرك الساعة 7 مساءً إذا لم تُجب على أسئلة اليوم بعد.",
+      permissionDeniedMsg: "الإشعارات معطّلة. فعّلها من إعدادات النظام.",
+    },
+    sound: {
+      settingsLabel: "المؤثرات الصوتية",
+      settingsHint:  "أصوات قصيرة عند الإجابة والتصويت والفوز والترقية للمستوى التالي.",
+    },
+    ranks: {
+      titles: ["مبتدئ", "مفكر", "صاحب رؤية", "أستاذ", "أسطورة"],
+    },
+    leaderboard: {
+      entryPoint:    "🏆 لوحة المتصدرين",
+      title:         "لوحة المتصدرين",
+      totalHeader:   "الإجمالي",
+      totalXpLabel:  "إجمالي نقاط الخبرة",
+      emptyMsg:      "تابع أصدقاءك لتقارنوا نتائجكم!",
+      loadFailed:    "تعذر تحميل لوحة المتصدرين.",
+    },
+    answerOfTheDay: {
+      title:    "🏆 إجابة اليوم",
+      subtitle: "الإجابة الأكثر تصويتاً أمس",
+    },
     search: {
       placeholder: "ابحث عن اسم مستخدم…",
       prompt:      "ابحث عن لاعبين آخرين",
@@ -864,11 +991,18 @@ export const translations: Record<Lang, Translations> = {
       tierStandard:                "عادي",
       tierAdult:                   "بالغين",
       updateQuestionFailed:        "فشل الحفظ.",
-      dailyQuestionTitle:          "سؤال اليوم",
+      dailyQuestionTitle:          "أسئلة اليوم",
+      dailySlotLabel:              (slot) => `السؤال ${slot}`,
       noDailyQuestion:             "لا يوجد سؤال يومي محدد.",
-      pickNewDailyBtn:             "اختيار سؤال يومي جديد",
+      pickNewDailyBtn:             "اختيار سؤال جديد",
       setDailyQuestionFailed:      "تعذر تعيين سؤال اليوم.",
       noCandidateQuestions:        "لم يتم العثور على أسئلة مناسبة.",
+      confirmDailyBtn:             "تأكيد أسئلة اليوم",
+      confirmDailyHint:            "اختر الأسئلة الثلاثة كلها قبل التأكيد.",
+      confirmDailySuccessMsg:      "أسئلة اليوم أصبحت مباشرة الآن!",
+      confirmDailyFailedMsg:       "فشل التأكيد.",
+      confirmedForDate:            (date) => `✅ مؤكدة لليوم (${date})`,
+      notConfirmedYet:             "لم يتم التأكيد لليوم بعد.",
       searchUserPlaceholder:       "ابحث عن اسم مستخدم…",
       noUsers:                     "لا يوجد مستخدمون.",
       statXp:                      "XP",
@@ -882,6 +1016,7 @@ export const translations: Record<Lang, Translations> = {
       deleteAnswersFailed:         "فشل الحذف.",
       deleteDone:                  "تم.",
       selfIntro:                   "يحذف إجاباتك الخاصة — محليًا ومن قاعدة البيانات.",
+      answeredCountLabel:          (n) => `الأسئلة المجابة على هذا الجهاز: ${n}`,
       selfDeleteBtn:               "حذف إجاباتي",
       selfDeleteConfirmMsg:        "سيتم حذف إجاباتك نهائيًا (محليًا ومن قاعدة البيانات). متابعة؟",
       cancel:                      "إلغاء",
@@ -896,7 +1031,6 @@ export const translations: Record<Lang, Translations> = {
       yourPick:    "Your pick",
       voteHint:    "❤ pick",
       noAnswer:    "(no answer)",
-      newRound:    "↺  New round",
       chooseStyle: "Choose your style",
       voteForBest: "Vote for the best answer",
       followers:   "followers",
@@ -924,7 +1058,8 @@ export const translations: Record<Lang, Translations> = {
     home: {
       slogan:        "What does the world think?",
       question:      "What if you achieved your life goal today?",
-      questionLabel: "Question of the Day",
+      dailyProgress: (current, total) => `Question ${current} of ${total}`,
+      nextQuestionBtn: "Next Question",
       placeholder:   "Your answer… (max 80 characters)",
       worldMood:     "World mood today",
       allAnswers:    "All answers",
@@ -933,9 +1068,10 @@ export const translations: Record<Lang, Translations> = {
       profileCta:    "Create profile",
       liveBannerMsg: "Sara Talks is live right now — ask your question!",
       liveBannerCta: "Go to Fan Stage →",
-      bonusQuestionLabel: "Bonus Question",
       liveBadge:       "🌍 TODAY",
       worldPulseTeaser: (count) => `${count} people have already answered today`,
+      dailyNotConfiguredMsg: "Today's questions are coming soon…",
+      dailyDoneMsg: "That's it for today! 🌍 Come back tomorrow for 3 new questions.",
     },
     progress: {
       xpGained:                (n) => `+${n} XP`,
@@ -1091,6 +1227,42 @@ export const translations: Record<Lang, Translations> = {
         layla:   "From the heart.",
       },
     },
+    share: {
+      shareBtn:     "Share",
+      dialogTitle:  "Share answer",
+      shareFailed:  "Sharing failed. Please try again.",
+      wonBadge:     "Won!",
+      levelBadge:   (level) => `Level ${level}`,
+      hookLine:     "What would you have answered? 👀 efred.app",
+    },
+    notifications: {
+      prePromptMsg:        "🌍 Want to be reminded when the world thinks up a new question?",
+      prePromptYes:        "Yes, remind me",
+      prePromptLater:      "Later",
+      dailyReminderBody:   "🌍 The world is thinking about something new today...",
+      settingsLabel:       "Daily Reminder",
+      settingsHint:        "Reminds you at 7 PM if you haven't answered today's questions yet.",
+      permissionDeniedMsg: "Notifications are disabled. Enable them in your system settings.",
+    },
+    sound: {
+      settingsLabel: "Sound Effects",
+      settingsHint:  "Short sounds for answers, votes, wins, and level ups.",
+    },
+    ranks: {
+      titles: ["Newcomer", "Thinker", "Visionary", "Master", "Legend"],
+    },
+    leaderboard: {
+      entryPoint:    "🏆 Leaderboard",
+      title:         "Leaderboard",
+      totalHeader:   "Overall",
+      totalXpLabel:  "Total XP",
+      emptyMsg:      "Follow friends to compare yourselves!",
+      loadFailed:    "Couldn't load the leaderboard.",
+    },
+    answerOfTheDay: {
+      title:    "🏆 Answer of the Day",
+      subtitle: "Yesterday's most-voted answer",
+    },
     search: {
       placeholder: "Search by username…",
       prompt:      "Search for other players",
@@ -1160,11 +1332,18 @@ export const translations: Record<Lang, Translations> = {
       tierStandard:                "Standard",
       tierAdult:                   "Adult",
       updateQuestionFailed:        "Save failed.",
-      dailyQuestionTitle:          "Daily Question",
+      dailyQuestionTitle:          "Daily Questions",
+      dailySlotLabel:              (slot) => `Question ${slot}`,
       noDailyQuestion:             "No daily question set.",
-      pickNewDailyBtn:             "Pick new daily question",
+      pickNewDailyBtn:             "Choose new question",
       setDailyQuestionFailed:      "Failed to set daily question.",
       noCandidateQuestions:        "No eligible questions found.",
+      confirmDailyBtn:             "Confirm today's questions",
+      confirmDailyHint:            "Pick all 3 questions to confirm.",
+      confirmDailySuccessMsg:      "Today's questions are live!",
+      confirmDailyFailedMsg:       "Confirm failed.",
+      confirmedForDate:            (date) => `✅ Confirmed for today (${date})`,
+      notConfirmedYet:             "Not confirmed for today yet.",
       searchUserPlaceholder:       "Search username…",
       noUsers:                     "No users found.",
       statXp:                      "XP",
@@ -1178,6 +1357,7 @@ export const translations: Record<Lang, Translations> = {
       deleteAnswersFailed:         "Delete failed.",
       deleteDone:                  "Done.",
       selfIntro:                   "Clears your own answers — locally and in the database.",
+      answeredCountLabel:          (n) => `Answered questions on this device: ${n}`,
       selfDeleteBtn:               "Delete my answers",
       selfDeleteConfirmMsg:        "Your answers will be permanently deleted (locally and in the database). Continue?",
       cancel:                      "Cancel",

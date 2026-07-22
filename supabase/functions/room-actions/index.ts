@@ -586,6 +586,19 @@ serve(async (req: Request) => {
                 win_streak: isSoleWinner ? newStreak : 0,
               })
               .eq("id", winner.user_id);
+
+            // Mirrors what award_xp_event (supabase/sql/leaderboard.sql)
+            // logs for Home/Solo wins — without this, Party wins never
+            // showed up in the friends leaderboard's weekly XP sum, since
+            // this whole branch already bypasses award_xp_event entirely
+            // and writes users.xp/level directly. Not error-checked, same
+            // as every other write in this loop — best-effort, never
+            // worth failing the round-close response over.
+            await supabase.from("xp_events").insert({
+              user_id: winner.user_id,
+              amount: xpAward,
+              created_at: new Date().toISOString(),
+            });
           }
 
           await supabase.from("answers").update({ is_winner: true, xp_earned: xpAward }).eq("id", winner.id);

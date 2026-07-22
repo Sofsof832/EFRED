@@ -206,18 +206,25 @@ export const questions = {
     return data;
   },
 
+  // Today's admin-confirmed daily questions — always either exactly 3
+  // (one per daily_slot 1/2/3) or 0, never a partial set: daily_date is
+  // only ever stamped by admin_confirm_daily_questions, which stamps all
+  // 3 slots in one statement (see supabase/sql/daily_confirm.sql).
+  // Ordered so the Home/Heute screen always starts at slot 1 and steps
+  // through in order. An empty array (not an error) is a valid, expected
+  // outcome when the admin hasn't confirmed today's questions yet —
+  // caller shows a "coming soon" state, never a random fallback.
   getDaily: async () => {
     const today = new Date().toISOString().split("T")[0];
-    // maybeSingle: no daily question configured for today is a valid,
-    // expected outcome (caller falls back to the local mock question).
     const { data, error } = await supabase
       .from("questions")
       .select("*")
       .eq("is_daily", true)
       .eq("daily_date", today)
-      .maybeSingle();
+      .not("daily_slot", "is", null)
+      .order("daily_slot", { ascending: true });
     if (error) throw error;
-    return data;
+    return (data ?? []) as { id: string; text_de: string; text_ar: string; text_en: string | null; daily_slot: number }[];
   },
 
   getByTier: async (tier: string, limit = 5) => {
@@ -249,6 +256,28 @@ export const questions = {
     const { data, error } = await supabase.rpc("get_random_question", params);
     if (error) throw error;
     return data as { id: string; text_de: string; text_ar: string; text_en: string | null }[] | null;
+  },
+
+  // "Antwort des Tages" — the most-voted answer across ALL of yesterday's
+  // 3 daily questions (see supabase/sql/reactions.sql's
+  // get_answer_of_the_day). Null means nobody answered any of yesterday's
+  // daily questions (or none were configured) — the Heute screen simply
+  // doesn't show the featured card in that case.
+  getAnswerOfTheDay: async () => {
+    const { data, error } = await supabase.rpc("get_answer_of_the_day");
+    if (error) throw error;
+    const row = (data as any[] | null)?.[0] ?? null;
+    return row as {
+      answer_id: string;
+      answer_text: string;
+      style: string | null;
+      vote_count: number;
+      username: string | null;
+      avatar_url: string | null;
+      question_text_de: string;
+      question_text_ar: string;
+      question_text_en: string | null;
+    } | null;
   },
 };
 
@@ -300,6 +329,13 @@ export const answers = {
     return answer;
   },
 
+  // Always scoped to this exact question_id (and, in a room, that room_id
+  // too) — never a broader "today's daily answers" or "is_daily" filter.
+  // Logged so a mis-scoped call site (wrong/stale question_id passed in)
+  // shows up immediately instead of silently rendering another question's
+  // answers — see the 2026-07-21 fix in app/(tabs)/index.tsx for the bug
+  // this was added to help diagnose (the query itself was always correctly
+  // scoped; the bug was stale async fetches in the caller, not this filter).
   getForQuestion: async (question_id: string, room_id?: string, limit?: number) => {
     let query = supabase
       .from("answers")
@@ -316,6 +352,7 @@ export const answers = {
 
     const { data, error } = await query;
     if (error) throw error;
+    console.log(`[answers.getForQuestion] question_id=${question_id}${room_id ? ` room_id=${room_id}` : ""} -> ${data?.length ?? 0} answers`);
     return data;
   },
 
@@ -847,6 +884,24 @@ export const social = {
       users: { username: row.username, avatar_url: row.avatar_url, level: row.level },
     }));
   },
+
+  // Friends leaderboard — the people userId follows, plus userId
+  // themselves, ordered by total XP (users.xp) descending. See
+  // supabase/sql/leaderboard.sql's get_friends_leaderboard; p_user_id must
+  // equal the caller's own auth.uid() (enforced server-side), so this can
+  // only ever be called for the signed-in user's own leaderboard.
+  getFriendsLeaderboard: async (userId: string) => {
+    const { data, error } = await supabase.rpc("get_friends_leaderboard", { p_user_id: userId });
+    if (error) throw error;
+    return (data ?? []) as {
+      user_id: string;
+      username: string;
+      avatar_url: string | null;
+      level: number;
+      total_xp: number;
+      dominant_style: string | null;
+    }[];
+  },
 };
 
 // ── ADMIN ────────────────────────────────────────────────────
@@ -925,31 +980,35 @@ export const admin = {
     if (error) throw error;
   },
 
-  // Today's daily question for the admin panel's "Tagesfrage" card. After
-  // admin_set_daily_question runs, at most one row has is_daily = true at
-  // any given time (it clears every other one first — see
-  // supabase/sql/admin_daily_question.sql), so the most recently stamped
-  // one is simply the current one; no separate "today vs most recent"
-  // fallback query is needed.
-  getDailyQuestion: async () => {
+  // All 3 "Tagesfragen" slots for the admin panel's daily-question card —
+  // whichever question currently occupies daily_slot 1/2/3, regardless of
+  // daily_date (see admin_set_daily_slot in supabase/sql/daily_confirm.sql,
+  // which only stages a slot — daily_date stays null until the admin taps
+  // "Heutige Fragen bestätigen"). Includes daily_date so the admin panel
+  // can tell "picked" apart from "actually published for today" per slot.
+  // A slot the admin hasn't picked yet is simply absent from the returned
+  // array — the caller indexes by each row's own daily_slot, not array
+  // position.
+  getDailyQuestions: async () => {
     const { data, error } = await supabase
       .from("questions")
-      .select("id, text_de, text_ar, text_en, category, tier")
+      .select("id, text_de, text_ar, text_en, category, tier, daily_slot, daily_date")
       .eq("is_daily", true)
-      .order("daily_date", { ascending: false, nullsFirst: false })
-      .limit(1)
-      .maybeSingle();
+      .not("daily_slot", "is", null)
+      .order("daily_slot", { ascending: true });
     if (error) throw error;
-    return data;
+    return data ?? [];
   },
 
-  // Candidate pool for "🎲 Neue Tagesfrage": any active, not-currently-daily
+  // Candidate pool for "🎲 Neue Frage wählen": any active, not-currently-daily
   // question, picked randomly on the client. Only ids are fetched (~700
   // rows of bare uuids is trivial payload) — get_random_question's RPC
   // isn't reused here since its pool is scoped to category='debate' OR
   // tier='standard' (see lib/supabase.ts's questions.getRandom), which
-  // would silently exclude most of the catalog from ever becoming the
-  // daily question.
+  // would silently exclude most of the catalog from ever becoming a daily
+  // question. `is_daily = false` excludes all 3 current slots at once (not
+  // just the one being replaced), so a random pick can never coincide with
+  // whatever the other 2 slots are already showing.
   getRandomNonDailyQuestionId: async (): Promise<string | null> => {
     const { data, error } = await supabase
       .from("questions")
@@ -961,11 +1020,24 @@ export const admin = {
     return data[Math.floor(Math.random() * data.length)].id;
   },
 
-  // Promotes questionId to today's daily question — see
-  // supabase/sql/admin_daily_question.sql's admin_set_daily_question.
-  setDailyQuestion: async (questionId: string) => {
-    const { error } = await supabase.rpc("admin_set_daily_question", { question_id: questionId });
+  // Stages questionId into daily_slot slot (1, 2, or 3) — see
+  // supabase/sql/daily_confirm.sql's admin_set_daily_slot. Not yet visible
+  // to players; confirmDailyQuestions below is what publishes it.
+  setDailySlot: async (slot: 1 | 2 | 3, questionId: string) => {
+    const { error } = await supabase.rpc("admin_set_daily_slot", { p_slot: slot, question_id: questionId });
     if (error) throw error;
+  },
+
+  // Publishes whichever 3 questions currently occupy daily_slot 1/2/3 —
+  // stamps daily_date = today on all 3 at once (supabase/sql/
+  // daily_confirm.sql's admin_confirm_daily_questions), which is what
+  // questions.getDaily() actually requires to serve them on Home/Heute.
+  // Throws if fewer than 3 slots are staged. Returns the published date
+  // ("YYYY-MM-DD").
+  confirmDailyQuestions: async (): Promise<string> => {
+    const { data, error } = await supabase.rpc("admin_confirm_daily_questions");
+    if (error) throw error;
+    return data as string;
   },
 
   // Profile stats for the "Nutzer-Suche" result card — all public fields,
@@ -989,5 +1061,51 @@ export const admin = {
   deleteUserAnswersDB: async (targetUserId: string) => {
     const { error } = await supabase.rpc("admin_delete_user_answers", { target_user_id: targetUserId });
     if (error) throw error;
+  },
+};
+
+// ── PUSH TOKENS ──────────────────────────────────────────────
+// See supabase/sql/push_tokens.sql — no server-side sending logic lives
+// in this client; a separate job (not part of this app) would query this
+// table to actually push. lib/notifications.ts is the only caller.
+export const pushTokens = {
+  // Upserts this device's Expo push token for the signed-in user.
+  // Idempotent via the (user_id, expo_push_token) unique constraint, so
+  // re-registering the same token on every app open (common — tokens
+  // rarely change) is safe and cheap. Guests (no session) have nothing to
+  // register against and are silently skipped, not an error.
+  register: async (expoPushToken: string, platform: string) => {
+    const { data: { user } } = await supabase.auth.getUser();
+    if (!user) return;
+    const { error } = await supabase
+      .from("push_tokens")
+      .upsert(
+        { user_id: user.id, expo_push_token: expoPushToken, platform },
+        { onConflict: "user_id,expo_push_token" }
+      );
+    if (error) throw error;
+  },
+};
+
+// ── REACTIONS ────────────────────────────────────────────────
+// Fixed 5-emoji set, no free text — see supabase/sql/reactions.sql.
+// components/ReactionBar.tsx is the only UI that calls these.
+export const reactions = {
+  // Adds the caller's reaction if it doesn't exist yet, removes it if it
+  // does. Returns the new state (true = now reacted) so the caller can
+  // reconcile its optimistic update if this ever disagrees with it.
+  toggle: async (answerId: string, emoji: string): Promise<boolean> => {
+    const { data, error } = await supabase.rpc("toggle_reaction", { p_answer_id: answerId, p_emoji: emoji });
+    if (error) throw error;
+    return !!data;
+  },
+
+  // One row per emoji that has at least one reaction — callers merge this
+  // against their own fixed emoji list and treat anything missing as
+  // count 0 / reacted_by_me false.
+  getForAnswer: async (answerId: string) => {
+    const { data, error } = await supabase.rpc("get_answer_reactions", { p_answer_id: answerId });
+    if (error) throw error;
+    return (data ?? []) as { emoji: string; count: number; reacted_by_me: boolean }[];
   },
 };

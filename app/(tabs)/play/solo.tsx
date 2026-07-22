@@ -13,6 +13,7 @@ import {
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import * as Haptics from "expo-haptics";
 import { safeImpact, safeNotification } from "../../../lib/haptics";
+import { playSound } from "../../../lib/sound";
 import { Colors, Spacing, Typography, BorderRadius } from "../../../constants/design";
 import { useLangStore, useAuthStore, useProgressStore, comboMultiplierForStreak } from "../../../store";
 import { translations, LANGS, type Lang } from "../../../lib/i18n";
@@ -256,7 +257,7 @@ export default function SoloScreen() {
       setTimeLeft((t) => {
         if (t <= 1) { clearInterval(timerRef.current!); handleTimeUp(); return 0; }
         const next = t - 1;
-        if (next <= 5 && next > 0) safeImpact(Haptics.ImpactFeedbackStyle.Light);
+        if (next <= 5 && next > 0) { safeImpact(Haptics.ImpactFeedbackStyle.Light); playSound("tick"); }
         return next;
       });
     }, 1000);
@@ -350,6 +351,7 @@ export default function SoloScreen() {
   const submitAnswer = () => {
     if (!input.trim() && !style) return;
     safeImpact(Haptics.ImpactFeedbackStyle.Medium);
+    playSound("submit");
     stopTimer();
     const newAnswer: Answer = {
       id: Date.now(),
@@ -375,6 +377,7 @@ export default function SoloScreen() {
   const handleVote = (id: number) => {
     if (voted !== null) return;
     safeImpact(Haptics.ImpactFeedbackStyle.Medium);
+    playSound("vote");
     setVoted(id);
     const updated = [...answers]
       .map((a) => (a.id === id ? { ...a, votes: a.votes + 1 } : a))
@@ -387,6 +390,7 @@ export default function SoloScreen() {
     setTimeout(() => {
       if (won) {
         safeNotification(Haptics.NotificationFeedbackType.Success);
+        playSound("win");
         setPendingWin(true);
       }
       setPhase("results");

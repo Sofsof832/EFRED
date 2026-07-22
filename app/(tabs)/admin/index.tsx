@@ -19,6 +19,7 @@ import { flexRow } from "../../../lib/rtl";
 import { social, admin } from "../../../lib/supabase";
 import { Avatar } from "../../../components/Avatar";
 import { ARENAS } from "../../../lib/arenas";
+import { showAlert, confirmAlert } from "../../../lib/alert";
 
 type Section = "questions" | "users" | "self";
 
@@ -39,7 +40,23 @@ interface AdminQuestion extends EditableQuestion {
   is_active: boolean;
 }
 
-interface DailyQuestion extends EditableQuestion {}
+interface DailyQuestion extends EditableQuestion {
+  daily_slot: number;
+  // Null while merely staged (admin_set_daily_slot) — only set once
+  // admin_confirm_daily_questions has published it, and only ever equal
+  // to today's date at that point (see supabase/sql/daily_confirm.sql).
+  daily_date: string | null;
+}
+
+// Same UTC-based "YYYY-MM-DD" convention as questions.getDaily()
+// (lib/supabase.ts) — daily_date is stamped via current_date server-side,
+// so this must match however that's compared there.
+function todayStr(): string {
+  return new Date().toISOString().split("T")[0];
+}
+
+const DAILY_SLOTS = [1, 2, 3] as const;
+type DailySlot = (typeof DAILY_SLOTS)[number];
 
 type QuestionTier = "junior" | "standard" | "adult";
 const QUESTION_TIERS: QuestionTier[] = ["junior", "standard", "adult"];
@@ -96,39 +113,75 @@ export default function AdminScreen() {
 
   const [section, setSection] = useState<Section>("questions");
 
-  // ── Tagesfrage ───────────────────────────────────────────────
-  const [dailyQuestion, setDailyQuestion] = useState<DailyQuestion | null>(null);
+  // ── Tagesfragen (3 daily slots) ──────────────────────────────
+  // Indexed by slot - 1 (slot 1 -> index 0, etc.); null means the admin
+  // hasn't picked a question for that slot yet.
+  const [dailySlots, setDailySlots] = useState<(DailyQuestion | null)[]>([null, null, null]);
   const [dailyLoading, setDailyLoading] = useState(true);
-  const [pickingDaily, setPickingDaily] = useState(false);
+  // Which slot (1/2/3) currently has a "Neue Frage wählen" fetch in
+  // flight — null when none does.
+  const [pickingSlot, setPickingSlot] = useState<DailySlot | null>(null);
+  const [confirmingDaily, setConfirmingDaily] = useState(false);
+  const allDailySlotsPicked = dailySlots.every((q) => q !== null);
+  // All 3 currently-picked questions share today's daily_date — the exact
+  // condition questions.getDaily() (lib/supabase.ts) requires to actually
+  // serve them on Home/Heute. Re-picking any one slot after confirming
+  // clears that slot's daily_date (see admin_set_daily_slot in
+  // supabase/sql/daily_confirm.sql), flipping this back to false until
+  // the admin confirms again.
+  const dailyConfirmedToday = allDailySlotsPicked && dailySlots.every((q) => q!.daily_date === todayStr());
 
-  const loadDailyQuestion = async () => {
+  const loadDailyQuestions = async () => {
     setDailyLoading(true);
     try {
-      const row = await admin.getDailyQuestion();
-      setDailyQuestion((row as DailyQuestion | null) ?? null);
+      const rows = await admin.getDailyQuestions();
+      const bySlot: (DailyQuestion | null)[] = [null, null, null];
+      (rows ?? []).forEach((r: any) => {
+        if (r.daily_slot >= 1 && r.daily_slot <= 3) bySlot[r.daily_slot - 1] = r as DailyQuestion;
+      });
+      setDailySlots(bySlot);
     } catch {
-      setDailyQuestion(null);
+      setDailySlots([null, null, null]);
     } finally {
       setDailyLoading(false);
     }
   };
 
-  useEffect(() => { loadDailyQuestion(); }, []);
+  useEffect(() => { loadDailyQuestions(); }, []);
 
-  const handlePickNewDaily = async () => {
-    setPickingDaily(true);
+  const handlePickNewForSlot = async (slot: DailySlot) => {
+    setPickingSlot(slot);
     try {
       const candidateId = await admin.getRandomNonDailyQuestionId();
       if (!candidateId) {
         Alert.alert("", t.admin.noCandidateQuestions);
         return;
       }
-      await admin.setDailyQuestion(candidateId);
-      await loadDailyQuestion();
+      await admin.setDailySlot(slot, candidateId);
+      await loadDailyQuestions();
     } catch {
       Alert.alert("", t.admin.setDailyQuestionFailed);
     } finally {
-      setPickingDaily(false);
+      setPickingSlot(null);
+    }
+  };
+
+  // Publishes whichever 3 questions currently sit in slots 1/2/3 — the one
+  // action that actually makes them appear on Home/Heute (see
+  // admin_confirm_daily_questions in supabase/sql/daily_confirm.sql).
+  // Idempotent: safe to tap again to republish the same 3 questions on a
+  // later day, or after swapping a slot.
+  const handleConfirmDaily = async () => {
+    if (!allDailySlotsPicked || confirmingDaily) return;
+    setConfirmingDaily(true);
+    try {
+      await admin.confirmDailyQuestions();
+      await loadDailyQuestions();
+      showAlert("", t.admin.confirmDailySuccessMsg);
+    } catch {
+      showAlert("", t.admin.confirmDailyFailedMsg);
+    } finally {
+      setConfirmingDaily(false);
     }
   };
 
@@ -287,12 +340,11 @@ export default function AdminScreen() {
       });
       // Patch the row in place instead of re-fetching — a full reload would
       // also reset search/category/pagination state for no reason. Patches
-      // both the list and the Tagesfrage card since the same question can
-      // be open for editing from either place (or, for the daily one, both
-      // at once — it's a normal row too).
+      // both the list and whichever Tagesfragen slot holds this question
+      // (or both at once — it's a normal row too).
       const patch = { text_de: editForm.text_de, text_ar: editForm.text_ar, text_en, category: editForm.category, tier: editForm.tier };
       setQuestions((prev) => prev.map((x) => (x.id === questionId ? { ...x, ...patch } : x)));
-      setDailyQuestion((prev) => (prev && prev.id === questionId ? { ...prev, ...patch } : prev));
+      setDailySlots((prev) => prev.map((q) => (q && q.id === questionId ? { ...q, ...patch } : q)));
       setEditingQuestionId(null);
       setEditForm(null);
     } catch {
@@ -479,28 +531,58 @@ export default function AdminScreen() {
 
   // ── Meine Antworten löschen ──────────────────────────────────
   const [selfBusy, setSelfBusy] = useState(false);
+  // Live count so the admin can actually see the reset take effect (goes
+  // to 0 right after handleDeleteSelf below finishes) instead of just
+  // trusting the confirmation alert.
+  const answeredCount = useAuthStore((s) => s.answeredQuestionIds.length);
 
   const handleDeleteSelf = () => {
-    if (!currentUser) return;
-    Alert.alert(t.admin.deleteAnswersConfirmTitle, t.admin.selfDeleteConfirmMsg, [
-      { text: t.admin.cancel, style: "cancel" },
-      {
-        text: t.admin.deleteBtn,
-        style: "destructive",
-        onPress: async () => {
-          setSelfBusy(true);
-          try {
-            await admin.deleteUserAnswersDB(currentUser.id);
-            clearAnsweredQuestionIds();
-            Alert.alert("", t.admin.deleteDone);
-          } catch {
-            Alert.alert("", t.admin.deleteAnswersFailed);
-          } finally {
-            setSelfBusy(false);
-          }
-        },
+    console.log("[Admin] handleDeleteSelf tapped, currentUser:", currentUser?.id ?? null);
+    if (!currentUser) {
+      // Was previously a silent `return` — if currentUser is somehow
+      // null/stale here (e.g. session hasn't rehydrated), the button
+      // looked like it did nothing at all. Surface it instead.
+      console.warn("[Admin] handleDeleteSelf: no currentUser, aborting");
+      showAlert("", t.admin.deleteAnswersFailed);
+      return;
+    }
+    // confirmAlert, not Alert.alert directly: react-native-web's
+    // Alert.alert is a total no-op (see lib/alert.ts), so on web the
+    // confirm dialog never appeared and this destructive callback (the
+    // actual delete logic) never ran — that was the real bug, not
+    // anything server-side.
+    confirmAlert({
+      title: t.admin.deleteAnswersConfirmTitle,
+      message: t.admin.selfDeleteConfirmMsg,
+      confirmLabel: t.admin.deleteBtn,
+      cancelLabel: t.admin.cancel,
+      destructive: true,
+      onConfirm: async () => {
+        console.log("[Admin] deleting own answers for user:", currentUser.id);
+        setSelfBusy(true);
+        try {
+          // (a) delete the DB rows via admin_delete_user_answers (see
+          // supabase/sql/admin_setup.sql) ...
+          await admin.deleteUserAnswersDB(currentUser.id);
+          // ... (b) clear this device's local answered-question cache
+          // so today's questions become answerable again — also flips
+          // pendingAnswersReset (store/index.ts) so an already-mounted
+          // Home/Heute screen resets its own local phase/dailyIndex too.
+          clearAnsweredQuestionIds();
+          console.log("[Admin] own answers deleted, answeredQuestionIds cleared");
+          showAlert("", t.admin.deleteDone);
+        } catch (err: any) {
+          // Previously swallowed silently. Shows the exact error (e.g.
+          // "Forbidden: admin only" if is_admin() ever rejects the call)
+          // instead of a generic message, per the debugging request.
+          console.error("[Admin] deleteUserAnswersDB failed:", err);
+          const detail = err?.message ?? JSON.stringify(err);
+          showAlert("Fehler", detail);
+        } finally {
+          setSelfBusy(false);
+        }
       },
-    ]);
+    });
   };
 
   return (
@@ -531,7 +613,7 @@ export default function AdminScreen() {
         {/* ── Alle Fragen ── */}
         {section === "questions" && (
           <View>
-            {/* ── Tagesfrage ── */}
+            {/* ── Tagesfragen (3 daily slots) ── */}
             <View style={styles.dailyCard}>
               <View style={[styles.dailyHeader, flexRow(isRtl)]}>
                 <Text style={styles.dailyIcon}>📅</Text>
@@ -541,67 +623,101 @@ export default function AdminScreen() {
               {dailyLoading ? (
                 <ActivityIndicator size="small" color={Colors.accent} style={styles.spinner} />
               ) : (
-                <>
-                  {dailyQuestion ? (
-                    <>
-                      <View style={styles.langStack}>
-                        <View style={styles.langRow}>
-                          <Text style={styles.langFlag}>🇩🇪</Text>
-                          <Text style={styles.langTxt}>{dailyQuestion.text_de}</Text>
-                        </View>
-                        <View style={[styles.langRow, styles.langRowRtl]}>
-                          <Text style={styles.langFlag}>🇸🇦</Text>
-                          <Text style={[styles.langTxt, styles.rtl]}>{dailyQuestion.text_ar}</Text>
-                        </View>
-                        <View style={styles.langRow}>
-                          <Text style={styles.langFlag}>🇬🇧</Text>
-                          <Text style={[styles.langTxt, !dailyQuestion.text_en && styles.langTxtMuted]}>
-                            {dailyQuestion.text_en ?? "—"}
-                          </Text>
-                        </View>
-                      </View>
+                DAILY_SLOTS.map((slot) => {
+                  const q = dailySlots[slot - 1];
+                  const isEditingThis = !!q && editingQuestionId === q.id;
+                  const isPicking = pickingSlot === slot;
+                  return (
+                    <View key={slot} style={[styles.dailySlotCard, slot > 1 && styles.dailySlotCardDivider]}>
+                      <Text style={[styles.dailySlotLabel, isRtl && styles.rtl]}>{t.admin.dailySlotLabel(slot)}</Text>
 
-                      <View style={[styles.tagRow, flexRow(isRtl)]}>
-                        {(() => {
-                          const dailyBadge = categoryBadge(dailyQuestion.category);
-                          return dailyBadge ? (
-                            <View style={[styles.categoryTag, { backgroundColor: dailyBadge.colors[0] + "33", borderColor: dailyBadge.colors[1] }]}>
-                              <Text style={[styles.categoryTagTxt, { color: dailyBadge.colors[1] }]}>{dailyBadge.label}</Text>
+                      {q ? (
+                        <>
+                          <View style={styles.langStack}>
+                            <View style={styles.langRow}>
+                              <Text style={styles.langFlag}>🇩🇪</Text>
+                              <Text style={styles.langTxt}>{q.text_de}</Text>
                             </View>
-                          ) : (
-                            <View style={styles.tag}><Text style={styles.tagTxt}>{dailyQuestion.category ?? "—"}</Text></View>
-                          );
-                        })()}
+                            <View style={[styles.langRow, styles.langRowRtl]}>
+                              <Text style={styles.langFlag}>🇸🇦</Text>
+                              <Text style={[styles.langTxt, styles.rtl]}>{q.text_ar}</Text>
+                            </View>
+                            <View style={styles.langRow}>
+                              <Text style={styles.langFlag}>🇬🇧</Text>
+                              <Text style={[styles.langTxt, !q.text_en && styles.langTxtMuted]}>
+                                {q.text_en ?? "—"}
+                              </Text>
+                            </View>
+                          </View>
+
+                          <View style={[styles.tagRow, flexRow(isRtl)]}>
+                            {(() => {
+                              const dailyBadge = categoryBadge(q.category);
+                              return dailyBadge ? (
+                                <View style={[styles.categoryTag, { backgroundColor: dailyBadge.colors[0] + "33", borderColor: dailyBadge.colors[1] }]}>
+                                  <Text style={[styles.categoryTagTxt, { color: dailyBadge.colors[1] }]}>{dailyBadge.label}</Text>
+                                </View>
+                              ) : (
+                                <View style={styles.tag}><Text style={styles.tagTxt}>{q.category ?? "—"}</Text></View>
+                              );
+                            })()}
+                          </View>
+                        </>
+                      ) : (
+                        <Text style={[styles.emptyTxt, isRtl && styles.rtl]}>{t.admin.noDailyQuestion}</Text>
+                      )}
+
+                      <View style={[styles.dailyActions, flexRow(isRtl)]}>
+                        {q && (
+                          <TouchableOpacity
+                            style={styles.editBtn}
+                            onPress={() => (isEditingThis ? handleCancelEdit() : handleStartEdit(q))}
+                            activeOpacity={0.8}
+                          >
+                            <Text style={styles.editBtnTxt}>✏️ {t.admin.editBtn}</Text>
+                          </TouchableOpacity>
+                        )}
+                        <TouchableOpacity
+                          style={styles.pickDailyBtn}
+                          onPress={() => handlePickNewForSlot(slot)}
+                          disabled={isPicking}
+                          activeOpacity={0.85}
+                        >
+                          {isPicking
+                            ? <ActivityIndicator size="small" color="#fff" />
+                            : <Text style={styles.pickDailyBtnTxt}>🎲 {t.admin.pickNewDailyBtn}</Text>}
+                        </TouchableOpacity>
                       </View>
-                    </>
-                  ) : (
-                    <Text style={[styles.emptyTxt, isRtl && styles.rtl]}>{t.admin.noDailyQuestion}</Text>
-                  )}
 
-                  <View style={[styles.dailyActions, flexRow(isRtl)]}>
-                    {dailyQuestion && (
-                      <TouchableOpacity
-                        style={styles.editBtn}
-                        onPress={() => (editingQuestionId === dailyQuestion.id ? handleCancelEdit() : handleStartEdit(dailyQuestion))}
-                        activeOpacity={0.8}
-                      >
-                        <Text style={styles.editBtnTxt}>✏️ {t.admin.editBtn}</Text>
-                      </TouchableOpacity>
-                    )}
-                    <TouchableOpacity
-                      style={styles.pickDailyBtn}
-                      onPress={handlePickNewDaily}
-                      disabled={pickingDaily}
-                      activeOpacity={0.85}
-                    >
-                      {pickingDaily
-                        ? <ActivityIndicator size="small" color="#fff" />
-                        : <Text style={styles.pickDailyBtnTxt}>🎲 {t.admin.pickNewDailyBtn}</Text>}
-                    </TouchableOpacity>
-                  </View>
+                      {q && isEditingThis && renderQuestionEditForm(q.id)}
+                    </View>
+                  );
+                })
+              )}
 
-                  {dailyQuestion && editingQuestionId === dailyQuestion.id && renderQuestionEditForm(dailyQuestion.id)}
-                </>
+              {!dailyLoading && (
+                <View style={styles.dailyConfirmRow}>
+                  <Text style={[styles.dailyConfirmStatusTxt, dailyConfirmedToday && styles.dailyConfirmStatusTxtOn, isRtl && styles.rtl]}>
+                    {dailyConfirmedToday
+                      ? t.admin.confirmedForDate(new Date().toLocaleDateString(
+                          isRtl ? "ar" : lang === "DE" ? "de" : "en",
+                          { day: "2-digit", month: "2-digit", year: "numeric" }
+                        ))
+                      : allDailySlotsPicked
+                      ? t.admin.notConfirmedYet
+                      : t.admin.confirmDailyHint}
+                  </Text>
+                  <TouchableOpacity
+                    style={[styles.confirmDailyBtn, !allDailySlotsPicked && styles.confirmDailyBtnDisabled]}
+                    onPress={handleConfirmDaily}
+                    disabled={!allDailySlotsPicked || confirmingDaily}
+                    activeOpacity={0.85}
+                  >
+                    {confirmingDaily
+                      ? <ActivityIndicator size="small" color="#fff" />
+                      : <Text style={styles.confirmDailyBtnTxt}>✅ {t.admin.confirmDailyBtn}</Text>}
+                  </TouchableOpacity>
+                </View>
               )}
             </View>
 
@@ -825,6 +941,7 @@ export default function AdminScreen() {
         {section === "self" && (
           <View style={styles.statsCard}>
             <Text style={[styles.cardTxt, isRtl && styles.rtl]}>{t.admin.selfIntro}</Text>
+            <Text style={[styles.selfCountLabel, isRtl && styles.rtl]}>{t.admin.answeredCountLabel(answeredCount)}</Text>
             <TouchableOpacity
               style={styles.dangerBtn}
               onPress={handleDeleteSelf}
@@ -873,9 +990,19 @@ const styles = StyleSheet.create({
   dailyHeader: { alignItems: "center", gap: Spacing.xs },
   dailyIcon: { fontSize: 18 },
   dailyTitle: { ...Typography.h3, color: Colors.text },
+  dailySlotCard: { gap: Spacing.sm },
+  dailySlotCardDivider: { paddingTop: Spacing.md, marginTop: Spacing.sm, borderTopWidth: 1, borderTopColor: Colors.accent + "33" },
+  dailySlotLabel: { ...Typography.label, color: Colors.accent, fontWeight: "800", textTransform: "uppercase", letterSpacing: 1 },
   dailyActions: { gap: Spacing.sm, marginTop: Spacing.xs },
   pickDailyBtn: { flex: 1, backgroundColor: Colors.accent, borderRadius: BorderRadius.md, paddingVertical: 10, alignItems: "center" },
   pickDailyBtnTxt: { ...Typography.button, color: "#fff" },
+
+  dailyConfirmRow: { gap: Spacing.sm, marginTop: Spacing.md, paddingTop: Spacing.md, borderTopWidth: 1, borderTopColor: Colors.accent + "33" },
+  dailyConfirmStatusTxt: { ...Typography.caption, color: Colors.muted, fontWeight: "600" },
+  dailyConfirmStatusTxtOn: { color: Colors.accent, fontWeight: "800" },
+  confirmDailyBtn: { backgroundColor: Colors.accent, borderRadius: BorderRadius.md, paddingVertical: 12, alignItems: "center" },
+  confirmDailyBtnDisabled: { backgroundColor: Colors.border },
+  confirmDailyBtnTxt: { ...Typography.button, color: "#fff", fontWeight: "800" },
 
   input: {
     ...Typography.body,
@@ -923,6 +1050,7 @@ const styles = StyleSheet.create({
   cardTop: { gap: Spacing.sm, alignItems: "flex-start" },
   cardBody: { flex: 1, gap: Spacing.xs },
   cardTxt: { ...Typography.body, color: Colors.text, lineHeight: 20 },
+  selfCountLabel: { ...Typography.caption, color: Colors.muted, fontWeight: "700" },
 
   langStack: { gap: 3 },
   langRow: { flexDirection: "row", alignItems: "flex-start", gap: 6 },

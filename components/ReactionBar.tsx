@@ -1,0 +1,152 @@
+// components/ReactionBar.tsx
+// Compact emoji reaction bar shown under an answer — Heute (voting +
+// results), Party (voting + scoreboard), and Feed cards all render one of
+// these per answer. Fixed 5-emoji set, no free text (moderation-safe —
+// see supabase/sql/reactions.sql). Guests (no session) can see counts but
+// can't react — toggle_reaction requires auth.uid(), so tapping is
+// disabled entirely rather than round-tripping to a call that will fail.
+//
+// One reaction per user per answer (not one per emoji) — tapping a
+// different emoji than the one you already reacted with SWITCHES it
+// (decrements the old emoji's count, increments the new one's), it never
+// stacks. Tapping your current emoji again removes it. myReaction tracks
+// this as a single "which emoji, if any" value rather than a per-emoji
+// boolean map, matching the DB's unique(answer_id, user_id) invariant.
+//
+// Each tap is optimistic (count/myReaction flip immediately, rolled back
+// only if the RPC call actually fails) plus a per-emoji scale-pop —
+// native driver only (opacity/transform), same discipline as every other
+// animation in this app.
+
+import React, { useEffect, useRef, useState } from "react";
+import { View, Text, TouchableOpacity, Animated, StyleSheet } from "react-native";
+import * as Haptics from "expo-haptics";
+import { safeImpact } from "../lib/haptics";
+import { playSound } from "../lib/sound";
+import { Colors, Spacing, BorderRadius, Typography } from "../constants/design";
+import { reactions as reactionsApi } from "../lib/supabase";
+import { flexRow } from "../lib/rtl";
+import { useAuthStore } from "../store";
+
+export const REACTION_EMOJIS = ["😂", "🔥", "💯", "🥺", "👏"] as const;
+
+interface ReactionBarProps {
+  answerId: string;
+  isRtl: boolean;
+}
+
+export function ReactionBar({ answerId, isRtl }: ReactionBarProps) {
+  const currentUser = useAuthStore((s) => s.user);
+  const [counts, setCounts] = useState<Record<string, number>>({});
+  // The one emoji the current user has reacted with on this answer, or
+  // null — never a per-emoji map, since the DB now guarantees at most one
+  // reaction row per (answer, user).
+  const [myReaction, setMyReaction] = useState<string | null>(null);
+  const scaleAnims = useRef<Record<string, Animated.Value>>(
+    Object.fromEntries(REACTION_EMOJIS.map((e) => [e, new Animated.Value(1)])) as Record<string, Animated.Value>
+  ).current;
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const rows = await reactionsApi.getForAnswer(answerId);
+        if (cancelled) return;
+        const c: Record<string, number> = {};
+        let mine: string | null = null;
+        rows.forEach((row) => {
+          c[row.emoji] = row.count;
+          if (row.reacted_by_me) mine = row.emoji;
+        });
+        setCounts(c);
+        setMyReaction(mine);
+      } catch {
+        // Best-effort — bar just shows all-zero counts if this fails.
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [answerId]);
+
+  const handleTap = async (emoji: string) => {
+    if (!currentUser) return;
+    safeImpact(Haptics.ImpactFeedbackStyle.Light);
+    playSound("reaction");
+
+    const previous = myReaction;
+    const isSame = previous === emoji;
+
+    // Optimistic update: same emoji tapped again -> remove it; a
+    // different emoji (or none yet) -> switch/add, decrementing whatever
+    // the previous emoji's count was and incrementing the new one's —
+    // never both counted at once.
+    setMyReaction(isSame ? null : emoji);
+    setCounts((prev) => {
+      const next = { ...prev };
+      if (previous) next[previous] = Math.max(0, (next[previous] ?? 0) - 1);
+      if (!isSame) next[emoji] = (next[emoji] ?? 0) + 1;
+      return next;
+    });
+
+    scaleAnims[emoji].setValue(1);
+    Animated.sequence([
+      Animated.spring(scaleAnims[emoji], { toValue: 1.35, useNativeDriver: true, speed: 30, bounciness: 12 }),
+      Animated.spring(scaleAnims[emoji], { toValue: 1, useNativeDriver: true, speed: 20, bounciness: 8 }),
+    ]).start();
+
+    try {
+      await reactionsApi.toggle(answerId, emoji);
+    } catch {
+      // Roll back to exactly the previous state — the server never saw
+      // this as applied.
+      setMyReaction(previous);
+      setCounts((prev) => {
+        const next = { ...prev };
+        if (previous) next[previous] = (next[previous] ?? 0) + 1;
+        if (!isSame) next[emoji] = Math.max(0, (next[emoji] ?? 0) - 1);
+        return next;
+      });
+    }
+  };
+
+  return (
+    <View style={[styles.row, flexRow(isRtl)]}>
+      {REACTION_EMOJIS.map((emoji) => {
+        const count = counts[emoji] ?? 0;
+        const isReacted = myReaction === emoji;
+        return (
+          <TouchableOpacity
+            key={emoji}
+            style={[styles.pill, isReacted && styles.pillOn]}
+            onPress={() => handleTap(emoji)}
+            activeOpacity={0.7}
+            disabled={!currentUser}
+          >
+            <Animated.Text style={[styles.emoji, { transform: [{ scale: scaleAnims[emoji] }] }]}>
+              {emoji}
+            </Animated.Text>
+            {count > 0 && <Text style={[styles.count, isReacted && styles.countOn]}>{count}</Text>}
+          </TouchableOpacity>
+        );
+      })}
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  row: { gap: 6, flexWrap: "wrap", marginTop: Spacing.xs },
+  pill: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 3,
+    backgroundColor: Colors.surfaceHigh,
+    borderRadius: BorderRadius.full,
+    borderWidth: 1,
+    borderColor: Colors.border,
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+  },
+  pillOn: { borderColor: Colors.accent, backgroundColor: Colors.accentDim },
+  emoji: { fontSize: 15 },
+  count: { ...Typography.caption, color: Colors.muted, fontWeight: "700" },
+  countOn: { color: Colors.accent },
+});

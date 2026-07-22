@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useRef } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import {
   View,
   Text,
@@ -11,19 +11,23 @@ import {
   KeyboardAvoidingView,
   Platform,
   Alert,
+  Switch,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
 import * as ImagePicker from "expo-image-picker";
-import { Colors, Spacing, Typography, BorderRadius, type StyleKey } from "../../constants/design";
+import { Colors, Spacing, Typography, BorderRadius } from "../../constants/design";
 import { auth, supabase, social } from "../../lib/supabase";
-import { useLangStore, useAuthStore, useProgressStore, type AnswerHistoryEntry, type User } from "../../store";
+import { useLangStore, useAuthStore, useProgressStore, useNotificationStore, useSoundStore, type AnswerHistoryEntry, type User } from "../../store";
 import { translations, LANGS, type Lang } from "../../lib/i18n";
 import { flexRow } from "../../lib/rtl";
 import { xpForLevel } from "../../lib/leveling";
 import { Avatar } from "../../components/Avatar";
 import { Companion, CompanionEgg, type CompanionHandle } from "../../components/Companion";
-import { companionForStyle, stageForLevel, dominantStyleFromCounts } from "../../lib/companions";
+import { useOwnCompanion } from "../../lib/useOwnCompanion";
+import { rankForLevel } from "../../lib/ranks";
+import { requestPermissionAndEnable, setDailyReminderEnabled } from "../../lib/notifications";
+import { showAlert } from "../../lib/alert";
 
 const HISTORY_STYLE_META: Record<string, { emoji: string; color: string }> = {
   funny:   { emoji: "😂", color: Colors.amber },
@@ -69,18 +73,33 @@ export default function ProfileScreen() {
   const totalWins     = answerHistory.filter((e) => e.won).length;
   const nextLevelXp   = xpForLevel(level + 1);
 
-  const dominantStyle = useMemo(() => {
-    const counts: Partial<Record<StyleKey, number>> = {};
-    for (const entry of answerHistory) {
-      const k = entry.style as StyleKey;
-      counts[k] = (counts[k] ?? 0) + 1;
-    }
-    return dominantStyleFromCounts(counts);
-  }, [answerHistory]);
-  const companion = dominantStyle ? companionForStyle(dominantStyle) : null;
-  const companionStage = stageForLevel(level);
+  const { companion, companionStage } = useOwnCompanion();
   const langKey = lang.toLowerCase() as "de" | "ar" | "en";
   const companionRef = useRef<CompanionHandle>(null);
+
+  // ── Settings: daily reminder toggle ──
+  const dailyReminderEnabled = useNotificationStore((s) => s.dailyReminderEnabled);
+  const [reminderToggleBusy, setReminderToggleBusy] = useState(false);
+
+  const handleToggleReminder = async (value: boolean) => {
+    setReminderToggleBusy(true);
+    try {
+      if (value) {
+        const granted = await requestPermissionAndEnable(lang);
+        if (!granted) showAlert("", t.notifications.permissionDeniedMsg);
+      } else {
+        await setDailyReminderEnabled(false, lang);
+      }
+    } catch (err) {
+      console.error("[Profile] toggle daily reminder failed:", err);
+    } finally {
+      setReminderToggleBusy(false);
+    }
+  };
+
+  // ── Settings: sound effects toggle ──
+  const soundEffectsEnabled = useSoundStore((s) => s.soundEffectsEnabled);
+  const setSoundEffectsEnabled = useSoundStore((s) => s.setSoundEffectsEnabled);
 
   const [phase,    setPhase]    = useState<Phase>("loading");
   const [mode,     setMode]     = useState<AuthMode>("login");
@@ -576,6 +595,7 @@ export default function ProfileScreen() {
           <Text style={styles.statIcon}>🏆</Text>
           <Text style={styles.statVal}>{level}</Text>
           <Text style={styles.statLbl}>Level</Text>
+          <Text style={styles.rankTitle}>{t.ranks.titles[rankForLevel(level)]}</Text>
         </View>
 
         <View style={[styles.statCard, streakDays > 0 && styles.statCardAmber]}>
@@ -637,6 +657,51 @@ export default function ProfileScreen() {
             );
           })
         )}
+      </View>
+
+      {/* ── Friends leaderboard entry point ─────────────────── */}
+      <TouchableOpacity
+        style={styles.leaderboardBtn}
+        onPress={() => router.push("/leaderboard")}
+        activeOpacity={0.85}
+      >
+        <Text style={styles.leaderboardBtnTxt}>{t.leaderboard.entryPoint}</Text>
+      </TouchableOpacity>
+
+      {/* ── Settings: daily reminder toggle ─────────────────── */}
+      <View style={styles.settingsCard}>
+        <View style={[styles.settingsRow, flexRow(isRtl)]}>
+          <View style={styles.settingsTextWrap}>
+            <Text style={[styles.settingsLabel, isRtl && styles.rtl]}>{t.notifications.settingsLabel}</Text>
+            <Text style={[styles.settingsHint, isRtl && styles.rtl]}>{t.notifications.settingsHint}</Text>
+          </View>
+          {reminderToggleBusy ? (
+            <ActivityIndicator size="small" color={Colors.accent} />
+          ) : (
+            <Switch
+              value={dailyReminderEnabled}
+              onValueChange={handleToggleReminder}
+              trackColor={{ false: Colors.border, true: Colors.accent }}
+              thumbColor="#fff"
+            />
+          )}
+        </View>
+      </View>
+
+      {/* ── Settings: sound effects toggle ──────────────────── */}
+      <View style={styles.settingsCard}>
+        <View style={[styles.settingsRow, flexRow(isRtl)]}>
+          <View style={styles.settingsTextWrap}>
+            <Text style={[styles.settingsLabel, isRtl && styles.rtl]}>{t.sound.settingsLabel}</Text>
+            <Text style={[styles.settingsHint, isRtl && styles.rtl]}>{t.sound.settingsHint}</Text>
+          </View>
+          <Switch
+            value={soundEffectsEnabled}
+            onValueChange={setSoundEffectsEnabled}
+            trackColor={{ false: Colors.border, true: Colors.accent }}
+            thumbColor="#fff"
+          />
+        </View>
       </View>
 
       {/* ── Logout ───────────────────────────────────────── */}
@@ -746,6 +811,7 @@ const styles = StyleSheet.create({
   statVal:   { fontSize: 28, fontWeight: "900", color: Colors.text, letterSpacing: -1 },
   statValAmber:{ color: Colors.amber },
   statLbl:   { ...Typography.caption, color: Colors.muted, textAlign: "center" },
+  rankTitle: { ...Typography.label, color: Colors.accent, fontWeight: "800", textAlign: "center", marginTop: 2 },
 
   sectionTitle:      { ...Typography.label, color: Colors.muted, textTransform: "uppercase", letterSpacing: 1.2, marginBottom: Spacing.sm },
   historySection:    {},
@@ -761,6 +827,23 @@ const styles = StyleSheet.create({
   historyMetaRight:  { flexDirection: "row", alignItems: "center", gap: 6 },
   historyDate:       { ...Typography.caption, color: Colors.muted },
   historyTrophy:     { fontSize: 14 },
+
+  leaderboardBtn: {
+    backgroundColor: Colors.accentDim,
+    borderRadius: BorderRadius.lg,
+    borderWidth: 1,
+    borderColor: Colors.accent + "55",
+    paddingVertical: 14,
+    alignItems: "center",
+    marginTop: Spacing.lg,
+  },
+  leaderboardBtnTxt: { ...Typography.button, color: Colors.accent, fontWeight: "800" },
+
+  settingsCard: { backgroundColor: Colors.surface, borderRadius: BorderRadius.lg, borderWidth: 1, borderColor: Colors.border, padding: Spacing.md, marginTop: Spacing.md },
+  settingsRow: { alignItems: "center", justifyContent: "space-between", gap: Spacing.md },
+  settingsTextWrap: { flex: 1, gap: 2 },
+  settingsLabel: { ...Typography.body, color: Colors.text, fontWeight: "700" },
+  settingsHint: { ...Typography.caption, color: Colors.muted },
 
   logoutBtn: { backgroundColor: Colors.redDim, borderRadius: BorderRadius.lg, paddingVertical: 14, alignItems: "center", borderWidth: 1, borderColor: Colors.red + "44", marginTop: Spacing.sm },
   logoutTxt: { ...Typography.button, color: Colors.red },

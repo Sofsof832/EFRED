@@ -10,6 +10,7 @@ import { flexRow } from "../../lib/rtl";
 import { Avatar } from "../../components/Avatar";
 import { Companion, CompanionEgg } from "../../components/Companion";
 import { companionForStyle, stageForLevel, dominantStyleFromCounts } from "../../lib/companions";
+import { rankForLevel } from "../../lib/ranks";
 
 const STYLE_ORDER: StyleKey[] = ["funny", "honest", "brave", "empathy"];
 const STYLE_EMOJI: Record<StyleKey, string> = { funny: "😂", honest: "💙", brave: "🔥", empathy: "🤝" };
@@ -250,6 +251,7 @@ export default function PlayerProfileScreen() {
           <Text style={styles.statIcon}>⚡</Text>
           <Text style={styles.statVal}>{profile.level ?? 1}</Text>
           <Text style={styles.statLbl}>{t.player.levelLabel}</Text>
+          <Text style={styles.rankTitle}>{t.ranks.titles[rankForLevel(profile.level ?? 1)]}</Text>
         </View>
         <View style={[styles.statCard, streak > 0 && styles.statCardAmber]}>
           <Text style={styles.statIcon}>🔥</Text>
@@ -395,6 +397,7 @@ const styles = StyleSheet.create({
   statVal:   { fontSize: 22, fontWeight: "900", color: Colors.text, letterSpacing: -1 },
   statValAmber:{ color: Colors.amber },
   statLbl:   { ...Typography.caption, color: Colors.muted, textAlign: "center" },
+  rankTitle: { ...Typography.label, color: Colors.accent, fontWeight: "800", textAlign: "center", marginTop: 2 },
 
   section:      { gap: Spacing.sm },
   sectionTitle: { ...Typography.label, color: Colors.muted, textTransform: "uppercase", letterSpacing: 1.2 },

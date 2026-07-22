@@ -17,6 +17,7 @@ import { useRouter } from "expo-router";
 import { LinearGradient } from "expo-linear-gradient";
 import * as Haptics from "expo-haptics";
 import { safeImpact, safeNotification } from "../../../lib/haptics";
+import { playSound } from "../../../lib/sound";
 import { Colors, Spacing, Typography, BorderRadius, CoupleColors } from "../../../constants/design";
 import { useLangStore, useAuthStore, useRoomStore, useGameStore, useProgressStore, type Room, type Participant, type Answer } from "../../../store";
 import { ComboBadge } from "../../../components/ComboBadge";
@@ -25,6 +26,12 @@ import { translations, LANGS, type Lang } from "../../../lib/i18n";
 import { flexRow } from "../../../lib/rtl";
 import { Avatar } from "../../../components/Avatar";
 import { ARENAS } from "../../../lib/arenas";
+import { useOwnCompanion } from "../../../lib/useOwnCompanion";
+import ViewShot from "react-native-view-shot";
+import { ShareCard } from "../../../components/ShareCard";
+import { captureAndShare } from "../../../lib/share";
+import { showAlert } from "../../../lib/alert";
+import { ReactionBar } from "../../../components/ReactionBar";
 
 // ── Types ──────────────────────────────────────────────────────
 type Phase = "entry" | "lobby" | "style" | "answering" | "voting" | "scoreboard";
@@ -136,7 +143,9 @@ export default function PartyScreen() {
   const t = translations[lang];
   const currentUser = useAuthStore((s) => s.user);
   const { addAnswerToHistory, updateLatestAnswer } = useAuthStore();
-  const { winStreak, recordRoundResult, setPendingWin } = useProgressStore();
+  const { winStreak, level, recordRoundResult, setPendingWin } = useProgressStore();
+  // Reused as the share card's corner mascot when sharing a winning answer.
+  const { companion, companionStage } = useOwnCompanion();
 
   const { room, participants, isHost, setRoom, setParticipants, setChannel, setIsHost, leaveRoom } = useRoomStore();
   const { answers, hasVoted, votedAnswerId, setAnswers, setHasVoted, resetRound } = useGameStore();
@@ -169,6 +178,10 @@ export default function PartyScreen() {
   // of the plain trophy label. Reset when the next round starts.
   const [wasSuddenDeath, setWasSuddenDeath] = useState(false);
   const suddenDeathFlickerAnim = useRef(new Animated.Value(0.3)).current;
+
+  // ── Share as image: "📤 Teilen" on a winning answer's own card ──
+  const [shareBusy, setShareBusy] = useState(false);
+  const shareCardRef = useRef<ViewShot>(null);
 
   const myAnswerId = useRef<string | null>(null);
   const lastRoundNumberRef = useRef<number | null>(null);
@@ -530,6 +543,7 @@ export default function PartyScreen() {
 
         if (isTie) {
           safeImpact(Haptics.ImpactFeedbackStyle.Heavy);
+          playSound("win");
           shimmerLoopRef.current = Animated.loop(
             Animated.sequence([
               Animated.timing(shimmerAnim, { toValue: 1, duration: 1100, useNativeDriver: true }),
@@ -562,6 +576,7 @@ export default function PartyScreen() {
           // for every client watching someone else win.
           if (winners.some((w) => w.id === myAnswerId.current)) {
             safeNotification(Haptics.NotificationFeedbackType.Success);
+            playSound("win");
             setPendingWin(true);
           }
           Animated.sequence([
@@ -641,6 +656,21 @@ export default function PartyScreen() {
     }
   };
 
+  // Captures the off-screen ShareCard (rendered further below, mounted
+  // whenever there's a winning entry that's mine) and opens the native
+  // share sheet — same helper Home/Heute's "Teilen" button uses.
+  const handleShareWin = async () => {
+    setShareBusy(true);
+    try {
+      await captureAndShare(shareCardRef, t.share.dialogTitle);
+    } catch (err) {
+      console.error("[Party] share failed:", err);
+      showAlert("", t.share.shareFailed);
+    } finally {
+      setShareBusy(false);
+    }
+  };
+
   // ── Timer (local pacing only — not synced across clients) ──────
   const startTimer = () => {
     setTimeLeft(ANSWER_TIME);
@@ -654,7 +684,7 @@ export default function PartyScreen() {
       setTimeLeft((tv) => {
         if (tv <= 1) { clearInterval(timerRef.current!); handleTimeUp(); return 0; }
         const next = tv - 1;
-        if (next <= 5 && next > 0) safeImpact(Haptics.ImpactFeedbackStyle.Light);
+        if (next <= 5 && next > 0) { safeImpact(Haptics.ImpactFeedbackStyle.Light); playSound("tick"); }
         return next;
       });
     }, 1000);
@@ -772,7 +802,7 @@ export default function PartyScreen() {
   };
 
   const submitAnswer = async (timedOut = false) => {
-    if (!timedOut) safeImpact(Haptics.ImpactFeedbackStyle.Medium);
+    if (!timedOut) { safeImpact(Haptics.ImpactFeedbackStyle.Medium); playSound("submit"); }
     stopTimer();
     const currentRoom = useRoomStore.getState().room;
     const text = timedOut || !input.trim() ? t.common.noAnswer : input.trim();
@@ -816,6 +846,7 @@ export default function PartyScreen() {
     const currentRoom = useRoomStore.getState().room;
     if (!currentRoom) return;
     safeImpact(Haptics.ImpactFeedbackStyle.Medium);
+    playSound("vote");
     setHasVoted(true, answerId);
     setAnswers(answers.map((a) => (a.id === answerId ? { ...a, vote_count: a.vote_count + 1 } : a)));
     try {
@@ -994,6 +1025,9 @@ export default function PartyScreen() {
   const sortedParticipants = [...participants].sort((a, b) => b.score - a.score);
   const canControlRound = isHost && room?.phase === "playing";
   const maxRoundVotes = roundResult?.winners[0]?.votes || 1;
+  // The player's own winning entry this round, if any — feeds both the
+  // per-card "Teilen" button and the off-screen ShareCard below.
+  const myWin = roundResult?.winners.find((w) => w.isMine) ?? null;
 
   return (
     <KeyboardAvoidingView style={styles.root} behavior={Platform.OS === "ios" ? "padding" : "height"}>
@@ -1330,6 +1364,7 @@ export default function PartyScreen() {
                       <Text style={styles.voteCountTxt}>❤️ {a.vote_count}</Text>
                       {isVoted && <Text style={styles.votedMark}>{t.common.yourPick}</Text>}
                     </View>
+                    <ReactionBar answerId={a.id} isRtl={isRtl} />
                   </TouchableOpacity>
                 );
               })}
@@ -1444,6 +1479,19 @@ export default function PartyScreen() {
                         )}
                         <Text style={styles.winnerTxt}>{w.text}</Text>
                         <Text style={styles.winnerVotes}>❤️ {w.votes}</Text>
+                        <ReactionBar answerId={w.answerId} isRtl={isRtl} />
+                        {w.isMine && (
+                          <TouchableOpacity
+                            style={styles.shareWinBtn}
+                            onPress={handleShareWin}
+                            disabled={shareBusy}
+                            activeOpacity={0.85}
+                          >
+                            {shareBusy
+                              ? <ActivityIndicator size="small" color="#fff" />
+                              : <Text style={styles.shareWinBtnTxt}>📤 {t.share.shareBtn}</Text>}
+                          </TouchableOpacity>
+                        )}
                         {!roundResult.isTie && revealStage === "finale" && (
                           <Animated.Text
                             style={[
@@ -1680,6 +1728,30 @@ export default function PartyScreen() {
           </View>
         </View>
       )}
+
+      {/* ── Share-as-image: ShareCard rendered off-screen (far outside
+          the viewport, not opacity:0 — some platforms skip rendering
+          fully transparent views) so it's already painted by the time
+          the winner card's "Teilen" button can be tapped. Mounted only
+          while there's a winning entry that's mine. ── */}
+      {myWin && (
+        <View style={styles.shareCardOffscreen} pointerEvents="none">
+          <ViewShot ref={shareCardRef} options={{ format: "png", quality: 1, width: 1080, height: 1920 }}>
+            <ShareCard
+              variant="winner"
+              lang={lang}
+              questionText={questionText}
+              answerText={myWin.text}
+              style={myWin.style}
+              username={myWin.name ?? t.party.guestLabel}
+              level={level}
+              companion={companion}
+              companionStage={companionStage}
+              votes={myWin.votes}
+            />
+          </ViewShot>
+        </View>
+      )}
     </KeyboardAvoidingView>
   );
 }
@@ -1688,6 +1760,11 @@ export default function PartyScreen() {
 const styles = StyleSheet.create({
   root:    { flex: 1, backgroundColor: Colors.bg },
   content: { paddingHorizontal: Spacing.md, paddingBottom: 120 },
+
+  // Off-screen ShareCard mount point — see the render comment above for
+  // why this is position:absolute far outside the viewport rather than
+  // opacity:0.
+  shareCardOffscreen: { position: "absolute", top: -100000, left: -100000 },
 
   topBar:   { flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginBottom: Spacing.md },
   wordmark: { fontSize: 18, fontWeight: "800", color: Colors.text, letterSpacing: -0.3, flex: 1 },
@@ -1800,6 +1877,18 @@ const styles = StyleSheet.create({
   suddenDeathWinnerTag: { ...Typography.caption, color: Colors.red, fontWeight: "800", marginTop: 2 },
   winnerTxt:    { fontSize: 17, fontWeight: "700", color: Colors.text, lineHeight: 24 },
   winnerVotes:  { ...Typography.caption, color: Colors.amber, fontWeight: "700" },
+  shareWinBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    backgroundColor: Colors.surfaceHigh,
+    borderRadius: BorderRadius.full,
+    borderWidth: 1.5,
+    borderColor: Colors.amber,
+    paddingVertical: 10,
+    marginTop: Spacing.sm,
+  },
+  shareWinBtnTxt: { ...Typography.button, color: Colors.text, fontWeight: "800" },
   trophyEmoji:  { fontSize: 40, alignSelf: "center", marginBottom: 2 },
   xpFlyTxt:     { position: "absolute", top: -8, right: Spacing.lg, fontSize: 18, fontWeight: "900", color: Colors.amber },
   shimmerSweep: {

@@ -168,8 +168,20 @@ interface AuthState {
   // Admin screen "clear answers" actions (app/(tabs)/admin/index.tsx) —
   // wipes this device's local answered-question cache only. Distinct from
   // resetAuth: this doesn't touch `user`/answerHistory, and is meant to be
-  // callable while still signed in.
+  // callable while still signed in. Also flips pendingAnswersReset (below)
+  // so an already-mounted Home/Heute screen actually notices — Expo
+  // Router tabs stay mounted across tab switches, so without this signal
+  // Home would keep showing its stale "already answered" phase/dailyIndex
+  // for today's questions even though answeredQuestionIds is now empty.
   clearAnsweredQuestionIds: () => void;
+  // One-shot signal consumed by Home/Heute (app/(tabs)/index.tsx): reset
+  // local round/daily-question state (phase, dailyIndex, supaQuestion)
+  // back to a fresh, re-answerable one. Same pattern as useProgressStore's
+  // pendingWin/pendingEvolution — set by the producer (here), cleared by
+  // the consumer once acted on. Deliberately left out of partialize below:
+  // it's a one-shot signal, not state to persist.
+  pendingAnswersReset: boolean;
+  setPendingAnswersReset: (v: boolean) => void;
   // Logout and account deletion: wipes local auth state (and, via
   // useProgressStore.reset(), local XP/level/streak) so no stale
   // user/history/progress survives into whichever account signs in next
@@ -189,6 +201,7 @@ export const useAuthStore = create<AuthState>()(
       hasHydrated: false,
       answerHistory: [],
       answeredQuestionIds: [],
+      pendingAnswersReset: false,
       setUser: (user) => set({ user }),
       setLoading: (isLoading) => set({ isLoading }),
       updateXP: (xp, level) =>
@@ -215,7 +228,8 @@ export const useAuthStore = create<AuthState>()(
             ? state
             : { answeredQuestionIds: [...state.answeredQuestionIds, questionId] }
         ),
-      clearAnsweredQuestionIds: () => set({ answeredQuestionIds: [] }),
+      clearAnsweredQuestionIds: () => set({ answeredQuestionIds: [], pendingAnswersReset: true }),
+      setPendingAnswersReset: (pendingAnswersReset) => set({ pendingAnswersReset }),
       resetAuth: () => {
         set({ user: null, answerHistory: [], answeredQuestionIds: [] });
         useProgressStore.getState().reset();
@@ -520,3 +534,70 @@ export const useRoomStore = create<RoomState>()((set, get) => ({
     set({ room: null, participants: [], channel: null, isHost: false });
   },
 }));
+
+// ── Notifications Store (local daily reminder + one-time pre-prompt) ──
+// See lib/notifications.ts for the actual expo-notifications scheduling
+// logic this state drives.
+interface NotificationState {
+  // True once the "🌍 Willst du erinnert werden..." pre-prompt (see
+  // app/(tabs)/index.tsx) has been shown — set the instant it's shown,
+  // regardless of whether the player taps "Ja" or "Später", so it only
+  // ever appears once per account/device.
+  hasPromptedNotifications: boolean;
+  // The Settings toggle's persisted on/off state — the actual OS-level
+  // schedule/cancel happens in lib/notifications.ts; this is just what the
+  // toggle reflects and what the app-open resync (Heute screen's daily-
+  // question mount effect) reads to decide whether a reminder should
+  // currently be active at all.
+  dailyReminderEnabled: boolean;
+  // The identifier scheduleNotificationAsync returned for our standing
+  // reminder, so it can be targeted precisely by
+  // cancelScheduledNotificationAsync — never
+  // cancelAllScheduledNotificationsAsync, which would also wipe the
+  // unrelated Cliffhanger "remind me at midnight" notification
+  // (app/(tabs)/index.tsx's CliffhangerCard).
+  scheduledReminderId: string | null;
+  setHasPromptedNotifications: (v: boolean) => void;
+  setDailyReminderEnabled: (v: boolean) => void;
+  setScheduledReminderId: (id: string | null) => void;
+}
+
+export const useNotificationStore = create<NotificationState>()(
+  persist(
+    (set) => ({
+      hasPromptedNotifications: false,
+      dailyReminderEnabled: false,
+      scheduledReminderId: null,
+      setHasPromptedNotifications: (hasPromptedNotifications) => set({ hasPromptedNotifications }),
+      setDailyReminderEnabled: (dailyReminderEnabled) => set({ dailyReminderEnabled }),
+      setScheduledReminderId: (scheduledReminderId) => set({ scheduledReminderId }),
+    }),
+    {
+      name: "efred-notifications",
+      storage: createJSONStorage(() => AsyncStorage),
+    }
+  )
+);
+
+// ── Sound Store (Soundeffekte on/off, default on) ──────────────
+// See lib/sound.ts for the actual playback — this is just the persisted
+// toggle it reads (useSoundStore.getState().soundEffectsEnabled) and what
+// the Profile settings Switch reflects, same pattern as
+// dailyReminderEnabled above.
+interface SoundState {
+  soundEffectsEnabled: boolean;
+  setSoundEffectsEnabled: (v: boolean) => void;
+}
+
+export const useSoundStore = create<SoundState>()(
+  persist(
+    (set) => ({
+      soundEffectsEnabled: true,
+      setSoundEffectsEnabled: (soundEffectsEnabled) => set({ soundEffectsEnabled }),
+    }),
+    {
+      name: "efred-sound",
+      storage: createJSONStorage(() => AsyncStorage),
+    }
+  )
+);

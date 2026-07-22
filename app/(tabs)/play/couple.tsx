@@ -32,6 +32,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { LinearGradient } from "expo-linear-gradient";
 import * as Haptics from "expo-haptics";
 import { safeImpact, safeNotification } from "../../../lib/haptics";
+import { playSound } from "../../../lib/sound";
 import { Colors, Spacing, Typography, BorderRadius, CoupleColors } from "../../../constants/design";
 import { useLangStore, useAuthStore, useRoomStore, useGameStore, type Room } from "../../../store";
 import { rooms as roomsApi, answers as answersApi, questions as questionsApi } from "../../../lib/supabase";
@@ -359,6 +360,7 @@ export default function CoupleScreen() {
     const currentRoom = useRoomStore.getState().room;
     if (!input.trim() || busy || !currentRoom?.question_id) return;
     safeImpact(Haptics.ImpactFeedbackStyle.Medium);
+    playSound("submit");
     setBusy(true);
     try {
       // Couple mode has no funny/honest/brave/empathy concept — "honest" is
@@ -390,6 +392,7 @@ export default function CoupleScreen() {
       if (res.matched) {
         setMatched(true);
         safeNotification(Haptics.NotificationFeedbackType.Success);
+        playSound("win");
       }
     } catch {
       setITapped(false);

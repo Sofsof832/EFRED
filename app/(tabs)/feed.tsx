@@ -8,6 +8,7 @@ import { useLangStore, useAuthStore } from "../../store";
 import { translations } from "../../lib/i18n";
 import { flexRow } from "../../lib/rtl";
 import { Avatar } from "../../components/Avatar";
+import { ReactionBar } from "../../components/ReactionBar";
 
 const STYLE_EMOJI: Record<StyleKey, string> = { funny: "😂", honest: "💙", brave: "🔥", empathy: "🤝" };
 
@@ -148,6 +149,8 @@ export default function FeedScreen() {
                     </TouchableOpacity>
                   </View>
                 </View>
+
+                <ReactionBar answerId={entry.id} isRtl={isRtl} />
               </View>
             );
           })
