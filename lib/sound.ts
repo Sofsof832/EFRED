@@ -5,18 +5,15 @@
 // (same Platform.OS gate as lib/haptics.ts) and gated by the player's
 // "Soundeffekte" toggle in Profile settings (useSoundStore, default on).
 //
-// Files needed in assets/sounds/ (short, well under 1s, .mp3):
+// Files in assets/sounds/ (short, well under 1s, .mp3):
 //   submit.mp3    - answer sent
 //   vote.mp3      - vote cast
 //   win.mp3       - round won
 //   levelup.mp3   - level up
 //   tick.mp3      - countdown last-5-seconds beep
 //   reaction.mp3  - emoji reaction tapped
-// The requires below already point at these paths — right now they're
-// text placeholders (not real audio), not missing files, so Metro can
-// still bundle them. Loading one fails at runtime instead, and that
-// failure is swallowed (see getSound's try/catch) so nothing crashes or
-// blocks before the real files are dropped in.
+// getSound's try/catch still guards each load so a corrupt or missing
+// asset degrades to a no-op instead of crashing.
 
 import { Platform } from "react-native";
 import { Audio, type AVPlaybackSource } from "expo-av";
