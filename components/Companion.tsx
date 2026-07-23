@@ -5,7 +5,7 @@
 // shadow/border/color props with the native driver has crashed this app
 // before, so that class of prop is off-limits here entirely.
 
-import React, { forwardRef, useEffect, useImperativeHandle, useRef } from "react";
+import React, { forwardRef, useEffect, useImperativeHandle, useRef, useState } from "react";
 import { View, Animated, Easing, StyleSheet, Image, type ImageSourcePropType } from "react-native";
 import Svg, { Defs, LinearGradient, Stop, Polygon, Path } from "react-native-svg";
 import { COMPANIONS, type CompanionType, type CompanionStage } from "../lib/companions";
@@ -22,7 +22,7 @@ export interface CompanionHandle {
 
 const BURST_ANGLES = [0, 45, 90, 135, 180, 225, 270, 315];
 
-const STAGE_SCALE: Record<CompanionStage, number> = { 1: 1, 2: 1.08, 3: 1.16, 4: 1.28 };
+const STAGE_SCALE: Record<CompanionStage, number> = { 1: 1, 2: 1.08, 3: 1.16, 4: 1.28, 5: 1.42 };
 
 // Where each creature's head sits, as a fraction of the image height —
 // used to seat the stage-4 flame crown just above it.
@@ -33,11 +33,39 @@ const HEAD_TOP: Record<CompanionType, number> = {
   layla: 0.02,
 };
 
-const COMPANION_IMAGES: Record<CompanionType, ImageSourcePropType> = {
-  anka: require("../assets/companions/anka.png"),
-  dschinn: require("../assets/companions/dschinn.png"),
-  saqr: require("../assets/companions/saqr.png"),
-  layla: require("../assets/companions/layla.png"),
+// One image per evolution stage (index 0 = stage 1 ... index 4 = stage 5),
+// each a bigger/more powerful rendition of the same character.
+type StageImages = [ImageSourcePropType, ImageSourcePropType, ImageSourcePropType, ImageSourcePropType, ImageSourcePropType];
+
+const COMPANION_IMAGES: Record<CompanionType, StageImages> = {
+  anka: [
+    require("../assets/companions/anka_1.png"),
+    require("../assets/companions/anka_2.png"),
+    require("../assets/companions/anka_3.png"),
+    require("../assets/companions/anka_4.png"),
+    require("../assets/companions/anka_5.png"),
+  ],
+  dschinn: [
+    require("../assets/companions/dschinn_1.png"),
+    require("../assets/companions/dschinn_2.png"),
+    require("../assets/companions/dschinn_3.png"),
+    require("../assets/companions/dschinn_4.png"),
+    require("../assets/companions/dschinn_5.png"),
+  ],
+  saqr: [
+    require("../assets/companions/saqr_1.png"),
+    require("../assets/companions/saqr_2.png"),
+    require("../assets/companions/saqr_3.png"),
+    require("../assets/companions/saqr_4.png"),
+    require("../assets/companions/saqr_5.png"),
+  ],
+  layla: [
+    require("../assets/companions/layla_1.png"),
+    require("../assets/companions/layla_2.png"),
+    require("../assets/companions/layla_3.png"),
+    require("../assets/companions/layla_4.png"),
+    require("../assets/companions/layla_5.png"),
+  ],
 };
 
 // ---- Themed particle layer ---------------------------------------------
@@ -59,10 +87,10 @@ const COMPANION_IMAGES: Record<CompanionType, ImageSourcePropType> = {
 const POOL_SIZE = 12;
 
 const PARTICLE_COUNT_BY_STAGE: Record<CompanionType, Record<CompanionStage, number>> = {
-  anka:    { 1: 5, 2: 7, 3: 9, 4: 12 },
-  dschinn: { 1: 5, 2: 7, 3: 9, 4: 12 },
-  saqr:    { 1: 2, 2: 3, 3: 4, 4: 5 },
-  layla:   { 1: 5, 2: 7, 3: 9, 4: 12 },
+  anka:    { 1: 5, 2: 7, 3: 9, 4: 12, 5: 12 },
+  dschinn: { 1: 5, 2: 7, 3: 9, 4: 12, 5: 12 },
+  saqr:    { 1: 2, 2: 3, 3: 4, 4: 5,  5: 5  },
+  layla:   { 1: 5, 2: 7, 3: 9, 4: 12, 5: 12 },
 };
 
 // Sizing multiplier for the (event-only) win/evolve aura flash footprint —
@@ -239,6 +267,23 @@ export const Companion = forwardRef<CompanionHandle, CompanionProps>(function Co
   const effectiveSize = size * STAGE_SCALE[stage];
   const particleCount = PARTICLE_COUNT_BY_STAGE[type][stage];
 
+  // Tracks stage transitions across renders (plain refs, updated during
+  // render — not effects, so the value is available synchronously the
+  // moment triggerReaction('evolve') fires from the parent's own effect,
+  // with no dependency-array staleness to worry about). priorStageRef only
+  // moves when stage actually changes, so it stays correct across renders
+  // where stage doesn't move.
+  const shownStageRef = useRef(stage);
+  const priorStageRef = useRef(stage);
+  if (shownStageRef.current !== stage) {
+    priorStageRef.current = shownStageRef.current;
+    shownStageRef.current = stage;
+  }
+  // The stage image currently fading out on top of the current one — only
+  // set while an evolve crossfade is in flight.
+  const [fadingFromStage, setFadingFromStage] = useState<CompanionStage | null>(null);
+  const evolveCrossfade = useRef(new Animated.Value(0)).current;
+
   const orbitAnim = useRef(new Animated.Value(0)).current;
   const crownAnim = useRef(new Animated.Value(0)).current;
   // Fixed pool of POOL_SIZE — every type/stage combo only starts/loops the
@@ -320,9 +365,28 @@ export const Companion = forwardRef<CompanionHandle, CompanionProps>(function Co
         ]).start();
         Animated.timing(evolveAuraAnim, { toValue: 1, duration: 1500, easing: Easing.out(Easing.quad), useNativeDriver: true }).start();
         Animated.timing(burstAnim, { toValue: 1, duration: 1200, easing: Easing.out(Easing.quad), useNativeDriver: true }).start();
+
+        // If this evolve call coincides with an actual stage bump, this is
+        // the moment of transformation — briefly hold the old stage's art
+        // on top, then crossfade it away to reveal the new stage image
+        // already sitting underneath.
+        const oldStage = priorStageRef.current;
+        const newStage = shownStageRef.current;
+        if (oldStage !== newStage) {
+          setFadingFromStage(oldStage);
+          evolveCrossfade.setValue(1);
+          Animated.timing(evolveCrossfade, {
+            toValue: 0,
+            duration: 300,
+            easing: Easing.inOut(Easing.quad),
+            useNativeDriver: true,
+          }).start(({ finished }) => {
+            if (finished) setFadingFromStage(null);
+          });
+        }
       }
     },
-  }), [type, reactionY, reactionX, reactionScale, reactionTilt, winAuraAnim, winBoostAnim, evolveAuraAnim, burstAnim]);
+  }), [type, reactionY, reactionX, reactionScale, reactionTilt, winAuraAnim, winBoostAnim, evolveAuraAnim, burstAnim, evolveCrossfade]);
 
   useEffect(() => {
     const particleLoops: Animated.CompositeAnimation[] = [];
@@ -479,10 +543,22 @@ export const Companion = forwardRef<CompanionHandle, CompanionProps>(function Co
         })}
 
         <Image
-          source={COMPANION_IMAGES[type]}
+          source={COMPANION_IMAGES[type][stage - 1]}
           style={{ width: effectiveSize, height: effectiveSize }}
           resizeMode="contain"
         />
+
+        {/* Evolve reaction: old stage's art held on top, crossfading out to
+            reveal the new stage image already rendered underneath. */}
+        {fadingFromStage != null && (
+          <View pointerEvents="none" style={{ position: "absolute", top: 0, left: 0, width: effectiveSize, height: effectiveSize }}>
+            <Animated.Image
+              source={COMPANION_IMAGES[type][fadingFromStage - 1]}
+              style={{ width: effectiveSize, height: effectiveSize, opacity: evolveCrossfade }}
+              resizeMode="contain"
+            />
+          </View>
+        )}
 
         {stage >= 3 && (
           <Animated.View
