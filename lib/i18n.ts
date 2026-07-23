@@ -202,6 +202,10 @@ interface Translations {
     mysteryHint: string;
     stageLine: (name: string, stage: number) => string;
     reactions: Record<CompanionType, string>;
+    showcaseBtn: string;
+    showcaseTitle: string;
+    answersCount: (n: number) => string;
+    locked: string;
   };
   share: {
     shareBtn: string;
@@ -544,6 +548,10 @@ export const translations: Record<Lang, Translations> = {
         saqr:    "Ehrlich und klar. 💎",
         layla:   "Von Herzen. 💜",
       },
+      showcaseBtn:   "Meine Begleiter",
+      showcaseTitle: "Begleiter-Sammlung",
+      answersCount:  (n) => `${n} Antwort${n === 1 ? "" : "en"}`,
+      locked:        "Gesperrt",
     },
     share: {
       shareBtn:     "Teilen",
@@ -885,6 +893,10 @@ export const translations: Record<Lang, Translations> = {
         saqr:    "صادق وواضح",
         layla:   "من القلب",
       },
+      showcaseBtn:   "رفقائي",
+      showcaseTitle: "مجموعة الرفقاء",
+      answersCount:  (n) => `${n} إجابة`,
+      locked:        "مقفل",
     },
     share: {
       shareBtn:     "مشاركة",
@@ -1226,6 +1238,10 @@ export const translations: Record<Lang, Translations> = {
         saqr:    "Honest and clear.",
         layla:   "From the heart.",
       },
+      showcaseBtn:   "My Companions",
+      showcaseTitle: "Companion Collection",
+      answersCount:  (n) => `${n} answer${n === 1 ? "" : "s"}`,
+      locked:        "Locked",
     },
     share: {
       shareBtn:     "Share",

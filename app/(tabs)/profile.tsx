@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from "react";
+import React, { useState, useEffect, useRef, useMemo } from "react";
 import {
   View,
   Text,
@@ -16,7 +16,7 @@ import {
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
 import * as ImagePicker from "expo-image-picker";
-import { Colors, Spacing, Typography, BorderRadius } from "../../constants/design";
+import { Colors, Spacing, Typography, BorderRadius, type StyleKey } from "../../constants/design";
 import { auth, supabase, social } from "../../lib/supabase";
 import { useLangStore, useAuthStore, useProgressStore, useNotificationStore, useSoundStore, type AnswerHistoryEntry, type User } from "../../store";
 import { translations, LANGS, type Lang } from "../../lib/i18n";
@@ -24,6 +24,7 @@ import { flexRow } from "../../lib/rtl";
 import { xpForLevel } from "../../lib/leveling";
 import { Avatar } from "../../components/Avatar";
 import { Companion, CompanionEgg, type CompanionHandle } from "../../components/Companion";
+import { CompanionShowcase } from "../../components/CompanionShowcase";
 import { useOwnCompanion } from "../../lib/useOwnCompanion";
 import { rankForLevel } from "../../lib/ranks";
 import { requestPermissionAndEnable, setDailyReminderEnabled } from "../../lib/notifications";
@@ -76,6 +77,21 @@ export default function ProfileScreen() {
   const { companion, companionStage } = useOwnCompanion();
   const langKey = lang.toLowerCase() as "de" | "ar" | "en";
   const companionRef = useRef<CompanionHandle>(null);
+  const [showcaseVisible, setShowcaseVisible] = useState(false);
+
+  // Per-style answer counts — drives the companion showcase's per-card
+  // unlock state (0 answers in a style = that companion still locked) and
+  // progress numbers. Same tally useOwnCompanion does internally to pick
+  // the dominant style, just kept here too since the showcase needs every
+  // style's count, not only the winning one.
+  const styleCounts = useMemo(() => {
+    const counts: Partial<Record<StyleKey, number>> = {};
+    for (const entry of answerHistory) {
+      const k = entry.style as StyleKey;
+      counts[k] = (counts[k] ?? 0) + 1;
+    }
+    return counts;
+  }, [answerHistory]);
 
   // ── Settings: daily reminder toggle ──
   const dailyReminderEnabled = useNotificationStore((s) => s.dailyReminderEnabled);
@@ -619,6 +635,27 @@ export default function ProfileScreen() {
         </View>
       </View>
 
+      {/* ── Companion showcase entry point ──────────────────── */}
+      <TouchableOpacity
+        style={styles.showcaseBtn}
+        onPress={() => setShowcaseVisible(true)}
+        activeOpacity={0.85}
+      >
+        <View style={[styles.showcaseBtnRow, flexRow(isRtl)]}>
+          <Text style={styles.showcaseBtnIcon}>✨</Text>
+          <Text style={styles.showcaseBtnTxt}>{t.companion.showcaseBtn}</Text>
+        </View>
+      </TouchableOpacity>
+
+      <CompanionShowcase
+        visible={showcaseVisible}
+        onClose={() => setShowcaseVisible(false)}
+        lang={lang}
+        stage={companionStage}
+        dominantType={companion?.id ?? null}
+        counts={styleCounts}
+      />
+
       {/* ── Answer history ───────────────────────────────── */}
       <View style={styles.historySection}>
         <Text style={[styles.sectionTitle, isRtl && styles.rtl]}>{t.profile.historyTitle}</Text>
@@ -838,6 +875,18 @@ const styles = StyleSheet.create({
     marginTop: Spacing.lg,
   },
   leaderboardBtnTxt: { ...Typography.button, color: Colors.accent, fontWeight: "800" },
+
+  showcaseBtn: {
+    backgroundColor: Colors.surface,
+    borderRadius: BorderRadius.lg,
+    borderWidth: 1,
+    borderColor: Colors.border,
+    paddingVertical: 14,
+    marginTop: Spacing.md,
+  },
+  showcaseBtnRow: { alignItems: "center", justifyContent: "center", gap: Spacing.sm },
+  showcaseBtnIcon: { fontSize: 18 },
+  showcaseBtnTxt: { ...Typography.button, color: Colors.text, fontWeight: "800" },
 
   settingsCard: { backgroundColor: Colors.surface, borderRadius: BorderRadius.lg, borderWidth: 1, borderColor: Colors.border, padding: Spacing.md, marginTop: Spacing.md },
   settingsRow: { alignItems: "center", justifyContent: "space-between", gap: Spacing.md },

@@ -7,6 +7,7 @@ import {
   ScrollView,
   StyleSheet,
   Animated,
+  ImageBackground,
   KeyboardAvoidingView,
   Platform,
   ActivityIndicator,
@@ -1892,9 +1893,15 @@ export default function HomeScreen() {
                       </AnimatedTouchable>
                     </View>
                   ) : (
-                    <View style={styles.dailyDoneCard}>
+                    <ImageBackground
+                      source={require("../../assets/companions/efred_universe.png")}
+                      style={styles.dailyDoneCard}
+                      imageStyle={styles.dailyDoneImage}
+                      resizeMode="cover"
+                    >
+                      <View style={styles.dailyDoneOverlay} />
                       <Text style={[styles.dailyDoneTxt, isRtl && styles.centerRtl]}>{t.home.dailyDoneMsg}</Text>
-                    </View>
+                    </ImageBackground>
                   )}
                 </View>
 
@@ -2459,7 +2466,9 @@ const styles = StyleSheet.create({
   comingSoonTxt: { ...Typography.body, color: Colors.muted, textAlign: "center", fontWeight: "600" },
 
   // End-of-day state — all 3 daily questions answered, replaces the
-  // playAgainBtn in playAgainWrap.
+  // playAgainBtn in playAgainWrap. EFRED universe artwork as a celebratory
+  // card background — dark overlay underneath the text keeps it readable
+  // over the busy image.
   dailyDoneCard: {
     backgroundColor: Colors.surface,
     borderRadius: BorderRadius.xl,
@@ -2467,7 +2476,10 @@ const styles = StyleSheet.create({
     borderColor: Colors.border,
     padding: Spacing.lg,
     alignItems: "center",
+    overflow: "hidden",
   },
+  dailyDoneImage: { borderRadius: BorderRadius.xl },
+  dailyDoneOverlay: { ...StyleSheet.absoluteFillObject, backgroundColor: "rgba(0,0,0,0.55)" },
   dailyDoneTxt: { ...Typography.body, color: Colors.text, textAlign: "center", fontWeight: "700", lineHeight: 22 },
 
   // The dramatic opener — textShadow* here is a static style (not

@@ -48,6 +48,18 @@ export default function OnboardingScreen() {
   const cardAnim  = useRef(new Animated.Value(0)).current;
   const dotProgress = useRef(new Animated.Value(0)).current;
 
+  // Hero background: fades in once on mount, with a spring-driven zoom-settle
+  // (starts slightly zoomed in, springs down to rest) for an "epic" reveal —
+  // this is the very first thing a new user sees. Opacity uses a plain
+  // timing (a spring on opacity risks overshooting past 1), the scale is
+  // where the spring bounce actually reads.
+  const heroOpacity = useRef(new Animated.Value(0)).current;
+  const heroScale   = useRef(new Animated.Value(1.08)).current;
+  useEffect(() => {
+    Animated.timing(heroOpacity, { toValue: 1, duration: 700, useNativeDriver: true }).start();
+    Animated.spring(heroScale, { toValue: 1, useNativeDriver: true, speed: 3, bounciness: 6 }).start();
+  }, []);
+
   // Entrance fade/slide-up whenever the active page changes
   useEffect(() => {
     cardAnim.setValue(0);
@@ -91,6 +103,16 @@ export default function OnboardingScreen() {
 
   return (
     <View style={styles.root}>
+      {/* ── Hero background: EFRED universe artwork behind the whole flow ── */}
+      <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFillObject, { opacity: heroOpacity }]}>
+        <Animated.Image
+          source={require("../assets/companions/efred_universe.png")}
+          style={[StyleSheet.absoluteFillObject, { transform: [{ scale: heroScale }] }]}
+          resizeMode="cover"
+        />
+        <View style={styles.heroOverlay} />
+      </Animated.View>
+
       {currentPage < LANGUAGE_PAGE && (
         <TouchableOpacity
           style={[styles.skipBtn, { top: insets.top + 12 }]}
@@ -185,6 +207,8 @@ export default function OnboardingScreen() {
 // ── Styles ─────────────────────────────────────────────────────
 const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: Colors.bg },
+
+  heroOverlay: { ...StyleSheet.absoluteFillObject, backgroundColor: "rgba(0,0,0,0.5)" },
 
   page: { width: SCREEN_WIDTH, flex: 1, justifyContent: "center", alignItems: "center" },
 

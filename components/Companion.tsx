@@ -35,9 +35,9 @@ const HEAD_TOP: Record<CompanionType, number> = {
 
 // One image per evolution stage (index 0 = stage 1 ... index 4 = stage 5),
 // each a bigger/more powerful rendition of the same character.
-type StageImages = [ImageSourcePropType, ImageSourcePropType, ImageSourcePropType, ImageSourcePropType, ImageSourcePropType];
+export type StageImages = [ImageSourcePropType, ImageSourcePropType, ImageSourcePropType, ImageSourcePropType, ImageSourcePropType];
 
-const COMPANION_IMAGES: Record<CompanionType, StageImages> = {
+export const COMPANION_IMAGES: Record<CompanionType, StageImages> = {
   anka: [
     require("../assets/companions/anka_1.png"),
     require("../assets/companions/anka_2.png"),
