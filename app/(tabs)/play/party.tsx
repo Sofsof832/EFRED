@@ -1084,51 +1084,40 @@ export default function PartyScreen() {
                   immediately creates the room (see handleCreate(arenaId)); a
                   joiner just plays whatever category the host picked
                   (room.category), so there's nothing to choose on their side.
-                  "Freies Spiel" (mixed, no category filter) is the default,
-                  first card; every other Arena (lib/arenas.ts) gets its own,
-                  same design language as the couple mode card below. */}
-              <TouchableOpacity
-                onPress={() => handleCreate("mixed")}
-                activeOpacity={0.85}
-                disabled={busy}
-                style={styles.modeCardWrap}
-              >
-                <LinearGradient
-                  colors={["#4B5568", "#7C8398"]}
-                  start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }}
-                  style={[styles.modeCard, flexRow(isRtl)]}
-                >
-                  <Text style={styles.modeCardEmoji}>🎲</Text>
-                  <View style={styles.modeCardTextWrap}>
-                    <Text style={styles.modeCardTitle}>{t.party.freePlayTitle}</Text>
-                    <Text style={styles.modeCardSub}>{t.party.freePlaySubtitle}</Text>
-                  </View>
-                  {pendingArenaId === "mixed" && <ActivityIndicator color="#fff" />}
-                </LinearGradient>
-              </TouchableOpacity>
-
-              {ARENAS.filter((a) => a.id !== "mixed").map((a) => (
-                <TouchableOpacity
-                  key={a.id}
-                  onPress={() => handleCreate(a.id)}
-                  activeOpacity={0.85}
-                  disabled={busy}
-                  style={styles.modeCardWrap}
-                >
-                  <LinearGradient
-                    colors={a.colors}
-                    start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }}
-                    style={[styles.modeCard, flexRow(isRtl)]}
-                  >
-                    <Text style={styles.modeCardEmoji}>{a.icon}</Text>
-                    <View style={styles.modeCardTextWrap}>
-                      <Text style={styles.modeCardTitle}>{a.names[langKey]}</Text>
-                      <Text style={styles.modeCardSub}>{t.party.arenaCardSubtitle(a.names[langKey])}</Text>
-                    </View>
-                    {pendingArenaId === a.id && <ActivityIndicator color="#fff" />}
-                  </LinearGradient>
-                </TouchableOpacity>
-              ))}
+                  "Freies Spiel" (mixed, no category filter) is the first
+                  card; every other Arena (lib/arenas.ts) follows, all in a
+                  2-column grid — flexRow(isRtl) on the grid container
+                  mirrors column order in RTL the same way every other
+                  multi-column row in this screen does (see styleGrid). */}
+              <View style={[styles.modeGrid, flexRow(isRtl)]}>
+                {ARENAS.map((a) => {
+                  const isMixed = a.id === "mixed";
+                  const title = isMixed ? t.party.freePlayTitle : a.names[langKey];
+                  const subtitle = isMixed ? t.party.freePlaySubtitle : t.party.arenaCardSubtitle(a.names[langKey]);
+                  return (
+                    <TouchableOpacity
+                      key={a.id}
+                      onPress={() => handleCreate(a.id)}
+                      activeOpacity={0.85}
+                      disabled={busy}
+                      style={styles.modeCardWrap}
+                    >
+                      <LinearGradient
+                        colors={a.colors}
+                        start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }}
+                        style={styles.modeCard}
+                      >
+                        <Text style={styles.modeCardEmoji}>{a.icon}</Text>
+                        <View style={styles.modeCardTextWrap}>
+                          <Text style={[styles.modeCardTitle, isRtl && styles.centerRtl]} numberOfLines={1}>{title}</Text>
+                          <Text style={[styles.modeCardSub, isRtl && styles.centerRtl]} numberOfLines={2}>{subtitle}</Text>
+                        </View>
+                        {pendingArenaId === a.id && <ActivityIndicator color="#fff" />}
+                      </LinearGradient>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
 
               {/* Divider */}
               <View style={[styles.dividerRow, flexRow(isRtl)]}>
@@ -1783,12 +1772,16 @@ const styles = StyleSheet.create({
   entryWrap:  { paddingTop: Spacing.lg },
   entryTitle: { fontSize: 28, fontWeight: "800", color: Colors.text, letterSpacing: -0.5, marginBottom: Spacing.xs },
   entrySub:   { ...Typography.body, color: Colors.muted, marginBottom: Spacing.xl },
-  modeCardWrap:     { marginBottom: Spacing.md },
-  modeCard:         { alignItems: "center", gap: Spacing.md, borderRadius: BorderRadius.xl, paddingVertical: Spacing.md, paddingHorizontal: Spacing.lg },
+  // 2-column grid — flexRow(isRtl) on this container (see the JSX above)
+  // mirrors column order in RTL; wrap+gap lays cards out in pairs same as
+  // styleGrid below. Each card is ~47.5% wide so two plus the gap fit one row.
+  modeGrid:         { flexWrap: "wrap", gap: Spacing.sm, marginBottom: Spacing.md },
+  modeCardWrap:     { width: "47.5%" },
+  modeCard:         { alignItems: "center", gap: Spacing.xs, borderRadius: BorderRadius.xl, paddingVertical: Spacing.md, paddingHorizontal: Spacing.sm, minHeight: 132, justifyContent: "center" },
   modeCardEmoji:    { fontSize: 28 },
-  modeCardTextWrap: { flex: 1 },
-  modeCardTitle:    { ...Typography.h3, color: "#fff" },
-  modeCardSub:      { ...Typography.caption, color: "rgba(255,255,255,0.85)" },
+  modeCardTextWrap: { alignItems: "center" },
+  modeCardTitle:    { ...Typography.h3, color: "#fff", textAlign: "center" },
+  modeCardSub:      { ...Typography.caption, color: "rgba(255,255,255,0.85)", textAlign: "center", marginTop: 2 },
   dividerRow:  { flexDirection: "row", alignItems: "center", gap: Spacing.sm, marginBottom: Spacing.lg },
   dividerLine: { flex: 1, height: 1, backgroundColor: Colors.border },
   dividerTxt:  { ...Typography.caption, color: Colors.muted },
@@ -1981,4 +1974,8 @@ const styles = StyleSheet.create({
   leaveRoomTxt:  { ...Typography.button, color: Colors.muted },
 
   rtl: { textAlign: "right", writingDirection: "rtl" },
+  // Same idea as `rtl` above but for already-centered text (mode cards'
+  // title/subtitle) — only the writing direction needs to flip, a
+  // textAlign:"right" would fight the centering.
+  centerRtl: { writingDirection: "rtl" },
 });
