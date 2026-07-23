@@ -80,13 +80,31 @@ export function companionForStyle(style: StyleKey): CompanionDef {
   return COMPANIONS[STYLE_TO_COMPANION[style]];
 }
 
-// Levels 1-4 -> stage 1, 5-9 -> stage 2, 10-19 -> stage 3, 20-34 -> stage 4, 35+ -> stage 5.
-export function stageForLevel(level: number): CompanionStage {
-  if (level >= 35) return 5;
-  if (level >= 20) return 4;
-  if (level >= 10) return 3;
-  if (level >= 5) return 2;
+// Each companion's own progression: counts of THAT companion's style
+// (e.g. Anka/brave counts only brave-style answers), independent of the
+// player's overall level or any other style. 0-9 -> stage 1, 10-24 -> 2,
+// 25-49 -> 3, 50-99 -> 4, 100+ -> 5. A companion is never truly "locked"
+// once the player has answered at least one question in its style — see
+// components/CompanionShowcase.tsx, which only shows the lock overlay at
+// count === 0.
+const STYLE_COUNT_THRESHOLDS = [10, 25, 50, 100] as const;
+
+export function stageForStyleCount(count: number): CompanionStage {
+  if (count >= 100) return 5;
+  if (count >= 50) return 4;
+  if (count >= 25) return 3;
+  if (count >= 10) return 2;
   return 1;
+}
+
+// The answer count needed to reach the NEXT stage — null once already at
+// stage 5 (maxed, nothing left to progress toward). Pairs with
+// stageForStyleCount so a progress bar can show "count/threshold".
+export function nextStyleCountThreshold(count: number): number | null {
+  for (const threshold of STYLE_COUNT_THRESHOLDS) {
+    if (count < threshold) return threshold;
+  }
+  return null;
 }
 
 // Argmax over per-style counts (or percentages — the ratio is what matters,

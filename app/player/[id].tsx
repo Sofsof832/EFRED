@@ -9,7 +9,7 @@ import { translations } from "../../lib/i18n";
 import { flexRow } from "../../lib/rtl";
 import { Avatar } from "../../components/Avatar";
 import { Companion, CompanionEgg } from "../../components/Companion";
-import { companionForStyle, stageForLevel, dominantStyleFromCounts } from "../../lib/companions";
+import { companionForStyle, stageForStyleCount, dominantStyleFromCounts } from "../../lib/companions";
 import { rankForLevel } from "../../lib/ranks";
 
 const STYLE_ORDER: StyleKey[] = ["funny", "honest", "brave", "empathy"];
@@ -38,16 +38,18 @@ interface PublicAnswer {
 // get_style_counts (supabase/sql/feed_optimization.sql) returns one row per
 // style already grouped/counted server-side — one row per style, not one
 // per answer — so this sums counts per bucket instead of counting rows.
-function computeStylePercents(rows: { style: string | null; count: number }[]): Record<StyleKey, number> {
+function sumStyleCounts(rows: { style: string | null; count: number }[]): Record<StyleKey, number> {
   const counts: Record<StyleKey, number> = { funny: 0, honest: 0, brave: 0, empathy: 0 };
-  let total = 0;
   rows.forEach((r) => {
     if (r.style && (r.style as StyleKey) in counts) {
-      const c = Number(r.count) || 0;
-      counts[r.style as StyleKey] += c;
-      total += c;
+      counts[r.style as StyleKey] += Number(r.count) || 0;
     }
   });
+  return counts;
+}
+
+function percentsFromCounts(counts: Record<StyleKey, number>): Record<StyleKey, number> {
+  const total = STYLE_ORDER.reduce((sum, k) => sum + counts[k], 0);
   const pct: Record<StyleKey, number> = { funny: 0, honest: 0, brave: 0, empathy: 0 };
   if (total === 0) return pct;
   STYLE_ORDER.forEach((k) => { pct[k] = Math.round((counts[k] / total) * 100); });
@@ -67,6 +69,7 @@ export default function PlayerProfileScreen() {
   const [loading, setLoading]   = useState(true);
   const [profile, setProfile]   = useState<PublicProfile | null>(null);
   const [stylePct, setStylePct] = useState<Record<StyleKey, number>>({ funny: 0, honest: 0, brave: 0, empathy: 0 });
+  const [styleCounts, setStyleCounts] = useState<Record<StyleKey, number>>({ funny: 0, honest: 0, brave: 0, empathy: 0 });
   const [history, setHistory]   = useState<PublicAnswer[]>([]);
 
   const [followerCount, setFollowerCount]   = useState(0);
@@ -86,7 +89,9 @@ export default function PlayerProfileScreen() {
         ]);
         if (cancelled) return;
         setProfile(profileRow as PublicProfile | null);
-        setStylePct(computeStylePercents((styleRows ?? []) as { style: string | null; count: number }[]));
+        const counts = sumStyleCounts((styleRows ?? []) as { style: string | null; count: number }[]);
+        setStyleCounts(counts);
+        setStylePct(percentsFromCounts(counts));
         setHistory(
           ((historyRows ?? []) as any[]).map((row) => {
             const q = Array.isArray(row.questions) ? row.questions[0] : row.questions;
@@ -179,7 +184,7 @@ export default function PlayerProfileScreen() {
   const hasStyleData = STYLE_ORDER.some((k) => stylePct[k] > 0);
   const dominantStyle = dominantStyleFromCounts(stylePct);
   const companion = dominantStyle ? companionForStyle(dominantStyle) : null;
-  const companionStage = stageForLevel(profile.level ?? 1);
+  const companionStage = dominantStyle ? stageForStyleCount(styleCounts[dominantStyle]) : 1;
   const langKey = lang.toLowerCase() as "de" | "ar" | "en";
 
   return (

@@ -2,26 +2,37 @@
 // "Collection" view opened from Profile's "Meine Begleiter" button — all 4
 // companions in a 2x2 grid, always shown regardless of which one the player
 // has actually unlocked yet, so unlocking the others reads as a goal rather
-// than a hidden surprise. Every companion renders at the player's current
-// (shared, level-derived) stage — there's no per-companion leveling, just
-// one stage applied to whichever art is on screen — see lib/companions.ts.
+// than a hidden surprise.
+//
+// Each companion evolves independently from its OWN style's answer count
+// (Anka/brave, Dschinn/funny, Saqr/honest, Layla/empathy — see
+// stageForStyleCount in lib/companions.ts), not from the player's overall
+// level. Counts are fetched here from the DB (get_style_counts) rather than
+// taken from local answerHistory — local history resets on logout/re-login,
+// which used to mean every companion showed as permanently locked right
+// after signing back in even with a full answer history server-side.
 
-import React, { useEffect, useRef } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { Modal, View, Text, TouchableOpacity, StyleSheet, Animated, Easing, Image } from "react-native";
 import { LinearGradient } from "expo-linear-gradient";
 import { Colors, Spacing, Typography, BorderRadius, type StyleKey } from "../constants/design";
 import { translations, type Lang } from "../lib/i18n";
 import { flexRow } from "../lib/rtl";
-import { COMPANIONS, type CompanionType, type CompanionStage } from "../lib/companions";
+import { useAuthStore } from "../store";
+import { answers as answersApi } from "../lib/supabase";
+import {
+  COMPANIONS,
+  dominantStyleFromCounts,
+  stageForStyleCount,
+  nextStyleCountThreshold,
+  type CompanionType,
+} from "../lib/companions";
 import { COMPANION_IMAGES } from "./Companion";
 
 interface CompanionShowcaseProps {
   visible: boolean;
   onClose: () => void;
   lang: Lang;
-  stage: CompanionStage;
-  dominantType: CompanionType | null;
-  counts: Partial<Record<StyleKey, number>>;
 }
 
 // Fixed 2x2 order — matches how COMPANIONS itself is declared.
@@ -34,10 +45,42 @@ const STYLE_EMOJI: Record<StyleKey, string> = {
   empathy: "🤝",
 };
 
-export function CompanionShowcase({ visible, onClose, lang, stage, dominantType, counts }: CompanionShowcaseProps) {
+export function CompanionShowcase({ visible, onClose, lang }: CompanionShowcaseProps) {
   const t = translations[lang];
   const isRtl = lang === "AR";
   const langKey = lang.toLowerCase() as "de" | "ar" | "en";
+  const userId = useAuthStore((s) => s.user?.id);
+
+  const [counts, setCounts] = useState<Partial<Record<StyleKey, number>>>({});
+  const [loading, setLoading] = useState(true);
+
+  // Re-fetched every time the modal opens rather than once on mount — the
+  // player may have answered more questions since the last time this was
+  // open, and the modal stays mounted (just hidden) between opens.
+  useEffect(() => {
+    if (!visible || !userId) return;
+    let cancelled = false;
+    setLoading(true);
+    (async () => {
+      try {
+        const rows = await answersApi.getStyleCounts(userId);
+        if (cancelled) return;
+        const next: Partial<Record<StyleKey, number>> = {};
+        (rows ?? []).forEach((r: { style: string | null; count: number | string }) => {
+          if (r.style) next[r.style as StyleKey] = Number(r.count) || 0;
+        });
+        setCounts(next);
+      } catch (err) {
+        console.error("[CompanionShowcase] getStyleCounts failed:", err);
+        if (!cancelled) setCounts({});
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [visible, userId]);
+
+  const dominantStyle = dominantStyleFromCounts(counts);
 
   // Simple opacity+scale entrance, native driver only — re-armed every time
   // the modal opens (not once on mount) since RN keeps this component alive
@@ -86,7 +129,9 @@ export function CompanionShowcase({ visible, onClose, lang, stage, dominantType,
                 const def = COMPANIONS[type];
                 const count = counts[def.style] ?? 0;
                 const unlocked = count > 0;
-                const isCurrent = unlocked && type === dominantType;
+                const stage = stageForStyleCount(count);
+                const nextThreshold = nextStyleCountThreshold(count);
+                const isCurrent = unlocked && def.style === dominantStyle;
                 const stageName = def.stageNames[langKey][stage - 1];
                 return (
                   <View
@@ -116,16 +161,37 @@ export function CompanionShowcase({ visible, onClose, lang, stage, dominantType,
                       {unlocked ? stageName : t.companion.locked}
                     </Text>
 
-                    <View style={[styles.progressRow, flexRow(isRtl)]}>
-                      <Text style={styles.progressEmoji}>{STYLE_EMOJI[def.style]}</Text>
-                      <Text style={styles.progressTxt} numberOfLines={1}>
-                        {t.common.styles[def.style]} · {t.companion.answersCount(count)}
-                      </Text>
+                    <View style={[styles.styleRow, flexRow(isRtl)]}>
+                      <Text style={styles.styleEmoji}>{STYLE_EMOJI[def.style]}</Text>
+                      <Text style={styles.styleTxt} numberOfLines={1}>{t.common.styles[def.style]}</Text>
                     </View>
+
+                    {unlocked && (
+                      nextThreshold != null ? (
+                        <View style={styles.progressWrap}>
+                          <View style={styles.progressTrack}>
+                            <View
+                              style={[
+                                styles.progressFill,
+                                { width: `${Math.min(100, (count / nextThreshold) * 100)}%`, backgroundColor: def.colors[1] },
+                              ]}
+                            />
+                          </View>
+                          <Text style={styles.progressTxt} numberOfLines={1}>
+                            {t.companion.progressLabel(count, nextThreshold, stage + 1)}
+                          </Text>
+                        </View>
+                      ) : (
+                        <Text style={[styles.progressTxt, styles.maxStageTxt]} numberOfLines={1}>
+                          {t.companion.maxStageLabel}
+                        </Text>
+                      )
+                    )}
                   </View>
                 );
               })}
             </View>
+            {loading && <Text style={styles.loadingHint}>{t.companion.loadingProgress}</Text>}
           </View>
         </Animated.View>
       </View>
@@ -217,7 +283,15 @@ const styles = StyleSheet.create({
   name: { ...Typography.h3, fontWeight: "800", marginTop: Spacing.xs },
   stageName: { ...Typography.caption, color: Colors.muted, marginTop: 1 },
 
-  progressRow: { alignItems: "center", gap: 4, marginTop: Spacing.xs },
-  progressEmoji: { fontSize: 12 },
-  progressTxt: { ...Typography.label, color: Colors.sub },
+  styleRow: { alignItems: "center", gap: 4, marginTop: Spacing.xs },
+  styleEmoji: { fontSize: 12 },
+  styleTxt: { ...Typography.label, color: Colors.sub },
+
+  progressWrap: { width: "100%", marginTop: 6, gap: 3 },
+  progressTrack: { height: 5, borderRadius: 3, backgroundColor: Colors.surfaceHigh, overflow: "hidden", width: "100%" },
+  progressFill: { height: "100%", borderRadius: 3 },
+  progressTxt: { ...Typography.label, color: Colors.muted, textAlign: "center" },
+  maxStageTxt: { marginTop: 6, fontWeight: "700", color: Colors.amber },
+
+  loadingHint: { ...Typography.caption, color: Colors.muted, textAlign: "center", marginTop: Spacing.sm },
 });

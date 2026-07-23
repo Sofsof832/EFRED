@@ -14,6 +14,7 @@ interface Translations {
     noAnswer: string;
     chooseStyle: string;
     voteForBest: string;
+    skipVoting: string;
     followers: string;
     submitAnswer: string;
     nearMiss: (n: number) => string;
@@ -175,6 +176,7 @@ interface Translations {
     deleteAccountConfirmBtn: string;
     deleteAccountCancelBtn: string;
     deleteAccountFailedMsg: string;
+    submitQuestionBtn: string;
   };
   player: {
     levelLabel: string;
@@ -206,6 +208,9 @@ interface Translations {
     showcaseTitle: string;
     answersCount: (n: number) => string;
     locked: string;
+    progressLabel: (count: number, threshold: number, nextStage: number) => string;
+    maxStageLabel: string;
+    loadingProgress: string;
   };
   share: {
     shareBtn: string;
@@ -342,6 +347,43 @@ interface Translations {
     selfDeleteConfirmMsg: string;
     cancel: string;
     localOnlyHint: string;
+    submissionsTitle: string;
+    submissionsEmpty: string;
+    submissionReasonLabel: string;
+    submissionSubmittedLabel: (date: string) => string;
+    approveBtn: string;
+    rejectBtn: string;
+    approveConfirmTitle: string;
+    approveShowAuthorLabel: string;
+    approveConfirmBtn: string;
+    approveFailedMsg: string;
+    rejectPromptTitle: string;
+    rejectNotePlaceholder: string;
+    rejectConfirmBtn: string;
+    rejectFailedMsg: string;
+  };
+  submitQuestion: {
+    title: string;
+    textDeLabel: string;
+    textDePlaceholder: string;
+    textArLabel: string;
+    textArPlaceholder: string;
+    textEnLabel: string;
+    textEnPlaceholder: string;
+    categoryLabel: string;
+    reasonLabel: string;
+    reasonPlaceholder: string;
+    showAuthorLabel: string;
+    submitBtn: string;
+    successTitle: string;
+    successHint: string;
+    doneBtn: string;
+    limitReachedMsg: string;
+    submitFailedMsg: string;
+    notLoggedInMsg: string;
+  };
+  questionCredit: {
+    by: (username: string) => string;
   };
 }
 
@@ -355,6 +397,7 @@ export const translations: Record<Lang, Translations> = {
       noAnswer:    "(keine Antwort)",
       chooseStyle: "Wähle deinen Stil",
       voteForBest: "Stimme für die beste Antwort",
+      skipVoting:  "Weiter",
       followers:   "Follower",
       submitAnswer:"Antwort senden",
       nearMiss:    (n) => `Nur ${n} Stimme${n === 1 ? "" : "n"} gefehlt! 😤`,
@@ -516,6 +559,7 @@ export const translations: Record<Lang, Translations> = {
       deleteAccountConfirmBtn:   "Löschen",
       deleteAccountCancelBtn:    "Abbrechen",
       deleteAccountFailedMsg:    "Konto konnte nicht gelöscht werden. Bitte versuch es erneut.",
+      submitQuestionBtn:         "💡 Frage vorschlagen",
     },
     player: {
       levelLabel:    "Level",
@@ -552,6 +596,9 @@ export const translations: Record<Lang, Translations> = {
       showcaseTitle: "Begleiter-Sammlung",
       answersCount:  (n) => `${n} Antwort${n === 1 ? "" : "en"}`,
       locked:        "Gesperrt",
+      progressLabel: (count, threshold, nextStage) => `${count}/${threshold} Antworten bis Stufe ${nextStage}`,
+      maxStageLabel: "Maximale Stufe erreicht",
+      loadingProgress: "Fortschritt wird geladen …",
     },
     share: {
       shareBtn:     "Teilen",
@@ -688,6 +735,43 @@ export const translations: Record<Lang, Translations> = {
       selfDeleteConfirmMsg:        "Deine Antworten werden dauerhaft gelöscht (lokal und in der Datenbank). Fortfahren?",
       cancel:                      "Abbrechen",
       localOnlyHint:               "Wirkt nur lokal, nur für dein eigenes Konto",
+      submissionsTitle:            "💡 Vorschläge",
+      submissionsEmpty:            "Keine offenen Vorschläge.",
+      submissionReasonLabel:       "Begründung",
+      submissionSubmittedLabel:    (date) => `Eingereicht am ${date}`,
+      approveBtn:                  "✅ Genehmigen",
+      rejectBtn:                   "❌ Ablehnen",
+      approveConfirmTitle:         "Frage genehmigen",
+      approveShowAuthorLabel:      "Namen des Einreichers bei der Frage anzeigen",
+      approveConfirmBtn:           "Genehmigen",
+      approveFailedMsg:            "Genehmigung fehlgeschlagen. Bitte versuch es erneut.",
+      rejectPromptTitle:           "Vorschlag ablehnen",
+      rejectNotePlaceholder:       "Kurze Begründung (optional)",
+      rejectConfirmBtn:            "Ablehnen",
+      rejectFailedMsg:             "Ablehnung fehlgeschlagen. Bitte versuch es erneut.",
+    },
+    submitQuestion: {
+      title:               "Frage vorschlagen",
+      textDeLabel:         "Deine Frage (Deutsch) *",
+      textDePlaceholder:   "z. B. Was war dein peinlichster Moment?",
+      textArLabel:         "Arabisch (optional)",
+      textArPlaceholder:   "الترجمة العربية (اختياري)",
+      textEnLabel:         "Englisch (optional)",
+      textEnPlaceholder:   "English translation (optional)",
+      categoryLabel:       "Kategorie",
+      reasonLabel:         "Warum ist das eine gute EFRED-Frage?",
+      reasonPlaceholder:   "Kurz erklären …",
+      showAuthorLabel:     "Meinen Namen bei der Frage anzeigen",
+      submitBtn:           "Vorschlag senden",
+      successTitle:        "Danke! Dein Vorschlag wird geprüft 🙏",
+      successHint:         "Wir informieren dich nicht automatisch — schau einfach ab und zu vorbei, ob deine Frage live ist.",
+      doneBtn:             "Fertig",
+      limitReachedMsg:     "Du hast schon 3 offene Vorschläge. Warte, bis einer davon geprüft wurde.",
+      submitFailedMsg:     "Senden fehlgeschlagen. Bitte versuch es erneut.",
+      notLoggedInMsg:      "Bitte melde dich an, um eine Frage vorzuschlagen.",
+    },
+    questionCredit: {
+      by: (username) => `💡 von @${username}`,
     },
   },
 
@@ -700,6 +784,7 @@ export const translations: Record<Lang, Translations> = {
       noAnswer:    "(لا إجابة)",
       chooseStyle: "اختر أسلوبك",
       voteForBest: "صوّت للإجابة الأفضل",
+      skipVoting:  "التالي",
       followers:   "متابع",
       submitAnswer:"إرسال الإجابة",
       nearMiss:    (n) => `نقصك ${n} صوت فقط! 😤`,
@@ -861,6 +946,7 @@ export const translations: Record<Lang, Translations> = {
       deleteAccountConfirmBtn:   "حذف",
       deleteAccountCancelBtn:    "إلغاء",
       deleteAccountFailedMsg:    "تعذر حذف الحساب. حاول مرة أخرى.",
+      submitQuestionBtn:         "💡 اقترح سؤالاً",
     },
     player: {
       levelLabel:    "المستوى",
@@ -897,6 +983,9 @@ export const translations: Record<Lang, Translations> = {
       showcaseTitle: "مجموعة الرفقاء",
       answersCount:  (n) => `${n} إجابة`,
       locked:        "مقفل",
+      progressLabel: (count, threshold, nextStage) => `${count}/${threshold} إجابة حتى المستوى ${nextStage}`,
+      maxStageLabel: "تم الوصول لأقصى مستوى",
+      loadingProgress: "جارٍ تحميل التقدم …",
     },
     share: {
       shareBtn:     "مشاركة",
@@ -1033,6 +1122,43 @@ export const translations: Record<Lang, Translations> = {
       selfDeleteConfirmMsg:        "سيتم حذف إجاباتك نهائيًا (محليًا ومن قاعدة البيانات). متابعة؟",
       cancel:                      "إلغاء",
       localOnlyHint:               "يعمل محليًا فقط لحسابك أنت",
+      submissionsTitle:            "💡 الاقتراحات",
+      submissionsEmpty:            "لا توجد اقتراحات معلقة.",
+      submissionReasonLabel:       "السبب",
+      submissionSubmittedLabel:    (date) => `أُرسل في ${date}`,
+      approveBtn:                  "✅ قبول",
+      rejectBtn:                   "❌ رفض",
+      approveConfirmTitle:         "قبول السؤال",
+      approveShowAuthorLabel:      "إظهار اسم المُرسِل مع السؤال",
+      approveConfirmBtn:           "قبول",
+      approveFailedMsg:            "فشل القبول. حاول مرة أخرى.",
+      rejectPromptTitle:           "رفض الاقتراح",
+      rejectNotePlaceholder:       "سبب مختصر (اختياري)",
+      rejectConfirmBtn:            "رفض",
+      rejectFailedMsg:             "فشل الرفض. حاول مرة أخرى.",
+    },
+    submitQuestion: {
+      title:               "اقتراح سؤال",
+      textDeLabel:         "سؤالك (ألماني) *",
+      textDePlaceholder:   "مثال: ما كان أكثر موقف محرج مررت به؟",
+      textArLabel:         "عربي (اختياري)",
+      textArPlaceholder:   "الترجمة العربية (اختياري)",
+      textEnLabel:         "إنجليزي (اختياري)",
+      textEnPlaceholder:   "English translation (optional)",
+      categoryLabel:       "الفئة",
+      reasonLabel:         "لماذا هذا سؤال جيد لـ EFRED؟",
+      reasonPlaceholder:   "اشرح باختصار …",
+      showAuthorLabel:     "إظهار اسمي مع السؤال",
+      submitBtn:           "إرسال الاقتراح",
+      successTitle:        "شكراً! سيتم مراجعة اقتراحك 🙏",
+      successHint:         "لن نُشعرك تلقائياً — تحقق بين الحين والآخر إذا أصبح سؤالك مُفعّلاً.",
+      doneBtn:             "تم",
+      limitReachedMsg:     "لديك بالفعل 3 اقتراحات معلقة. انتظر حتى تتم مراجعة أحدها.",
+      submitFailedMsg:     "فشل الإرسال. حاول مرة أخرى.",
+      notLoggedInMsg:      "الرجاء تسجيل الدخول لاقتراح سؤال.",
+    },
+    questionCredit: {
+      by: (username) => `💡 من @${username}`,
     },
   },
 
@@ -1045,6 +1171,7 @@ export const translations: Record<Lang, Translations> = {
       noAnswer:    "(no answer)",
       chooseStyle: "Choose your style",
       voteForBest: "Vote for the best answer",
+      skipVoting:  "Next",
       followers:   "followers",
       submitAnswer:"Submit answer",
       nearMiss:    (n) => `Missed by just ${n} vote${n === 1 ? "" : "s"}! 😤`,
@@ -1206,6 +1333,7 @@ export const translations: Record<Lang, Translations> = {
       deleteAccountConfirmBtn:   "Delete",
       deleteAccountCancelBtn:    "Cancel",
       deleteAccountFailedMsg:    "Failed to delete account. Please try again.",
+      submitQuestionBtn:         "💡 Suggest a question",
     },
     player: {
       levelLabel:    "Level",
@@ -1242,6 +1370,9 @@ export const translations: Record<Lang, Translations> = {
       showcaseTitle: "Companion Collection",
       answersCount:  (n) => `${n} answer${n === 1 ? "" : "s"}`,
       locked:        "Locked",
+      progressLabel: (count, threshold, nextStage) => `${count}/${threshold} answers to stage ${nextStage}`,
+      maxStageLabel: "Max stage reached",
+      loadingProgress: "Loading progress …",
     },
     share: {
       shareBtn:     "Share",
@@ -1378,6 +1509,43 @@ export const translations: Record<Lang, Translations> = {
       selfDeleteConfirmMsg:        "Your answers will be permanently deleted (locally and in the database). Continue?",
       cancel:                      "Cancel",
       localOnlyHint:               "Local-only — only works for your own account",
+      submissionsTitle:            "💡 Suggestions",
+      submissionsEmpty:            "No pending suggestions.",
+      submissionReasonLabel:       "Reason",
+      submissionSubmittedLabel:    (date) => `Submitted on ${date}`,
+      approveBtn:                  "✅ Approve",
+      rejectBtn:                   "❌ Reject",
+      approveConfirmTitle:         "Approve question",
+      approveShowAuthorLabel:      "Show submitter's name on the question",
+      approveConfirmBtn:           "Approve",
+      approveFailedMsg:            "Approval failed. Please try again.",
+      rejectPromptTitle:           "Reject suggestion",
+      rejectNotePlaceholder:       "Short reason (optional)",
+      rejectConfirmBtn:            "Reject",
+      rejectFailedMsg:             "Rejection failed. Please try again.",
+    },
+    submitQuestion: {
+      title:               "Suggest a question",
+      textDeLabel:         "Your question (German) *",
+      textDePlaceholder:   "e.g. What was your most embarrassing moment?",
+      textArLabel:         "Arabic (optional)",
+      textArPlaceholder:   "Arabic translation (optional)",
+      textEnLabel:         "English (optional)",
+      textEnPlaceholder:   "English translation (optional)",
+      categoryLabel:       "Category",
+      reasonLabel:         "Why is this a good EFRED question?",
+      reasonPlaceholder:   "Explain briefly …",
+      showAuthorLabel:     "Show my name on the question",
+      submitBtn:           "Send suggestion",
+      successTitle:        "Thanks! Your suggestion is being reviewed 🙏",
+      successHint:         "We won't notify you automatically — check back to see if your question is live.",
+      doneBtn:             "Done",
+      limitReachedMsg:     "You already have 3 pending suggestions. Wait for one to be reviewed first.",
+      submitFailedMsg:     "Failed to send. Please try again.",
+      notLoggedInMsg:      "Please sign in to suggest a question.",
+    },
+    questionCredit: {
+      by: (username) => `💡 by @${username}`,
     },
   },
 };

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useMemo } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import {
   View,
   Text,
@@ -17,7 +17,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
 import * as ImagePicker from "expo-image-picker";
 import { Colors, Spacing, Typography, BorderRadius, type StyleKey } from "../../constants/design";
-import { auth, supabase, social } from "../../lib/supabase";
+import { auth, supabase, social, answers as answersApi } from "../../lib/supabase";
 import { useLangStore, useAuthStore, useProgressStore, useNotificationStore, useSoundStore, type AnswerHistoryEntry, type User } from "../../store";
 import { translations, LANGS, type Lang } from "../../lib/i18n";
 import { flexRow } from "../../lib/rtl";
@@ -26,6 +26,7 @@ import { Avatar } from "../../components/Avatar";
 import { Companion, CompanionEgg, type CompanionHandle } from "../../components/Companion";
 import { CompanionShowcase } from "../../components/CompanionShowcase";
 import { useOwnCompanion } from "../../lib/useOwnCompanion";
+import { stageForStyleCount } from "../../lib/companions";
 import { rankForLevel } from "../../lib/ranks";
 import { requestPermissionAndEnable, setDailyReminderEnabled } from "../../lib/notifications";
 import { showAlert } from "../../lib/alert";
@@ -74,24 +75,13 @@ export default function ProfileScreen() {
   const totalWins     = answerHistory.filter((e) => e.won).length;
   const nextLevelXp   = xpForLevel(level + 1);
 
-  const { companion, companionStage } = useOwnCompanion();
+  // companion (WHICH one) still comes from useOwnCompanion's fast, local,
+  // synchronous answerHistory read — swapping companions is rare and this
+  // avoids a loading flash to the Egg state on every profile visit.
+  const { companion } = useOwnCompanion();
   const langKey = lang.toLowerCase() as "de" | "ar" | "en";
   const companionRef = useRef<CompanionHandle>(null);
   const [showcaseVisible, setShowcaseVisible] = useState(false);
-
-  // Per-style answer counts — drives the companion showcase's per-card
-  // unlock state (0 answers in a style = that companion still locked) and
-  // progress numbers. Same tally useOwnCompanion does internally to pick
-  // the dominant style, just kept here too since the showcase needs every
-  // style's count, not only the winning one.
-  const styleCounts = useMemo(() => {
-    const counts: Partial<Record<StyleKey, number>> = {};
-    for (const entry of answerHistory) {
-      const k = entry.style as StyleKey;
-      counts[k] = (counts[k] ?? 0) + 1;
-    }
-    return counts;
-  }, [answerHistory]);
 
   // ── Settings: daily reminder toggle ──
   const dailyReminderEnabled = useNotificationStore((s) => s.dailyReminderEnabled);
@@ -133,6 +123,33 @@ export default function ProfileScreen() {
   const [confirmedEmail, setConfirmedEmail] = useState("");
 
   const xpAnim = useRef(new Animated.Value(0)).current;
+
+  // companion's STAGE (unlike which companion it is, above) is re-derived
+  // here from a DB fetch — same get_style_counts RPC
+  // components/CompanionShowcase.tsx uses — so the number shown on this
+  // headline always matches the showcase modal for the same companion.
+  // Local answerHistory resets on logout/re-login and would otherwise show
+  // a different (wrong, too-low) stage right after that, while this screen
+  // and the showcase modal are reachable together.
+  const [ownStyleCounts, setOwnStyleCounts] = useState<Partial<Record<StyleKey, number>>>({});
+  useEffect(() => {
+    if (!profile?.id) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const rows = await answersApi.getStyleCounts(profile.id);
+        if (cancelled) return;
+        const next: Partial<Record<StyleKey, number>> = {};
+        (rows ?? []).forEach((r) => { if (r.style) next[r.style as StyleKey] = Number(r.count) || 0; });
+        setOwnStyleCounts(next);
+      } catch {
+        if (!cancelled) setOwnStyleCounts({});
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [profile?.id]);
+
+  const companionStage = companion ? stageForStyleCount(ownStyleCounts[companion.style] ?? 0) : 1;
 
   // 'evolve' reaction: fired once by app/_layout.tsx detecting a level
   // increase since this device's last session (see pendingEvolution's
@@ -285,6 +302,15 @@ export default function ProfileScreen() {
   const handleLogout = async () => {
     await auth.signOut();
     useAuthStore.getState().resetAuth();
+    // Drive phase/profile back to the login screen directly, in the same
+    // tick as resetAuth() above — don't wait on the SIGNED_OUT event from
+    // supabase.auth.onAuthStateChange (below) to do it. That listener still
+    // fires and is harmless (setProfile(null) again, setPhase("auth")
+    // again), but it's a separate async callback with no ordering guarantee
+    // relative to this handler, and this is the actual sign-out action —
+    // it shouldn't depend on an echo of itself to reach a consistent state.
+    setProfile(null);
+    setPhase("auth");
     setEmail("");
     setPassword("");
     setUsername("");
@@ -525,9 +551,15 @@ export default function ProfileScreen() {
   }
 
   // ── Render: profile ────────────────────────────────────────
+  // Defensive: phase reaching here should mean profile is loaded (every
+  // other phase branch returns above), but phase/profile are two separate
+  // useState calls, not one atomic value — a render caught between them
+  // (e.g. mid-logout) must not crash on a null profile. One blank frame
+  // beats "cannot read property 'avatar_url' of null".
+  if (!profile) return null;
   // Identity (name/handle/avatar) still comes from Supabase (`p`); every
   // stat below comes from the local answerHistory computed above.
-  const p = profile!;
+  const p = profile;
 
   const xpWidth = xpAnim.interpolate({
     inputRange:  [0, 1],
@@ -651,9 +683,6 @@ export default function ProfileScreen() {
         visible={showcaseVisible}
         onClose={() => setShowcaseVisible(false)}
         lang={lang}
-        stage={companionStage}
-        dominantType={companion?.id ?? null}
-        counts={styleCounts}
       />
 
       {/* ── Answer history ───────────────────────────────── */}
@@ -703,6 +732,17 @@ export default function ProfileScreen() {
         activeOpacity={0.85}
       >
         <Text style={styles.leaderboardBtnTxt}>{t.leaderboard.entryPoint}</Text>
+      </TouchableOpacity>
+
+      {/* ── Community question submission entry point ───────── */}
+      <TouchableOpacity
+        style={styles.showcaseBtn}
+        onPress={() => router.push("/submit-question")}
+        activeOpacity={0.85}
+      >
+        <View style={[styles.showcaseBtnRow, flexRow(isRtl)]}>
+          <Text style={styles.showcaseBtnTxt}>{t.profile.submitQuestionBtn}</Text>
+        </View>
       </TouchableOpacity>
 
       {/* ── Settings: daily reminder toggle ─────────────────── */}

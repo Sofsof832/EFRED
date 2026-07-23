@@ -137,14 +137,28 @@ grant execute on function public.award_xp_event(text) to authenticated;
 -- way get_style_counts (supabase/sql/feed_optimization.sql) does for a
 -- single target user. Null (no answers yet, or none survived is_flagged)
 -- means the client shows the CompanionEgg mystery state, same as everywhere else.
+-- dominant_style_count: how many answers u has in their own dominant_style
+-- — added alongside dominant_style so app/leaderboard.tsx can compute that
+-- companion's OWN progression stage (stageForStyleCount in
+-- lib/companions.ts) instead of stageForLevel(u.level). Companions now
+-- evolve from their own style's answer count, independent of the
+-- player's overall level — see lib/companions.ts's stageForStyleCount and
+-- components/CompanionShowcase.tsx, which uses the same idea for the
+-- signed-in player's own companions via get_style_counts.
+--
+-- Postgres cannot change a function's return type via CREATE OR REPLACE —
+-- the drop below makes re-running this file safe whether or not an older
+-- signature (pre-dominant_style_count) is already deployed.
+drop function if exists public.get_friends_leaderboard(uuid);
 create or replace function public.get_friends_leaderboard(p_user_id uuid)
 returns table (
-  user_id        uuid,
-  username       text,
-  avatar_url     text,
-  level          integer,
-  total_xp       integer,
-  dominant_style public.answer_style
+  user_id              uuid,
+  username             text,
+  avatar_url           text,
+  level                integer,
+  total_xp             integer,
+  dominant_style       public.answer_style,
+  dominant_style_count integer
 )
 language plpgsql stable security definer
 set search_path = public, pg_temp
@@ -170,7 +184,17 @@ begin
       select mode() within group (order by a.style)
       from public.answers a
       where a.user_id = u.id and a.is_flagged = false
-    ) as dominant_style
+    ) as dominant_style,
+    (
+      select count(*)::integer
+      from public.answers a
+      where a.user_id = u.id and a.is_flagged = false
+        and a.style = (
+          select mode() within group (order by a2.style)
+          from public.answers a2
+          where a2.user_id = u.id and a2.is_flagged = false
+        )
+    ) as dominant_style_count
   from public.users u
   join friend_ids f on f.id = u.id
   order by u.xp desc, u.username asc;

@@ -195,7 +195,10 @@ export default function HomeScreen() {
   // supaQuestion holds the raw row (both languages) so switching lang just
   // re-derives questionText below — it never triggers a second fetch, so
   // toggling DE/AR/EN doesn't change which question is on screen.
-  const [supaQuestion, setSupaQuestion] = useState<{ id: string; text_de: string; text_ar: string; text_en: string | null } | null>(null);
+  const [supaQuestion, setSupaQuestion] = useState<{
+    id: string; text_de: string; text_ar: string; text_en: string | null;
+    submitted_by_user_id?: string | null; show_author?: boolean; submitter?: { username: string } | null;
+  } | null>(null);
   const [questionLoading, setQuestionLoading] = useState(true);
   const backendLiveRef = useRef(false);
 
@@ -208,7 +211,10 @@ export default function HomeScreen() {
   // mount-fetch effect below). There is no other question source anymore
   // — no random/bonus fallback.
   const [dailyQuestions, setDailyQuestions] = useState<
-    { id: string; text_de: string; text_ar: string; text_en: string | null }[]
+    {
+      id: string; text_de: string; text_ar: string; text_en: string | null;
+      submitted_by_user_id?: string | null; show_author?: boolean; submitter?: { username: string } | null;
+    }[]
   >([]);
   const [dailyIndex, setDailyIndex] = useState(0);
   // True only while there's a next daily slot left to advance to — once
@@ -1227,6 +1233,15 @@ export default function HomeScreen() {
     }, 800);
   };
 
+  // Voting is optional — a player who already submitted their own answer
+  // can skip straight to results without picking a favorite. No vote XP
+  // is awarded since no vote happened; the ReactionBar/vote cards stay
+  // available in the voting phase for anyone who wants to engage with them.
+  const handleSkipVoting = () => {
+    safeImpact(Haptics.ImpactFeedbackStyle.Light);
+    setPhase("results");
+  };
+
   const animateXP = (amount: number) => {
     setXpGained(amount);
     setXpShown(true);
@@ -1543,7 +1558,19 @@ export default function HomeScreen() {
                         <WaitingDots />
                       </View>
                     ) : (
-                      <Text style={[styles.qText, isRtl && styles.rtl]}>{questionText}</Text>
+                      <>
+                        <Text style={[styles.qText, isRtl && styles.rtl]}>{questionText}</Text>
+                        {supaQuestion?.show_author && supaQuestion?.submitted_by_user_id && supaQuestion?.submitter?.username && (
+                          <TouchableOpacity
+                            onPress={() => router.push(`/player/${supaQuestion.submitted_by_user_id}`)}
+                            activeOpacity={0.7}
+                          >
+                            <Text style={[styles.questionCredit, isRtl && styles.rtl]}>
+                              {t.questionCredit.by(supaQuestion.submitter.username)}
+                            </Text>
+                          </TouchableOpacity>
+                        )}
+                      </>
                     )}
                   </Animated.View>
                 </View>
@@ -1763,6 +1790,17 @@ export default function HomeScreen() {
                     </TouchableOpacity>
                   );
                 })}
+
+                {/* Voting is optional — always visible/tappable regardless
+                    of whether the player has voted, so it can't gate
+                    progress the way a required vote used to. */}
+                <TouchableOpacity
+                  style={styles.skipVotingBtn}
+                  onPress={handleSkipVoting}
+                  activeOpacity={0.75}
+                >
+                  <Text style={styles.skipVotingTxt}>{t.common.skipVoting}</Text>
+                </TouchableOpacity>
               </View>
             )}
 
@@ -2541,6 +2579,7 @@ const styles = StyleSheet.create({
   liveDot:      { width: 6, height: 6, borderRadius: 3 },
   liveBadgeTxt: { ...Typography.label, color: Colors.text, fontWeight: "700", letterSpacing: 1 },
   qText:        { fontSize: 23, fontWeight: "700", color: Colors.text, lineHeight: 31, letterSpacing: -0.2 },
+  questionCredit: { ...Typography.caption, color: Colors.accent, fontWeight: "700", marginTop: 6 },
   qLoadingWrap: { flexDirection: "row", alignItems: "center", gap: Spacing.sm, marginVertical: 6 },
 
   // World Pulse Teaser — pre-answer FOMO strip.
@@ -2583,6 +2622,17 @@ const styles = StyleSheet.create({
   submitBtnShadow: { borderRadius: BorderRadius.lg, marginBottom: Spacing.lg, shadowOffset: { width: 0, height: 6 }, shadowOpacity: 0.35, shadowRadius: 14, elevation: 6 },
   submitBtnShadowOff: { shadowOpacity: 0 },
   submitTxt:    { ...Typography.button, color: "#fff", fontSize: 16 },
+
+  skipVotingBtn: {
+    borderRadius: BorderRadius.lg,
+    paddingVertical: 14,
+    alignItems: "center",
+    borderWidth: 1,
+    borderColor: Colors.border,
+    marginTop: Spacing.xs,
+    marginBottom: Spacing.lg,
+  },
+  skipVotingTxt: { ...Typography.button, color: Colors.muted, fontSize: 15 },
 
   answerCard:      { backgroundColor: Colors.surface, borderRadius: BorderRadius.lg, padding: Spacing.md, marginBottom: Spacing.sm, borderWidth: 1, borderColor: Colors.border, gap: Spacing.sm },
   answerCardOwn:   { borderColor: Colors.accent, backgroundColor: "rgba(109,40,217,0.08)" },

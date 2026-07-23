@@ -10,14 +10,18 @@ import {
   Alert,
   KeyboardAvoidingView,
   Platform,
+  Modal,
+  Switch,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { Colors, CoupleColors, Spacing, Typography, BorderRadius } from "../../../constants/design";
+import { Colors, CoupleColors, Spacing, Typography, BorderRadius, type StyleKey } from "../../../constants/design";
 import { useLangStore, useAuthStore } from "../../../store";
 import { translations } from "../../../lib/i18n";
 import { flexRow } from "../../../lib/rtl";
-import { social, admin } from "../../../lib/supabase";
+import { social, admin, submissions as submissionsApi, type PendingSubmission } from "../../../lib/supabase";
 import { Avatar } from "../../../components/Avatar";
+import { Companion, CompanionEgg } from "../../../components/Companion";
+import { companionForStyle, stageForStyleCount } from "../../../lib/companions";
 import { ARENAS } from "../../../lib/arenas";
 import { showAlert, confirmAlert } from "../../../lib/alert";
 
@@ -197,6 +201,61 @@ export default function AdminScreen() {
   const [deletingQuestionId, setDeletingQuestionId] = useState<string | null>(null);
   const [categoryFilter, setCategoryFilter] = useState<CategoryFilterId>("all");
   const questionDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // ── Vorschläge (community question submissions) ─────────────
+  // Lives inside the "questions" section (not its own top-level Section)
+  // specifically so a just-approved submission can be prepended straight
+  // into `questions` above — "the question appears immediately in the
+  // list below" only works if both lists are on screen together.
+  const [pendingSubmissions, setPendingSubmissions] = useState<PendingSubmission[]>([]);
+  const [submissionsLoading, setSubmissionsLoading] = useState(true);
+  const [approveModal, setApproveModal] = useState<{ id: string; showAuthor: boolean } | null>(null);
+  const [approveBusy, setApproveBusy] = useState(false);
+  const [rejectModal, setRejectModal] = useState<{ id: string; note: string } | null>(null);
+  const [rejectBusy, setRejectBusy] = useState(false);
+
+  const loadSubmissions = async () => {
+    setSubmissionsLoading(true);
+    try {
+      const rows = await submissionsApi.getPending();
+      setPendingSubmissions(rows);
+    } catch {
+      setPendingSubmissions([]);
+    } finally {
+      setSubmissionsLoading(false);
+    }
+  };
+
+  useEffect(() => { loadSubmissions(); }, []);
+
+  const handleApproveConfirm = async () => {
+    if (!approveModal) return;
+    setApproveBusy(true);
+    try {
+      const newQuestion = await submissionsApi.approve(approveModal.id, approveModal.showAuthor);
+      setPendingSubmissions((prev) => prev.filter((s) => s.id !== approveModal.id));
+      setQuestions((prev) => [{ ...newQuestion, is_active: newQuestion.is_active } as AdminQuestion, ...prev]);
+      setApproveModal(null);
+    } catch {
+      showAlert("", t.admin.approveFailedMsg);
+    } finally {
+      setApproveBusy(false);
+    }
+  };
+
+  const handleRejectConfirm = async () => {
+    if (!rejectModal) return;
+    setRejectBusy(true);
+    try {
+      await submissionsApi.reject(rejectModal.id, rejectModal.note.trim());
+      setPendingSubmissions((prev) => prev.filter((s) => s.id !== rejectModal.id));
+      setRejectModal(null);
+    } catch {
+      showAlert("", t.admin.rejectFailedMsg);
+    } finally {
+      setRejectBusy(false);
+    }
+  };
   const langKey = lang.toLowerCase() as "de" | "ar" | "en";
 
   // "Alle" first, then every real Arena (skipping "mixed" — a client-only
@@ -613,6 +672,97 @@ export default function AdminScreen() {
         {/* ── Alle Fragen ── */}
         {section === "questions" && (
           <View>
+            {/* ── Vorschläge (community submissions) ── */}
+            <View style={styles.submissionsCard}>
+              <View style={[styles.submissionsHeader, flexRow(isRtl)]}>
+                <Text style={[styles.dailyTitle, isRtl && styles.rtl]}>{t.admin.submissionsTitle}</Text>
+                {pendingSubmissions.length > 0 && (
+                  <View style={styles.submissionsBadge}>
+                    <Text style={styles.submissionsBadgeTxt}>{pendingSubmissions.length}</Text>
+                  </View>
+                )}
+              </View>
+
+              {submissionsLoading ? (
+                <ActivityIndicator size="small" color={Colors.accent} style={styles.spinner} />
+              ) : pendingSubmissions.length === 0 ? (
+                <Text style={[styles.emptyTxt, isRtl && styles.rtl]}>{t.admin.submissionsEmpty}</Text>
+              ) : (
+                pendingSubmissions.map((sub) => {
+                  const companion = sub.dominant_style ? companionForStyle(sub.dominant_style as StyleKey) : null;
+                  const companionStage = stageForStyleCount(sub.dominant_style_count ?? 0);
+                  const badge = categoryBadge(sub.category);
+                  const dateLabel = new Date(sub.created_at).toLocaleDateString(
+                    lang === "AR" ? "ar" : lang === "EN" ? "en" : "de",
+                    { day: "2-digit", month: "short", year: "numeric" }
+                  );
+                  return (
+                    <View key={sub.id} style={styles.submissionCard}>
+                      <View style={[styles.submissionSubmitterRow, flexRow(isRtl)]}>
+                        <Avatar uri={sub.avatar_url} label={sub.username} size={28} />
+                        <Text style={styles.submissionUsername} numberOfLines={1}>@{sub.username}</Text>
+                        <View style={styles.submissionCompanionWrap} pointerEvents="none">
+                          {companion ? (
+                            <Companion type={companion.id} stage={companionStage} size={26} />
+                          ) : (
+                            <CompanionEgg size={26} />
+                          )}
+                        </View>
+                      </View>
+
+                      <View style={styles.langStack}>
+                        <View style={styles.langRow}>
+                          <Text style={styles.langFlag}>🇩🇪</Text>
+                          <Text style={styles.langTxt}>{sub.text_de}</Text>
+                        </View>
+                        <View style={[styles.langRow, styles.langRowRtl]}>
+                          <Text style={styles.langFlag}>🇸🇦</Text>
+                          <Text style={[styles.langTxt, styles.rtl, !sub.text_ar && styles.langTxtMuted]}>
+                            {sub.text_ar ?? "—"}
+                          </Text>
+                        </View>
+                        <View style={styles.langRow}>
+                          <Text style={styles.langFlag}>🇬🇧</Text>
+                          <Text style={[styles.langTxt, !sub.text_en && styles.langTxtMuted]}>
+                            {sub.text_en ?? "—"}
+                          </Text>
+                        </View>
+                      </View>
+
+                      {badge && (
+                        <View style={[styles.tagRow, flexRow(isRtl)]}>
+                          <View style={[styles.tag, { backgroundColor: badge.colors[0] + "33", borderColor: badge.colors[0] }]}>
+                            <Text style={[styles.tagTxt, { color: badge.colors[1] }]}>{badge.label}</Text>
+                          </View>
+                        </View>
+                      )}
+
+                      <Text style={[styles.submissionReasonLabel, isRtl && styles.rtl]}>{t.admin.submissionReasonLabel}</Text>
+                      <Text style={[styles.submissionReasonTxt, isRtl && styles.rtl]}>{sub.reason}</Text>
+                      <Text style={[styles.submissionDate, isRtl && styles.rtl]}>{t.admin.submissionSubmittedLabel(dateLabel)}</Text>
+
+                      <View style={[styles.submissionActionRow, flexRow(isRtl)]}>
+                        <TouchableOpacity
+                          style={styles.approveBtn}
+                          onPress={() => setApproveModal({ id: sub.id, showAuthor: sub.show_author })}
+                          activeOpacity={0.85}
+                        >
+                          <Text style={styles.approveBtnTxt}>{t.admin.approveBtn}</Text>
+                        </TouchableOpacity>
+                        <TouchableOpacity
+                          style={styles.rejectBtn}
+                          onPress={() => setRejectModal({ id: sub.id, note: "" })}
+                          activeOpacity={0.85}
+                        >
+                          <Text style={styles.rejectBtnTxt}>{t.admin.rejectBtn}</Text>
+                        </TouchableOpacity>
+                      </View>
+                    </View>
+                  );
+                })
+              )}
+            </View>
+
             {/* ── Tagesfragen (3 daily slots) ── */}
             <View style={styles.dailyCard}>
               <View style={[styles.dailyHeader, flexRow(isRtl)]}>
@@ -955,6 +1105,61 @@ export default function AdminScreen() {
           </View>
         )}
       </ScrollView>
+
+      {/* ── Approve submission: confirm show_author ── */}
+      <Modal visible={!!approveModal} transparent animationType="fade" onRequestClose={() => setApproveModal(null)}>
+        <View style={styles.modalOverlay}>
+          <View style={styles.modalCard}>
+            <Text style={[styles.modalTitle, isRtl && styles.rtl]}>{t.admin.approveConfirmTitle}</Text>
+            <View style={[styles.toggleRow, flexRow(isRtl)]}>
+              <Text style={[styles.toggleLabel, isRtl && styles.rtl]}>{t.admin.approveShowAuthorLabel}</Text>
+              <Switch
+                value={approveModal?.showAuthor ?? true}
+                onValueChange={(v) => setApproveModal((prev) => (prev ? { ...prev, showAuthor: v } : prev))}
+                trackColor={{ false: Colors.border, true: Colors.accent }}
+                thumbColor="#fff"
+              />
+            </View>
+            <View style={[styles.modalBtnRow, flexRow(isRtl)]}>
+              <TouchableOpacity style={styles.modalCancelBtn} onPress={() => setApproveModal(null)} activeOpacity={0.8} disabled={approveBusy}>
+                <Text style={styles.modalCancelTxt}>{t.admin.cancel}</Text>
+              </TouchableOpacity>
+              <TouchableOpacity style={styles.approveBtn} onPress={handleApproveConfirm} activeOpacity={0.85} disabled={approveBusy}>
+                {approveBusy
+                  ? <ActivityIndicator size="small" color="#fff" />
+                  : <Text style={styles.approveBtnTxt}>{t.admin.approveConfirmBtn}</Text>}
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
+
+      {/* ── Reject submission: admin note ── */}
+      <Modal visible={!!rejectModal} transparent animationType="fade" onRequestClose={() => setRejectModal(null)}>
+        <View style={styles.modalOverlay}>
+          <View style={styles.modalCard}>
+            <Text style={[styles.modalTitle, isRtl && styles.rtl]}>{t.admin.rejectPromptTitle}</Text>
+            <TextInput
+              style={[styles.input, isRtl && styles.rtl]}
+              placeholder={t.admin.rejectNotePlaceholder}
+              placeholderTextColor={Colors.muted}
+              value={rejectModal?.note ?? ""}
+              onChangeText={(v) => setRejectModal((prev) => (prev ? { ...prev, note: v } : prev))}
+              maxLength={200}
+            />
+            <View style={[styles.modalBtnRow, flexRow(isRtl)]}>
+              <TouchableOpacity style={styles.modalCancelBtn} onPress={() => setRejectModal(null)} activeOpacity={0.8} disabled={rejectBusy}>
+                <Text style={styles.modalCancelTxt}>{t.admin.cancel}</Text>
+              </TouchableOpacity>
+              <TouchableOpacity style={styles.rejectBtn} onPress={handleRejectConfirm} activeOpacity={0.85} disabled={rejectBusy}>
+                {rejectBusy
+                  ? <ActivityIndicator size="small" color="#fff" />
+                  : <Text style={styles.rejectBtnTxt}>{t.admin.rejectConfirmBtn}</Text>}
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
     </KeyboardAvoidingView>
   );
 }
@@ -1003,6 +1208,50 @@ const styles = StyleSheet.create({
   confirmDailyBtn: { backgroundColor: Colors.accent, borderRadius: BorderRadius.md, paddingVertical: 12, alignItems: "center" },
   confirmDailyBtnDisabled: { backgroundColor: Colors.border },
   confirmDailyBtnTxt: { ...Typography.button, color: "#fff", fontWeight: "800" },
+
+  submissionsCard: {
+    backgroundColor: Colors.surface,
+    borderRadius: BorderRadius.lg,
+    borderWidth: 1,
+    borderColor: Colors.border,
+    padding: Spacing.md,
+    gap: Spacing.sm,
+    marginBottom: Spacing.md,
+  },
+  submissionsHeader: { alignItems: "center", justifyContent: "space-between", gap: Spacing.xs },
+  submissionsBadge: {
+    minWidth: 22, height: 22, borderRadius: BorderRadius.full,
+    backgroundColor: Colors.red, alignItems: "center", justifyContent: "center", paddingHorizontal: 6,
+  },
+  submissionsBadgeTxt: { fontSize: 11, fontWeight: "800", color: "#fff" },
+  submissionCard: {
+    backgroundColor: Colors.surfaceHigh,
+    borderRadius: BorderRadius.md,
+    borderWidth: 1,
+    borderColor: Colors.border,
+    padding: Spacing.sm,
+    gap: 6,
+  },
+  submissionSubmitterRow: { alignItems: "center", gap: Spacing.xs },
+  submissionUsername: { ...Typography.caption, color: Colors.text, fontWeight: "700", flex: 1 },
+  submissionCompanionWrap: { width: 26, height: 26 },
+  submissionReasonLabel: { ...Typography.label, color: Colors.muted, textTransform: "uppercase", letterSpacing: 1, marginTop: 2 },
+  submissionReasonTxt: { ...Typography.caption, color: Colors.sub, lineHeight: 17 },
+  submissionDate: { ...Typography.label, color: Colors.muted, marginTop: 2 },
+  submissionActionRow: { gap: Spacing.sm, marginTop: 4 },
+  approveBtn: { flex: 1, backgroundColor: Colors.green, borderRadius: BorderRadius.md, paddingVertical: 10, alignItems: "center" },
+  approveBtnTxt: { ...Typography.caption, color: "#fff", fontWeight: "800" },
+  rejectBtn: { flex: 1, backgroundColor: Colors.redDim, borderWidth: 1, borderColor: Colors.red + "66", borderRadius: BorderRadius.md, paddingVertical: 10, alignItems: "center" },
+  rejectBtnTxt: { ...Typography.caption, color: Colors.red, fontWeight: "800" },
+
+  modalOverlay: { flex: 1, backgroundColor: "rgba(0,0,0,0.7)", alignItems: "center", justifyContent: "center", padding: Spacing.lg },
+  modalCard: { width: "100%", maxWidth: 400, backgroundColor: Colors.bg, borderRadius: BorderRadius.xl, borderWidth: 1, borderColor: Colors.border, padding: Spacing.lg, gap: Spacing.md },
+  modalTitle: { ...Typography.h3, color: Colors.text },
+  modalBtnRow: { gap: Spacing.sm, marginTop: Spacing.xs },
+  modalCancelBtn: { flex: 1, backgroundColor: Colors.surface, borderWidth: 1, borderColor: Colors.border, borderRadius: BorderRadius.md, paddingVertical: 10, alignItems: "center" },
+  modalCancelTxt: { ...Typography.caption, color: Colors.sub, fontWeight: "700" },
+  toggleRow: { alignItems: "center", justifyContent: "space-between", gap: Spacing.md },
+  toggleLabel: { ...Typography.body, color: Colors.text, fontWeight: "600", flex: 1 },
 
   input: {
     ...Typography.body,

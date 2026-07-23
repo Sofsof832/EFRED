@@ -162,6 +162,7 @@ export default function PartyScreen() {
   const [input,      setInput]      = useState("");
   const [timeLeft,   setTimeLeft]   = useState(ANSWER_TIME);
   const [questionText, setQuestionText] = useState("");
+  const [questionCredit, setQuestionCredit] = useState<{ userId: string; username: string } | null>(null);
   const [roundResult, setRoundResult] = useState<RoundResult | null>(null);
   const [revealStage, setRevealStage] = useState<RevealStage>("done");
   const [countdownNum, setCountdownNum] = useState(3);
@@ -257,7 +258,7 @@ export default function PartyScreen() {
   // ── Fetch the room's current question text whenever it changes ──
   useEffect(() => {
     let cancelled = false;
-    if (!room?.question_id) { setQuestionText(t.party.question); return; }
+    if (!room?.question_id) { setQuestionText(t.party.question); setQuestionCredit(null); return; }
     (async () => {
       try {
         const q = await questionsApi.getById(room.question_id!);
@@ -268,8 +269,13 @@ export default function PartyScreen() {
           : lang === "EN" ? (q.text_en ?? q.text_de)
           : q.text_de;
         setQuestionText(text ?? t.party.question);
+        setQuestionCredit(
+          q?.show_author && q?.submitted_by_user_id && q?.submitter?.username
+            ? { userId: q.submitted_by_user_id as string, username: q.submitter.username as string }
+            : null
+        );
       } catch {
-        if (!cancelled) setQuestionText(t.party.question);
+        if (!cancelled) { setQuestionText(t.party.question); setQuestionCredit(null); }
       }
     })();
     return () => { cancelled = true; };
@@ -1234,6 +1240,16 @@ export default function PartyScreen() {
               <View style={styles.accentBar} />
               <Text style={[styles.qLabel, isRtl && styles.rtl]}>{t.party.partyRound}</Text>
               <Text style={[styles.qText, isRtl && styles.rtl]}>{questionText}</Text>
+              {questionCredit && (
+                <TouchableOpacity
+                  onPress={() => router.push(`/player/${questionCredit.userId}`)}
+                  activeOpacity={0.7}
+                >
+                  <Text style={[styles.questionCredit, isRtl && styles.rtl]}>
+                    {t.questionCredit.by(questionCredit.username)}
+                  </Text>
+                </TouchableOpacity>
+              )}
             </View>
           )}
 
@@ -1816,6 +1832,7 @@ const styles = StyleSheet.create({
   accentBar:    { position: "absolute", top: 0, left: 0, right: 0, height: 3, backgroundColor: Colors.accent },
   qLabel:       { ...Typography.label, color: Colors.accent, textTransform: "uppercase", letterSpacing: 1.5, marginBottom: Spacing.sm, marginTop: 2 },
   qText:        { fontSize: 20, fontWeight: "700", color: Colors.text, lineHeight: 28 },
+  questionCredit: { ...Typography.caption, color: Colors.accent, fontWeight: "700", marginTop: 6 },
 
   styleGrid:     { flexDirection: "row", flexWrap: "wrap", gap: 8, marginBottom: Spacing.md },
   styleCard:     { width: "47.5%", backgroundColor: Colors.surface, borderRadius: BorderRadius.lg, paddingVertical: 12, paddingHorizontal: 12, alignItems: "center", borderWidth: 1, borderColor: Colors.border, gap: 4 },

@@ -16,7 +16,7 @@ import { flexRow } from "../lib/rtl";
 import { social } from "../lib/supabase";
 import { Avatar } from "../components/Avatar";
 import { Companion, CompanionEgg } from "../components/Companion";
-import { companionForStyle, stageForLevel } from "../lib/companions";
+import { companionForStyle, stageForStyleCount } from "../lib/companions";
 import { rankForLevel } from "../lib/ranks";
 
 interface LeaderboardRow {
@@ -26,6 +26,11 @@ interface LeaderboardRow {
   level: number;
   total_xp: number;
   dominant_style: string | null;
+  // How many answers this player has in their own dominant_style — drives
+  // that companion's own progression stage (stageForStyleCount), not the
+  // player's overall level. See get_friends_leaderboard in
+  // supabase/sql/leaderboard.sql.
+  dominant_style_count: number;
 }
 
 const MEDALS = ["🥇", "🥈", "🥉"];
@@ -97,7 +102,7 @@ export default function LeaderboardScreen() {
           {rows.map((row, i) => {
             const isMe = row.user_id === currentUser?.id;
             const companion = row.dominant_style ? companionForStyle(row.dominant_style as StyleKey) : null;
-            const companionStage = stageForLevel(row.level);
+            const companionStage = stageForStyleCount(row.dominant_style_count ?? 0);
             return (
               <View key={row.user_id} style={[styles.row, flexRow(isRtl), isMe && styles.rowMine]}>
                 <View style={styles.rankWrap}>

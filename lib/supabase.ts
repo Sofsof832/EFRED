@@ -199,9 +199,17 @@ export const auth = {
 
 export const questions = {
   // Party rooms only store question_id on the room row — this resolves
-  // the actual text once a room's current question changes.
+  // the actual text once a room's current question changes. Embeds the
+  // submitter's username (via the submitted_by_user_id FK — null for
+  // every non-community question, which PostgREST embeds as a null
+  // `submitter` rather than an error) so party.tsx can show the "💡 von
+  // @username" credit line without a second round trip.
   getById: async (id: string) => {
-    const { data, error } = await supabase.from("questions").select("*").eq("id", id).maybeSingle();
+    const { data, error } = await supabase
+      .from("questions")
+      .select("*, submitter:submitted_by_user_id(username)")
+      .eq("id", id)
+      .maybeSingle();
     if (error) throw error;
     return data;
   },
@@ -214,17 +222,23 @@ export const questions = {
   // through in order. An empty array (not an error) is a valid, expected
   // outcome when the admin hasn't confirmed today's questions yet —
   // caller shows a "coming soon" state, never a random fallback.
+  // submitter: same embedded-username join as getById above, for the
+  // Heute screen's "💡 von @username" credit line.
   getDaily: async () => {
     const today = new Date().toISOString().split("T")[0];
     const { data, error } = await supabase
       .from("questions")
-      .select("*")
+      .select("*, submitter:submitted_by_user_id(username)")
       .eq("is_daily", true)
       .eq("daily_date", today)
       .not("daily_slot", "is", null)
       .order("daily_slot", { ascending: true });
     if (error) throw error;
-    return (data ?? []) as { id: string; text_de: string; text_ar: string; text_en: string | null; daily_slot: number }[];
+    return (data ?? []) as {
+      id: string; text_de: string; text_ar: string; text_en: string | null; daily_slot: number;
+      submitted_by_user_id: string | null; show_author: boolean;
+      submitter: { username: string } | null;
+    }[];
   },
 
   getByTier: async (tier: string, limit = 5) => {
@@ -900,6 +914,7 @@ export const social = {
       level: number;
       total_xp: number;
       dominant_style: string | null;
+      dominant_style_count: number;
     }[];
   },
 };
@@ -1107,5 +1122,120 @@ export const reactions = {
     const { data, error } = await supabase.rpc("get_answer_reactions", { p_answer_id: answerId });
     if (error) throw error;
     return (data ?? []) as { emoji: string; count: number; reacted_by_me: boolean }[];
+  },
+};
+
+// ── QUESTION SUBMISSIONS ────────────────────────────────────────
+// Community question submissions — app/submit-question.tsx (create),
+// app/(tabs)/admin/index.tsx's "💡 Vorschläge" section (review). See
+// supabase/sql/question_submissions.sql.
+export interface PendingSubmission {
+  id: string;
+  user_id: string;
+  text_de: string;
+  text_ar: string | null;
+  text_en: string | null;
+  category: string;
+  reason: string;
+  show_author: boolean;
+  created_at: string;
+  username: string;
+  avatar_url: string | null;
+  level: number;
+  dominant_style: string | null;
+  dominant_style_count: number;
+}
+
+export interface ApprovedQuestion {
+  id: string;
+  text_de: string;
+  text_ar: string;
+  text_en: string | null;
+  category: string;
+  tier: string;
+  is_active: boolean;
+}
+
+export const submissions = {
+  submit: async (fields: {
+    text_de: string;
+    text_ar: string;
+    text_en: string;
+    category: string;
+    reason: string;
+    show_author: boolean;
+  }): Promise<string> => {
+    const { data, error } = await supabase.rpc("submit_question", {
+      p_text_de: fields.text_de,
+      p_text_ar: fields.text_ar,
+      p_text_en: fields.text_en,
+      p_category: fields.category,
+      p_reason: fields.reason,
+      p_show_author: fields.show_author,
+    });
+    if (error) throw error;
+    return data as string;
+  },
+
+  // Client-side pre-check for the submit screen's "max 3 pending" gate —
+  // a UX nicety, not the enforcement boundary; submit_question re-checks
+  // this itself server-side regardless (see question_submissions.sql).
+  // Plain filtered select under the "select own" RLS policy, no RPC needed.
+  getMyPendingCount: async (): Promise<number> => {
+    const { data: { user } } = await supabase.auth.getUser();
+    if (!user) return 0;
+    const { count, error } = await supabase
+      .from("question_submissions")
+      .select("id", { count: "exact", head: true })
+      .eq("user_id", user.id)
+      .eq("status", "pending");
+    if (error) throw error;
+    return count ?? 0;
+  },
+
+  // Admin-only — see get_pending_submissions in question_submissions.sql.
+  getPending: async (): Promise<PendingSubmission[]> => {
+    const { data, error } = await supabase.rpc("get_pending_submissions");
+    if (error) throw error;
+    return (data ?? []) as PendingSubmission[];
+  },
+
+  // Returns the newly created questions row so the admin panel can
+  // prepend it into the already-loaded "Alle Fragen" list immediately,
+  // with no extra fetch.
+  approve: async (submissionId: string, showAuthor: boolean): Promise<ApprovedQuestion> => {
+    const { data, error } = await supabase.rpc("admin_approve_submission", {
+      submission_id: submissionId,
+      p_show_author: showAuthor,
+    });
+    if (error) throw error;
+    const row = (data as ApprovedQuestion[] | null)?.[0];
+    if (!row) throw new Error("admin_approve_submission returned no row");
+    return row;
+  },
+
+  reject: async (submissionId: string, note: string): Promise<void> => {
+    const { error } = await supabase.rpc("admin_reject_submission", { submission_id: submissionId, note });
+    if (error) throw error;
+  },
+
+  // Best-effort nudge to every admin's device — see
+  // supabase/functions/notify-admin-submission/index.ts. Never throws:
+  // callers (app/submit-question.tsx) fire this right after a successful
+  // submit and shouldn't have the submission itself fail just because a
+  // push notification didn't go out.
+  notifyAdmins: async (submissionId: string): Promise<void> => {
+    try {
+      const session = await supabase.auth.getSession();
+      const token = session.data.session?.access_token;
+      const url = `${SUPABASE_URL}/functions/v1/notify-admin-submission`;
+      await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ submission_id: submissionId }),
+      });
+    } catch (err) {
+      console.error("[submissions.notifyAdmins] failed (non-fatal):", err);
+    }
   },
 };

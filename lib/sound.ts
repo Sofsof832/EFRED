@@ -54,7 +54,7 @@ async function getSound(name: SoundName): Promise<Audio.Sound | null> {
     return sound;
   } catch (err) {
     failed.add(name);
-    console.log(`[sound] "${name}" not available yet (add a real assets/sounds/${name}.mp3) —`, err);
+    console.error(`[sound] "${name}" failed to load —`, err);
     return null;
   }
 }
@@ -68,6 +68,6 @@ export async function playSound(name: SoundName): Promise<void> {
     await sound.setPositionAsync(0);
     await sound.playAsync();
   } catch (err) {
-    console.log(`[sound] playSound("${name}") failed:`, err);
+    console.error(`[sound] playSound("${name}") failed:`, err);
   }
 }
