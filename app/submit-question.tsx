@@ -33,7 +33,10 @@ const REASON_MAX = 200;
 
 // "mixed" is a client-only sentinel (see lib/arenas.ts) — never a real
 // questions.category value, so it can't be a submission's category either.
-const PICKABLE_ARENAS = ARENAS.filter((a) => a.id !== "mixed");
+// "community" is likewise excluded here: it's assigned only by
+// admin_approve_submission at approval time (see
+// supabase/sql/question_submissions.sql), never a submitter's own choice.
+const PICKABLE_ARENAS = ARENAS.filter((a) => a.id !== "mixed" && a.id !== "community");
 
 type Phase = "checking" | "form" | "success" | "limitReached";
 

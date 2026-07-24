@@ -114,6 +114,7 @@ export default function AdminScreen() {
   const isRtl = lang === "AR";
   const currentUser = useAuthStore((s) => s.user);
   const clearAnsweredQuestionIds = useAuthStore((s) => s.clearAnsweredQuestionIds);
+  const removeAnsweredQuestionIds = useAuthStore((s) => s.removeAnsweredQuestionIds);
 
   const [section, setSection] = useState<Section>("questions");
 
@@ -187,6 +188,42 @@ export default function AdminScreen() {
     } finally {
       setConfirmingDaily(false);
     }
+  };
+
+  // ── "🔄 Neue Runde starten" ──────────────────────────────────
+  // Unblocks testing: lets the admin re-answer today's 3 daily questions
+  // without waiting for the next calendar day. Narrower than "Meine
+  // Antworten löschen" (self tab below) — only clears the admin's own
+  // answers for TODAY'S 3 confirmed daily-slot question ids, both in the
+  // DB (admin_reset_daily_answers) and this device's local
+  // answeredQuestionIds cache, leaving every other answer (bonus rounds,
+  // past days) untouched. Only enabled once dailyConfirmedToday is true —
+  // resetting staged-but-unconfirmed slots wouldn't affect what Home/Heute
+  // actually serves anyway.
+  const [resettingDaily, setResettingDaily] = useState(false);
+  const handleResetDailyRound = () => {
+    if (!currentUser || !dailyConfirmedToday || resettingDaily) return;
+    const todaysQuestionIds = dailySlots.filter((q): q is DailyQuestion => q !== null).map((q) => q.id);
+    confirmAlert({
+      title: t.admin.resetDailyConfirmTitle,
+      message: t.admin.resetDailyConfirmMsg,
+      confirmLabel: t.admin.resetDailyBtn,
+      cancelLabel: t.admin.cancel,
+      destructive: true,
+      onConfirm: async () => {
+        setResettingDaily(true);
+        try {
+          await admin.resetDailyAnswers(todaysQuestionIds);
+          removeAnsweredQuestionIds(todaysQuestionIds);
+          showAlert("", t.admin.resetDailySuccessMsg);
+        } catch (err: any) {
+          console.error("[Admin] resetDailyAnswers failed:", err);
+          showAlert("Fehler", err?.message ?? t.admin.resetDailyFailedMsg);
+        } finally {
+          setResettingDaily(false);
+        }
+      },
+    });
   };
 
   // ── Alle Fragen ──────────────────────────────────────────────
@@ -869,6 +906,24 @@ export default function AdminScreen() {
                   </TouchableOpacity>
                 </View>
               )}
+
+              {!dailyLoading && (
+                <View style={styles.resetDailyRow}>
+                  <TouchableOpacity
+                    style={[styles.resetDailyBtn, !dailyConfirmedToday && styles.resetDailyBtnDisabled]}
+                    onPress={handleResetDailyRound}
+                    disabled={!dailyConfirmedToday || resettingDaily}
+                    activeOpacity={0.85}
+                  >
+                    {resettingDaily
+                      ? <ActivityIndicator size="small" color={Colors.accent} />
+                      : <Text style={styles.resetDailyBtnTxt}>{t.admin.resetDailyBtn}</Text>}
+                  </TouchableOpacity>
+                  {!dailyConfirmedToday && (
+                    <Text style={[styles.hint, isRtl && styles.rtl]}>{t.admin.resetDailyDisabledHint}</Text>
+                  )}
+                </View>
+              )}
             </View>
 
             <TextInput
@@ -1208,6 +1263,11 @@ const styles = StyleSheet.create({
   confirmDailyBtn: { backgroundColor: Colors.accent, borderRadius: BorderRadius.md, paddingVertical: 12, alignItems: "center" },
   confirmDailyBtnDisabled: { backgroundColor: Colors.border },
   confirmDailyBtnTxt: { ...Typography.button, color: "#fff", fontWeight: "800" },
+
+  resetDailyRow: { gap: Spacing.xs, marginTop: Spacing.sm },
+  resetDailyBtn: { backgroundColor: Colors.accentDim, borderRadius: BorderRadius.md, paddingVertical: 10, alignItems: "center", borderWidth: 1, borderColor: Colors.accent + "55" },
+  resetDailyBtnDisabled: { opacity: 0.4 },
+  resetDailyBtnTxt: { ...Typography.button, color: Colors.accent },
 
   submissionsCard: {
     backgroundColor: Colors.surface,

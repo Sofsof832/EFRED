@@ -177,6 +177,7 @@ interface Translations {
     deleteAccountCancelBtn: string;
     deleteAccountFailedMsg: string;
     submitQuestionBtn: string;
+    settingsSectionTitle: string;
   };
   player: {
     levelLabel: string;
@@ -329,6 +330,12 @@ interface Translations {
     confirmDailyFailedMsg: string;
     confirmedForDate: (date: string) => string;
     notConfirmedYet: string;
+    resetDailyBtn: string;
+    resetDailyDisabledHint: string;
+    resetDailyConfirmTitle: string;
+    resetDailyConfirmMsg: string;
+    resetDailySuccessMsg: string;
+    resetDailyFailedMsg: string;
     searchUserPlaceholder: string;
     noUsers: string;
     statXp: string;
@@ -560,6 +567,7 @@ export const translations: Record<Lang, Translations> = {
       deleteAccountCancelBtn:    "Abbrechen",
       deleteAccountFailedMsg:    "Konto konnte nicht gelöscht werden. Bitte versuch es erneut.",
       submitQuestionBtn:         "💡 Frage vorschlagen",
+      settingsSectionTitle:      "⚙️ Einstellungen",
     },
     player: {
       levelLabel:    "Level",
@@ -717,6 +725,12 @@ export const translations: Record<Lang, Translations> = {
       confirmDailyFailedMsg:       "Bestätigen fehlgeschlagen.",
       confirmedForDate:            (date) => `✅ Bestätigt für heute (${date})`,
       notConfirmedYet:             "Noch nicht bestätigt für heute.",
+      resetDailyBtn:               "🔄 Neue Runde starten",
+      resetDailyDisabledHint:      "Erst verfügbar, wenn die 3 Tagesfragen für heute bestätigt sind.",
+      resetDailyConfirmTitle:      "Neue Runde starten?",
+      resetDailyConfirmMsg:        "Deine Antworten auf die 3 heutigen Tagesfragen werden gelöscht (lokal und in der Datenbank), damit du sie zum Testen erneut beantworten kannst. Andere Antworten bleiben unberührt.",
+      resetDailySuccessMsg:        "Neue Runde gestartet — die Tagesfragen sind wieder beantwortbar.",
+      resetDailyFailedMsg:         "Neue Runde konnte nicht gestartet werden.",
       searchUserPlaceholder:       "Nutzername suchen…",
       noUsers:                     "Keine Nutzer gefunden.",
       statXp:                      "XP",
@@ -947,6 +961,7 @@ export const translations: Record<Lang, Translations> = {
       deleteAccountCancelBtn:    "إلغاء",
       deleteAccountFailedMsg:    "تعذر حذف الحساب. حاول مرة أخرى.",
       submitQuestionBtn:         "💡 اقترح سؤالاً",
+      settingsSectionTitle:      "⚙️ الإعدادات",
     },
     player: {
       levelLabel:    "المستوى",
@@ -1104,6 +1119,12 @@ export const translations: Record<Lang, Translations> = {
       confirmDailyFailedMsg:       "فشل التأكيد.",
       confirmedForDate:            (date) => `✅ مؤكدة لليوم (${date})`,
       notConfirmedYet:             "لم يتم التأكيد لليوم بعد.",
+      resetDailyBtn:               "🔄 بدء جولة جديدة",
+      resetDailyDisabledHint:      "يتوفر فقط بعد تأكيد أسئلة اليوم الثلاثة.",
+      resetDailyConfirmTitle:      "بدء جولة جديدة؟",
+      resetDailyConfirmMsg:        "سيتم حذف إجاباتك على أسئلة اليوم الثلاثة (محليًا ومن قاعدة البيانات) حتى تتمكن من الإجابة عليها مجددًا للاختبار. الإجابات الأخرى لن تتأثر.",
+      resetDailySuccessMsg:        "تم بدء جولة جديدة — يمكن الإجابة على أسئلة اليوم مجددًا.",
+      resetDailyFailedMsg:         "تعذر بدء جولة جديدة.",
       searchUserPlaceholder:       "ابحث عن اسم مستخدم…",
       noUsers:                     "لا يوجد مستخدمون.",
       statXp:                      "XP",
@@ -1334,6 +1355,7 @@ export const translations: Record<Lang, Translations> = {
       deleteAccountCancelBtn:    "Cancel",
       deleteAccountFailedMsg:    "Failed to delete account. Please try again.",
       submitQuestionBtn:         "💡 Suggest a question",
+      settingsSectionTitle:      "⚙️ Settings",
     },
     player: {
       levelLabel:    "Level",
@@ -1491,6 +1513,12 @@ export const translations: Record<Lang, Translations> = {
       confirmDailyFailedMsg:       "Confirm failed.",
       confirmedForDate:            (date) => `✅ Confirmed for today (${date})`,
       notConfirmedYet:             "Not confirmed for today yet.",
+      resetDailyBtn:               "🔄 Start new round",
+      resetDailyDisabledHint:      "Only available once today's 3 daily questions are confirmed.",
+      resetDailyConfirmTitle:      "Start a new round?",
+      resetDailyConfirmMsg:        "Your answers to today's 3 daily questions will be deleted (locally and in the database) so you can answer them again for testing. Other answers stay untouched.",
+      resetDailySuccessMsg:        "New round started — today's daily questions are answerable again.",
+      resetDailyFailedMsg:         "Couldn't start a new round.",
       searchUserPlaceholder:       "Search username…",
       noUsers:                     "No users found.",
       statXp:                      "XP",

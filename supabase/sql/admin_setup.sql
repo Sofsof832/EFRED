@@ -121,6 +121,33 @@ revoke all on function public.admin_delete_user_answers(uuid) from public;
 grant execute on function public.admin_delete_user_answers(uuid) to authenticated;
 
 -- ============================================================
+-- admin_reset_daily_answers: hard-deletes the CALLING admin's own answer
+-- rows for a specific set of question ids — today's 3 confirmed daily
+-- questions, per "🔄 Neue Runde starten" in app/(tabs)/admin/index.tsx.
+-- Narrower than admin_delete_user_answers above (which wipes every answer
+-- a target user has ever given): this only clears the 3 daily-question
+-- rows so an admin can re-answer today's round for testing without losing
+-- unrelated answer history and without waiting for the next calendar day.
+-- Always scoped to auth.uid() — no target_user_id param, since this is
+-- only ever the calling admin resetting their own test run, never used
+-- against another user's answers.
+-- ============================================================
+create or replace function public.admin_reset_daily_answers(question_ids uuid[])
+returns void language plpgsql security definer
+set search_path = public, pg_temp
+as $$
+begin
+  if not public.is_admin() then
+    raise exception 'Forbidden: admin only';
+  end if;
+  delete from public.answers where user_id = auth.uid() and question_id = any(question_ids);
+end;
+$$;
+
+revoke all on function public.admin_reset_daily_answers(uuid[]) from public;
+grant execute on function public.admin_reset_daily_answers(uuid[]) to authenticated;
+
+-- ============================================================
 -- SET ADMIN — fill in the 3 real emails and run this block yourself.
 --
 -- The literal line as requested:

@@ -608,7 +608,21 @@ export default function HomeScreen() {
           setDailyQuestions(dailyRows);
           setDailyIndex(startIndex);
           setSupaQuestion(dailyRows[startIndex]);
-          await enterQuestion(dailyRows[startIndex].id);
+          const entered = await enterQuestion(dailyRows[startIndex].id);
+          // Bug fix (2026-07-24): when resuming with all 3 already
+          // answered, enterQuestion still picks "voting" vs "results" via
+          // hasVotable (whether the last question has any other player's
+          // answer to vote on) — so resuming after other players had
+          // answered question 3 landed back on a voting screen instead of
+          // the end-of-day results, silently hiding the !hasMoreDaily
+          // CliffhangerCard behind an extra "skip voting" tap the player
+          // had no reason to expect. Resuming with nothing left to answer
+          // means the intent is the end-of-day state, full stop — force
+          // it regardless of hasVotable. (Guarded on `entered`: if
+          // enterQuestion returned false — e.g. the answer row was deleted
+          // server-side — it already fell through to the normal
+          // style-phase flow and phase must stay whatever that set.)
+          if (firstUnanswered === -1 && entered) setPhase("results");
           // "On app open" reminder resync — not awaited (and given its own
           // catch, isolated from the surrounding try/catch) so a
           // notification-scheduling hiccup can never look like the daily

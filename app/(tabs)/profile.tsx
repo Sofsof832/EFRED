@@ -16,8 +16,8 @@ import {
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
 import * as ImagePicker from "expo-image-picker";
-import { Colors, Spacing, Typography, BorderRadius, type StyleKey } from "../../constants/design";
-import { auth, supabase, social, answers as answersApi } from "../../lib/supabase";
+import { Colors, Spacing, Typography, BorderRadius } from "../../constants/design";
+import { auth, supabase, social } from "../../lib/supabase";
 import { useLangStore, useAuthStore, useProgressStore, useNotificationStore, useSoundStore, type AnswerHistoryEntry, type User } from "../../store";
 import { translations, LANGS, type Lang } from "../../lib/i18n";
 import { flexRow } from "../../lib/rtl";
@@ -26,7 +26,6 @@ import { Avatar } from "../../components/Avatar";
 import { Companion, CompanionEgg, type CompanionHandle } from "../../components/Companion";
 import { CompanionShowcase } from "../../components/CompanionShowcase";
 import { useOwnCompanion } from "../../lib/useOwnCompanion";
-import { stageForStyleCount } from "../../lib/companions";
 import { rankForLevel } from "../../lib/ranks";
 import { requestPermissionAndEnable, setDailyReminderEnabled } from "../../lib/notifications";
 import { showAlert } from "../../lib/alert";
@@ -75,10 +74,12 @@ export default function ProfileScreen() {
   const totalWins     = answerHistory.filter((e) => e.won).length;
   const nextLevelXp   = xpForLevel(level + 1);
 
-  // companion (WHICH one) still comes from useOwnCompanion's fast, local,
-  // synchronous answerHistory read — swapping companions is rare and this
-  // avoids a loading flash to the Egg state on every profile visit.
-  const { companion } = useOwnCompanion();
+  // Both which companion and its stage now come from useOwnCompanion's own
+  // DB-backed get_style_counts fetch (with a local answerHistory fallback
+  // for guests / while that fetch is in flight) — the same RPC
+  // components/CompanionShowcase.tsx uses, so this headline always matches
+  // the showcase modal for the same companion.
+  const { companion, companionStage } = useOwnCompanion();
   const langKey = lang.toLowerCase() as "de" | "ar" | "en";
   const companionRef = useRef<CompanionHandle>(null);
   const [showcaseVisible, setShowcaseVisible] = useState(false);
@@ -123,33 +124,6 @@ export default function ProfileScreen() {
   const [confirmedEmail, setConfirmedEmail] = useState("");
 
   const xpAnim = useRef(new Animated.Value(0)).current;
-
-  // companion's STAGE (unlike which companion it is, above) is re-derived
-  // here from a DB fetch — same get_style_counts RPC
-  // components/CompanionShowcase.tsx uses — so the number shown on this
-  // headline always matches the showcase modal for the same companion.
-  // Local answerHistory resets on logout/re-login and would otherwise show
-  // a different (wrong, too-low) stage right after that, while this screen
-  // and the showcase modal are reachable together.
-  const [ownStyleCounts, setOwnStyleCounts] = useState<Partial<Record<StyleKey, number>>>({});
-  useEffect(() => {
-    if (!profile?.id) return;
-    let cancelled = false;
-    (async () => {
-      try {
-        const rows = await answersApi.getStyleCounts(profile.id);
-        if (cancelled) return;
-        const next: Partial<Record<StyleKey, number>> = {};
-        (rows ?? []).forEach((r) => { if (r.style) next[r.style as StyleKey] = Number(r.count) || 0; });
-        setOwnStyleCounts(next);
-      } catch {
-        if (!cancelled) setOwnStyleCounts({});
-      }
-    })();
-    return () => { cancelled = true; };
-  }, [profile?.id]);
-
-  const companionStage = companion ? stageForStyleCount(ownStyleCounts[companion.style] ?? 0) : 1;
 
   // 'evolve' reaction: fired once by app/_layout.tsx detecting a level
   // increase since this device's last session (see pendingEvolution's
@@ -685,6 +659,49 @@ export default function ProfileScreen() {
         lang={lang}
       />
 
+      {/* ── Einstellungen: sound + daily reminder ──────────── */}
+      {/* Grouped under one clearly-titled section and placed above the
+          (up to 20-card-long) answer history — previously these two
+          toggles sat at the very bottom of the scroll, past history,
+          leaderboard, and submit-question, effectively undiscoverable. */}
+      <View style={styles.settingsSection}>
+        <Text style={[styles.sectionTitle, isRtl && styles.rtl]}>{t.profile.settingsSectionTitle}</Text>
+
+        <View style={styles.settingsCard}>
+          <View style={[styles.settingsRow, flexRow(isRtl)]}>
+            <View style={styles.settingsTextWrap}>
+              <Text style={[styles.settingsLabel, isRtl && styles.rtl]}>{t.notifications.settingsLabel}</Text>
+              <Text style={[styles.settingsHint, isRtl && styles.rtl]}>{t.notifications.settingsHint}</Text>
+            </View>
+            {reminderToggleBusy ? (
+              <ActivityIndicator size="small" color={Colors.accent} />
+            ) : (
+              <Switch
+                value={dailyReminderEnabled}
+                onValueChange={handleToggleReminder}
+                trackColor={{ false: Colors.border, true: Colors.accent }}
+                thumbColor="#fff"
+              />
+            )}
+          </View>
+        </View>
+
+        <View style={styles.settingsCard}>
+          <View style={[styles.settingsRow, flexRow(isRtl)]}>
+            <View style={styles.settingsTextWrap}>
+              <Text style={[styles.settingsLabel, isRtl && styles.rtl]}>{t.sound.settingsLabel}</Text>
+              <Text style={[styles.settingsHint, isRtl && styles.rtl]}>{t.sound.settingsHint}</Text>
+            </View>
+            <Switch
+              value={soundEffectsEnabled}
+              onValueChange={setSoundEffectsEnabled}
+              trackColor={{ false: Colors.border, true: Colors.accent }}
+              thumbColor="#fff"
+            />
+          </View>
+        </View>
+      </View>
+
       {/* ── Answer history ───────────────────────────────── */}
       <View style={styles.historySection}>
         <Text style={[styles.sectionTitle, isRtl && styles.rtl]}>{t.profile.historyTitle}</Text>
@@ -744,42 +761,6 @@ export default function ProfileScreen() {
           <Text style={styles.showcaseBtnTxt}>{t.profile.submitQuestionBtn}</Text>
         </View>
       </TouchableOpacity>
-
-      {/* ── Settings: daily reminder toggle ─────────────────── */}
-      <View style={styles.settingsCard}>
-        <View style={[styles.settingsRow, flexRow(isRtl)]}>
-          <View style={styles.settingsTextWrap}>
-            <Text style={[styles.settingsLabel, isRtl && styles.rtl]}>{t.notifications.settingsLabel}</Text>
-            <Text style={[styles.settingsHint, isRtl && styles.rtl]}>{t.notifications.settingsHint}</Text>
-          </View>
-          {reminderToggleBusy ? (
-            <ActivityIndicator size="small" color={Colors.accent} />
-          ) : (
-            <Switch
-              value={dailyReminderEnabled}
-              onValueChange={handleToggleReminder}
-              trackColor={{ false: Colors.border, true: Colors.accent }}
-              thumbColor="#fff"
-            />
-          )}
-        </View>
-      </View>
-
-      {/* ── Settings: sound effects toggle ──────────────────── */}
-      <View style={styles.settingsCard}>
-        <View style={[styles.settingsRow, flexRow(isRtl)]}>
-          <View style={styles.settingsTextWrap}>
-            <Text style={[styles.settingsLabel, isRtl && styles.rtl]}>{t.sound.settingsLabel}</Text>
-            <Text style={[styles.settingsHint, isRtl && styles.rtl]}>{t.sound.settingsHint}</Text>
-          </View>
-          <Switch
-            value={soundEffectsEnabled}
-            onValueChange={setSoundEffectsEnabled}
-            trackColor={{ false: Colors.border, true: Colors.accent }}
-            thumbColor="#fff"
-          />
-        </View>
-      </View>
 
       {/* ── Logout ───────────────────────────────────────── */}
       <TouchableOpacity style={styles.logoutBtn} onPress={handleLogout} activeOpacity={0.8}>
@@ -891,6 +872,7 @@ const styles = StyleSheet.create({
   rankTitle: { ...Typography.label, color: Colors.accent, fontWeight: "800", textAlign: "center", marginTop: 2 },
 
   sectionTitle:      { ...Typography.label, color: Colors.muted, textTransform: "uppercase", letterSpacing: 1.2, marginBottom: Spacing.sm },
+  settingsSection:   {},
   historySection:    {},
   historyEmptyCard:  { backgroundColor: Colors.surface, borderRadius: BorderRadius.xl, borderWidth: 1, borderColor: Colors.border, padding: Spacing.lg, alignItems: "center" },
   historyEmptyTxt:   { ...Typography.body, color: Colors.muted, textAlign: "center" },

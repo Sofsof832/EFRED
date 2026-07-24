@@ -214,6 +214,15 @@ grant execute on function public.get_pending_submissions() to authenticated;
 -- pre-fills it from the submission's own show_author, but the admin has
 -- final say) — this is what actually lands in questions.show_author,
 -- not question_submissions.show_author.
+--
+-- category is always hardcoded to 'community' here (2026-07-24), ignoring
+-- whatever category the submitter originally picked on the submission
+-- form (sub.category, still stored on question_submissions itself for
+-- reference on the pending-review card). Every approved community
+-- question lands in its own "💡 Community" arena (lib/arenas.ts) instead
+-- of scattering into whichever topic category the submitter guessed —
+-- otherwise an approved submission had no dedicated place to be found
+-- again in Party mode or the admin question list.
 -- ============================================================
 create or replace function public.admin_approve_submission(submission_id uuid, p_show_author boolean)
 returns table (
@@ -244,7 +253,7 @@ begin
   insert into public.questions
     (text_de, text_ar, text_en, category, ai_generated, is_active, submitted_by_user_id, show_author)
   values
-    (sub.text_de, coalesce(sub.text_ar, sub.text_de), sub.text_en, sub.category, false, true, sub.user_id, p_show_author)
+    (sub.text_de, coalesce(sub.text_ar, sub.text_de), sub.text_en, 'community', false, true, sub.user_id, p_show_author)
   returning questions.id into new_id;
 
   update public.question_submissions set status = 'approved' where question_submissions.id = submission_id;

@@ -6,19 +6,22 @@
 // components/ShareCard.tsx call sites. Extracted once a third
 // near-identical copy was about to be added.
 //
-// Stage comes from local answerHistory's per-style counts (synchronous,
-// no DB round trip — this hook is read on every render across several
-// screens) rather than a DB fetch. That's a deliberate, narrower scope
-// than app/(tabs)/profile.tsx's own headline display and
-// components/CompanionShowcase.tsx, both of which fetch DB-backed style
-// counts instead (see get_style_counts) specifically because local
-// history resets on logout/re-login and those two screens can be visible
-// together, where a mismatch would be obvious. Here (Home's small badges,
-// Party's reaction companion) that edge case is far less visible, and
-// converting this hook to async would mean threading loading states
-// through three screens for it.
-import { useMemo } from "react";
+// Bug fix (2026-07-24): this used to derive WHICH companion from local
+// answerHistory alone (synchronous, no DB round trip). That's wrong for
+// anyone whose local answerHistory is empty or stale (fresh install,
+// re-login, a cleared cache) while the DB (public.answers) already has
+// plenty of rows for them — Home/Party kept showing the mystery-egg
+// placeholder to players who very much had an unlocked companion. Now this
+// hook fetches the same DB-backed get_style_counts RPC
+// components/CompanionShowcase.tsx and app/(tabs)/profile.tsx's own
+// headline already used (for the *stage* only, previously) and uses it for
+// companion selection too, falling back to local answerHistory-derived
+// counts (a) for guests, who have no user.id to fetch against, and (b)
+// while the DB fetch is still in flight, so there's no egg-flash on every
+// mount for a player who already has local history.
+import { useEffect, useMemo, useState } from "react";
 import { useAuthStore } from "../store";
+import { answers as answersApi } from "./supabase";
 import type { StyleKey } from "../constants/design";
 import {
   companionForStyle,
@@ -28,10 +31,15 @@ import {
   type CompanionStage,
 } from "./companions";
 
-export function useOwnCompanion(): { companion: CompanionDef | null; companionStage: CompanionStage } {
+export function useOwnCompanion(): {
+  companion: CompanionDef | null;
+  companionStage: CompanionStage;
+  styleCounts: Partial<Record<StyleKey, number>>;
+} {
+  const userId = useAuthStore((s) => s.user?.id ?? null);
   const answerHistory = useAuthStore((s) => s.answerHistory);
 
-  const counts = useMemo(() => {
+  const localCounts = useMemo(() => {
     const c: Partial<Record<StyleKey, number>> = {};
     for (const entry of answerHistory) {
       const k = entry.style as StyleKey;
@@ -40,10 +48,34 @@ export function useOwnCompanion(): { companion: CompanionDef | null; companionSt
     return c;
   }, [answerHistory]);
 
+  const [dbCounts, setDbCounts] = useState<Partial<Record<StyleKey, number>> | null>(null);
+
+  useEffect(() => {
+    if (!userId) { setDbCounts(null); return; }
+    let cancelled = false;
+    (async () => {
+      try {
+        const rows = await answersApi.getStyleCounts(userId);
+        if (cancelled) return;
+        const next: Partial<Record<StyleKey, number>> = {};
+        (rows ?? []).forEach((r) => { if (r.style) next[r.style as StyleKey] = Number(r.count) || 0; });
+        setDbCounts(next);
+      } catch {
+        if (!cancelled) setDbCounts(null);
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [userId]);
+
+  // DB counts once loaded (they're the authoritative, all-time count) —
+  // local counts only as a guest fallback or while the DB fetch is still
+  // in flight, per the bug-fix note above.
+  const counts = dbCounts ?? localCounts;
+
   const dominantStyle = useMemo(() => dominantStyleFromCounts(counts), [counts]);
 
   const companion = dominantStyle ? companionForStyle(dominantStyle) : null;
   const companionStage = stageForStyleCount(dominantStyle ? counts[dominantStyle] ?? 0 : 0);
 
-  return { companion, companionStage };
+  return { companion, companionStage, styleCounts: counts };
 }

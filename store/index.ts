@@ -174,6 +174,14 @@ interface AuthState {
   // Home would keep showing its stale "already answered" phase/dailyIndex
   // for today's questions even though answeredQuestionIds is now empty.
   clearAnsweredQuestionIds: () => void;
+  // Admin screen "🔄 Neue Runde starten" (app/(tabs)/admin/index.tsx) —
+  // narrower than clearAnsweredQuestionIds: removes only today's 3 daily
+  // question ids (after their DB answer rows are deleted too) instead of
+  // wiping this device's entire answered-question cache, so other test
+  // data (bonus-round answers, older daily questions) isn't disturbed.
+  // Also flips pendingAnswersReset, same as clearAnsweredQuestionIds, so
+  // an already-mounted Home/Heute screen notices.
+  removeAnsweredQuestionIds: (questionIds: string[]) => void;
   // One-shot signal consumed by Home/Heute (app/(tabs)/index.tsx): reset
   // local round/daily-question state (phase, dailyIndex, supaQuestion)
   // back to a fresh, re-answerable one. Same pattern as useProgressStore's
@@ -229,6 +237,11 @@ export const useAuthStore = create<AuthState>()(
             : { answeredQuestionIds: [...state.answeredQuestionIds, questionId] }
         ),
       clearAnsweredQuestionIds: () => set({ answeredQuestionIds: [], pendingAnswersReset: true }),
+      removeAnsweredQuestionIds: (questionIds) =>
+        set((state) => ({
+          answeredQuestionIds: state.answeredQuestionIds.filter((id) => !questionIds.includes(id)),
+          pendingAnswersReset: true,
+        })),
       setPendingAnswersReset: (pendingAnswersReset) => set({ pendingAnswersReset }),
       resetAuth: () => {
         set({ user: null, answerHistory: [], answeredQuestionIds: [] });

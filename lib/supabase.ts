@@ -1077,6 +1077,19 @@ export const admin = {
     const { error } = await supabase.rpc("admin_delete_user_answers", { target_user_id: targetUserId });
     if (error) throw error;
   },
+
+  // "🔄 Neue Runde starten" (app/(tabs)/admin/index.tsx) — hard-deletes
+  // only the calling admin's own answer rows for the given question ids
+  // (today's 3 confirmed daily questions), not their entire answer
+  // history. Always scoped to auth.uid() server-side — see
+  // admin_reset_daily_answers in supabase/sql/admin_setup.sql. Callers
+  // must also clear those ids from this device's local
+  // answeredQuestionIds cache (useAuthStore's removeAnsweredQuestionIds)
+  // for the questions to actually become answerable again.
+  resetDailyAnswers: async (questionIds: string[]) => {
+    const { error } = await supabase.rpc("admin_reset_daily_answers", { question_ids: questionIds });
+    if (error) throw error;
+  },
 };
 
 // ── PUSH TOKENS ──────────────────────────────────────────────

@@ -76,4 +76,16 @@ export const ARENAS: Arena[] = [
     names: { de: "Fantasie", ar: "خيال", en: "Fantasy" },
     colors: ["#6D28D9", "#C4B5FD"],
   },
+  // Approved community question submissions (see
+  // supabase/sql/question_submissions.sql's admin_approve_submission,
+  // which hardcodes category='community' regardless of what the submitter
+  // originally picked) — never itself a submit-question category choice
+  // (see PICKABLE_ARENAS in app/submit-question.tsx), only ever assigned
+  // at approval time.
+  {
+    id: "community",
+    icon: "💡",
+    names: { de: "Community", ar: "المجتمع", en: "Community" },
+    colors: ["#7E22CE", "#D8B4FE"],
+  },
 ];
