@@ -1546,19 +1546,29 @@ export default function HomeScreen() {
                     {/* Animated accent bar */}
                     <Animated.View style={[styles.accentBar, { backgroundColor: accentColor }]} />
                     {/* Ambient glow: always-on gentle breathing, opacity-only overlay
-                        (fixed border, never animate shadow/borderColor/borderWidth) */}
+                        (fixed border, never animate shadow/borderColor/borderWidth).
+                        borderColor uses accentColorHex, NOT accentColor: this view's
+                        opacity is native-driven (ambientGlowAnim), and any JS-driven
+                        Animated.Value (accentColor, via colorIndex) sharing a style
+                        object with a native-driven one gets silently force-nativized
+                        the moment the native side starts — the next JS-driven
+                        Animated.timing on that shared node then crashes with
+                        "Attempting to run JS driven animation on animated node that
+                        has been moved to native earlier". See the accentColorHex
+                        comment above for the same rule applied to shadowColor. */}
                     <Animated.View pointerEvents="none" style={[
                       styles.cardAmbientGlow,
-                      { borderColor: accentColor, opacity: ambientGlowAnim },
+                      { borderColor: accentColorHex, opacity: ambientGlowAnim },
                     ]} />
-                    {/* Urgency pulse: fixed-width border overlay, opacity-animated */}
+                    {/* Urgency pulse: fixed-width border overlay, opacity-animated —
+                        accentColorHex, not accentColor, same native/JS conflict as above */}
                     <Animated.View pointerEvents="none" style={[
                       styles.cardBorderPulse,
-                      { borderColor: accentColor, opacity: cardBorderAnim },
+                      { borderColor: accentColorHex, opacity: cardBorderAnim },
                     ]} />
                     <View style={[styles.qLabelRow, flexRow(isRtl)]}>
                       <View style={[styles.liveBadge, flexRow(isRtl)]}>
-                        <Animated.View style={[styles.liveDot, { backgroundColor: accentColor, opacity: liveDotAnim }]} />
+                        <Animated.View style={[styles.liveDot, { backgroundColor: accentColorHex, opacity: liveDotAnim }]} />
                         <Text style={styles.liveBadgeTxt}>{t.home.liveBadge}</Text>
                       </View>
                     </View>
@@ -1969,11 +1979,13 @@ export default function HomeScreen() {
         </ScrollView>
       </KeyboardAvoidingView>
 
-      {/* ── EDGE GLOW: 3px screen-edge strips (on top of content) ── */}
-      <Animated.View pointerEvents="none" style={[styles.edgeTop,    { backgroundColor: accentColor, opacity: edgeGlowOpacity }]} />
-      <Animated.View pointerEvents="none" style={[styles.edgeBottom, { backgroundColor: accentColor, opacity: edgeGlowOpacity }]} />
-      <Animated.View pointerEvents="none" style={[styles.edgeLeft,   { backgroundColor: accentColor, opacity: edgeGlowOpacity }]} />
-      <Animated.View pointerEvents="none" style={[styles.edgeRight,  { backgroundColor: accentColor, opacity: edgeGlowOpacity }]} />
+      {/* ── EDGE GLOW: 3px screen-edge strips (on top of content) ──
+          accentColorHex, not accentColor — opacity here is native-driven
+          (edgeGlowOpacity), see the cardAmbientGlow comment above. */}
+      <Animated.View pointerEvents="none" style={[styles.edgeTop,    { backgroundColor: accentColorHex, opacity: edgeGlowOpacity }]} />
+      <Animated.View pointerEvents="none" style={[styles.edgeBottom, { backgroundColor: accentColorHex, opacity: edgeGlowOpacity }]} />
+      <Animated.View pointerEvents="none" style={[styles.edgeLeft,   { backgroundColor: accentColorHex, opacity: edgeGlowOpacity }]} />
+      <Animated.View pointerEvents="none" style={[styles.edgeRight,  { backgroundColor: accentColorHex, opacity: edgeGlowOpacity }]} />
 
       {/* ── TIME UP: white flash (topmost) ─────────────────── */}
       <Animated.View

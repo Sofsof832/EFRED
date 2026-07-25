@@ -482,10 +482,19 @@ export default function SoloScreen() {
                 ]}>
                   {/* Animated accent bar */}
                   <Animated.View style={[styles.accentBar, { backgroundColor: accentColor }]} />
-                  {/* Urgency pulse: fixed-width border overlay, opacity-animated */}
+                  {/* Urgency pulse: fixed-width border overlay, opacity-animated.
+                      accentColorHex, NOT accentColor: this view's opacity is
+                      native-driven (cardBorderAnim), and any JS-driven
+                      Animated.Value (accentColor, via colorIndex) sharing a style
+                      object with a native-driven one gets silently force-nativized
+                      the moment the native side starts — the next JS-driven
+                      Animated.timing on that shared node then crashes with
+                      "Attempting to run JS driven animation on animated node that
+                      has been moved to native earlier". Same rule as the
+                      accentColorHex/shadowColor comment above. */}
                   <Animated.View pointerEvents="none" style={[
                     styles.cardBorderPulse,
-                    { borderColor: accentColor, opacity: cardBorderAnim },
+                    { borderColor: accentColorHex, opacity: cardBorderAnim },
                   ]} />
                   <Text style={[styles.qLabel, isRtl && styles.rtl]}>{t.solo.roundLabel}</Text>
                   <Text style={[styles.qText, isRtl && styles.rtl]}>{t.solo.question}</Text>
@@ -758,10 +767,12 @@ export default function SoloScreen() {
       </KeyboardAvoidingView>
 
       {/* ── EDGE GLOW: 3px screen-edge strips (on top of content) ── */}
-      <Animated.View pointerEvents="none" style={[styles.edgeTop,    { backgroundColor: accentColor, opacity: edgeGlowOpacity }]} />
-      <Animated.View pointerEvents="none" style={[styles.edgeBottom, { backgroundColor: accentColor, opacity: edgeGlowOpacity }]} />
-      <Animated.View pointerEvents="none" style={[styles.edgeLeft,   { backgroundColor: accentColor, opacity: edgeGlowOpacity }]} />
-      <Animated.View pointerEvents="none" style={[styles.edgeRight,  { backgroundColor: accentColor, opacity: edgeGlowOpacity }]} />
+      {/* accentColorHex, not accentColor — opacity here is native-driven
+          (edgeGlowOpacity), see the cardBorderPulse comment above. */}
+      <Animated.View pointerEvents="none" style={[styles.edgeTop,    { backgroundColor: accentColorHex, opacity: edgeGlowOpacity }]} />
+      <Animated.View pointerEvents="none" style={[styles.edgeBottom, { backgroundColor: accentColorHex, opacity: edgeGlowOpacity }]} />
+      <Animated.View pointerEvents="none" style={[styles.edgeLeft,   { backgroundColor: accentColorHex, opacity: edgeGlowOpacity }]} />
+      <Animated.View pointerEvents="none" style={[styles.edgeRight,  { backgroundColor: accentColorHex, opacity: edgeGlowOpacity }]} />
 
       {/* ── TIME UP: white flash (topmost) ─────────────────── */}
       <Animated.View

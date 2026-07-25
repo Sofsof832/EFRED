@@ -21,17 +21,26 @@ const TINT_RANGE = [
  * player selects a style. All returned values use useNativeDriver: false
  * (color interpolation) so they must not be combined with nativeDriver anims.
  *
- * - accentColor   → use as backgroundColor / borderColor. NEVER shadowColor:
- *   accentColor is a single shared node, and this hook is called from
- *   multiple screens whose native-driven (useNativeDriver:true) animations
- *   (e.g. a card-scale pulse) live in the same component tree. Starting any
- *   one of those force-nativizes this shared node, and shadowColor isn't on
- *   the native driver's whitelist — every consumer crashes, not just the
- *   one next to the native-driven animation ("Style property 'shadowColor'
- *   is not supported by native animated module"). For a shadow that should
- *   track the selected style, use a plain (non-Animated) color looked up
- *   from the style key instead, applied to a plain View — see
- *   accentColorHex in app/(tabs)/index.tsx or app/(tabs)/play/solo.tsx.
+ * - accentColor   → use as backgroundColor / borderColor, but NEVER as a
+ *   sibling style prop on the same Animated.View as a native-driven
+ *   (useNativeDriver:true) value — e.g. { borderColor: accentColor, opacity:
+ *   someNativeDrivenAnim }. React Native's Animated.Style.__makeNative()
+ *   walks EVERY key of a style object once any one of them starts a native
+ *   animation, force-nativizing every other AnimatedNode sharing that same
+ *   style object — including accentColor's underlying shared `colorIndex`
+ *   node. The crash doesn't surface immediately: it only throws the next
+ *   time colorIndex is driven with useNativeDriver:false again (i.e. the
+ *   next style selection, anywhere accentColor is consumed — not just the
+ *   view next to the native-driven animation), with "Attempting to run JS
+ *   driven animation on animated node that has been moved to native
+ *   earlier". Same reasoning rules out shadowColor: accentColor entirely
+ *   (shadowColor isn't on the native driver's whitelist, so nativizing it
+ *   crashes immediately as "Style property 'shadowColor' is not supported
+ *   by native animated module"). Whenever a view needs the accent color
+ *   alongside any native-driven prop (opacity, transform, etc.), use the
+ *   plain (non-Animated) accentColorHex lookup instead — see
+ *   app/(tabs)/index.tsx or app/(tabs)/play/solo.tsx. It just snaps instead
+ *   of smoothly interpolating.
  * - tintBgColor   → use as backgroundColor on the full-screen tint overlay
  * - tintOpacity   → use as opacity on the tint overlay (0 when no style selected)
  */
