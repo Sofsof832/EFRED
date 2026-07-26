@@ -4,6 +4,7 @@ export type Lang = "DE" | "AR" | "EN";
 export const LANGS: Lang[] = ["EN", "DE", "AR"];
 
 type StyleKey = "funny" | "honest" | "brave" | "empathy";
+type ReportReasonKey = "spam" | "offensive" | "harassment" | "inappropriate" | "other";
 
 interface Translations {
   common: {
@@ -297,6 +298,7 @@ interface Translations {
     questionsTab: string;
     usersTab: string;
     selfTab: string;
+    reportsTab: string;
     searchQuestionsPlaceholder: string;
     noQuestions: string;
     deleteBtn: string;
@@ -320,6 +322,7 @@ interface Translations {
     updateQuestionFailed: string;
     dailyQuestionTitle: string;
     dailySlotLabel: (slot: number) => string;
+    dailyAutoBadge: string;
     noDailyQuestion: string;
     pickNewDailyBtn: string;
     setDailyQuestionFailed: string;
@@ -368,6 +371,29 @@ interface Translations {
     rejectNotePlaceholder: string;
     rejectConfirmBtn: string;
     rejectFailedMsg: string;
+    reportsTitle: string;
+    reportsEmpty: string;
+    reportsQuestionLabel: string;
+    reportsAnswerLabel: string;
+    reportsNoteLabel: string;
+    reportsReportedBy: (username: string) => string;
+    reportsReportedByGuest: string;
+    reportsCountLabel: (n: number) => string;
+    reportsDismissBtn: string;
+    reportsRemoveBtn: string;
+    reportsDismissFailedMsg: string;
+    reportsRemoveFailedMsg: string;
+  };
+  report: {
+    flagLabel: string;
+    modalTitle: string;
+    reasons: Record<ReportReasonKey, string>;
+    notePlaceholder: string;
+    submitBtn: string;
+    cancelBtn: string;
+    thanksMsg: string;
+    failedMsg: string;
+    alreadyReportedHint: string;
   };
   submitQuestion: {
     title: string;
@@ -692,6 +718,7 @@ export const translations: Record<Lang, Translations> = {
       questionsTab:                "Alle Fragen",
       usersTab:                    "Nutzer-Suche",
       selfTab:                     "Meine Antworten",
+      reportsTab:                  "Meldungen",
       searchQuestionsPlaceholder:  "Fragen durchsuchen…",
       noQuestions:                 "Keine Fragen gefunden.",
       deleteBtn:                   "Löschen",
@@ -715,6 +742,7 @@ export const translations: Record<Lang, Translations> = {
       updateQuestionFailed:        "Speichern fehlgeschlagen.",
       dailyQuestionTitle:          "Tagesfragen",
       dailySlotLabel:              (slot) => `Frage ${slot}`,
+      dailyAutoBadge:              "Auto",
       noDailyQuestion:             "Keine Tagesfrage gesetzt.",
       pickNewDailyBtn:             "Neue Frage wählen",
       setDailyQuestionFailed:      "Tagesfrage konnte nicht gesetzt werden.",
@@ -763,6 +791,35 @@ export const translations: Record<Lang, Translations> = {
       rejectNotePlaceholder:       "Kurze Begründung (optional)",
       rejectConfirmBtn:            "Ablehnen",
       rejectFailedMsg:             "Ablehnung fehlgeschlagen. Bitte versuch es erneut.",
+      reportsTitle:                "🚩 Meldungen",
+      reportsEmpty:                "Keine offenen Meldungen.",
+      reportsQuestionLabel:        "Frage",
+      reportsAnswerLabel:          "Antwort",
+      reportsNoteLabel:            "Notiz",
+      reportsReportedBy:           (username) => `Gemeldet von @${username}`,
+      reportsReportedByGuest:      "Gemeldet von einem Gast",
+      reportsCountLabel:           (n) => `${n}× gemeldet`,
+      reportsDismissBtn:           "Verwerfen",
+      reportsRemoveBtn:            "Entfernen",
+      reportsDismissFailedMsg:     "Verwerfen fehlgeschlagen. Bitte versuch es erneut.",
+      reportsRemoveFailedMsg:      "Entfernen fehlgeschlagen. Bitte versuch es erneut.",
+    },
+    report: {
+      flagLabel:            "Antwort melden",
+      modalTitle:            "Antwort melden",
+      reasons: {
+        spam:          "Spam",
+        offensive:     "Beleidigend",
+        harassment:    "Belästigung",
+        inappropriate: "Unangemessen",
+        other:         "Sonstiges",
+      },
+      notePlaceholder:       "Zusätzliche Details (optional)",
+      submitBtn:             "Melden",
+      cancelBtn:             "Abbrechen",
+      thanksMsg:             "Danke, wir prüfen das 🙏",
+      failedMsg:             "Melden fehlgeschlagen. Bitte versuch es erneut.",
+      alreadyReportedHint:   "Du hast diese Antwort bereits gemeldet.",
     },
     submitQuestion: {
       title:               "Frage vorschlagen",
@@ -1086,6 +1143,7 @@ export const translations: Record<Lang, Translations> = {
       questionsTab:                "كل الأسئلة",
       usersTab:                    "بحث عن مستخدم",
       selfTab:                     "إجاباتي",
+      reportsTab:                  "البلاغات",
       searchQuestionsPlaceholder:  "ابحث في الأسئلة…",
       noQuestions:                 "لا توجد أسئلة.",
       deleteBtn:                   "حذف",
@@ -1109,6 +1167,7 @@ export const translations: Record<Lang, Translations> = {
       updateQuestionFailed:        "فشل الحفظ.",
       dailyQuestionTitle:          "أسئلة اليوم",
       dailySlotLabel:              (slot) => `السؤال ${slot}`,
+      dailyAutoBadge:              "تلقائي",
       noDailyQuestion:             "لا يوجد سؤال يومي محدد.",
       pickNewDailyBtn:             "اختيار سؤال جديد",
       setDailyQuestionFailed:      "تعذر تعيين سؤال اليوم.",
@@ -1157,6 +1216,35 @@ export const translations: Record<Lang, Translations> = {
       rejectNotePlaceholder:       "سبب مختصر (اختياري)",
       rejectConfirmBtn:            "رفض",
       rejectFailedMsg:             "فشل الرفض. حاول مرة أخرى.",
+      reportsTitle:                "🚩 البلاغات",
+      reportsEmpty:                "لا توجد بلاغات معلقة.",
+      reportsQuestionLabel:        "السؤال",
+      reportsAnswerLabel:          "الإجابة",
+      reportsNoteLabel:            "ملاحظة",
+      reportsReportedBy:           (username) => `أُبلغ عنه من @${username}`,
+      reportsReportedByGuest:      "أُبلغ عنه من ضيف",
+      reportsCountLabel:           (n) => `أُبلغ عنه ${n} مرة`,
+      reportsDismissBtn:           "تجاهل",
+      reportsRemoveBtn:            "إزالة",
+      reportsDismissFailedMsg:     "فشل التجاهل. حاول مرة أخرى.",
+      reportsRemoveFailedMsg:      "فشلت الإزالة. حاول مرة أخرى.",
+    },
+    report: {
+      flagLabel:            "الإبلاغ عن الإجابة",
+      modalTitle:            "الإبلاغ عن الإجابة",
+      reasons: {
+        spam:          "سبام",
+        offensive:     "مسيء",
+        harassment:    "تحرش",
+        inappropriate: "غير لائق",
+        other:         "أخرى",
+      },
+      notePlaceholder:       "تفاصيل إضافية (اختياري)",
+      submitBtn:             "إبلاغ",
+      cancelBtn:             "إلغاء",
+      thanksMsg:             "شكرًا، سنراجع ذلك 🙏",
+      failedMsg:             "فشل الإبلاغ. حاول مرة أخرى.",
+      alreadyReportedHint:   "لقد أبلغت عن هذه الإجابة من قبل.",
     },
     submitQuestion: {
       title:               "اقتراح سؤال",
@@ -1480,6 +1568,7 @@ export const translations: Record<Lang, Translations> = {
       questionsTab:                "All Questions",
       usersTab:                    "User Search",
       selfTab:                     "My Answers",
+      reportsTab:                  "Reports",
       searchQuestionsPlaceholder:  "Search questions…",
       noQuestions:                 "No questions found.",
       deleteBtn:                   "Delete",
@@ -1503,6 +1592,7 @@ export const translations: Record<Lang, Translations> = {
       updateQuestionFailed:        "Save failed.",
       dailyQuestionTitle:          "Daily Questions",
       dailySlotLabel:              (slot) => `Question ${slot}`,
+      dailyAutoBadge:              "Auto",
       noDailyQuestion:             "No daily question set.",
       pickNewDailyBtn:             "Choose new question",
       setDailyQuestionFailed:      "Failed to set daily question.",
@@ -1551,6 +1641,35 @@ export const translations: Record<Lang, Translations> = {
       rejectNotePlaceholder:       "Short reason (optional)",
       rejectConfirmBtn:            "Reject",
       rejectFailedMsg:             "Rejection failed. Please try again.",
+      reportsTitle:                "🚩 Reports",
+      reportsEmpty:                "No pending reports.",
+      reportsQuestionLabel:        "Question",
+      reportsAnswerLabel:          "Answer",
+      reportsNoteLabel:            "Note",
+      reportsReportedBy:           (username) => `Reported by @${username}`,
+      reportsReportedByGuest:      "Reported by a guest",
+      reportsCountLabel:           (n) => `Reported ${n}×`,
+      reportsDismissBtn:           "Dismiss",
+      reportsRemoveBtn:            "Remove",
+      reportsDismissFailedMsg:     "Dismiss failed. Please try again.",
+      reportsRemoveFailedMsg:      "Remove failed. Please try again.",
+    },
+    report: {
+      flagLabel:            "Report answer",
+      modalTitle:            "Report answer",
+      reasons: {
+        spam:          "Spam",
+        offensive:     "Offensive",
+        harassment:    "Harassment",
+        inappropriate: "Inappropriate",
+        other:         "Other",
+      },
+      notePlaceholder:       "Additional details (optional)",
+      submitBtn:             "Report",
+      cancelBtn:             "Cancel",
+      thanksMsg:             "Thanks, we'll review it 🙏",
+      failedMsg:             "Report failed. Please try again.",
+      alreadyReportedHint:   "You've already reported this answer.",
     },
     submitQuestion: {
       title:               "Suggest a question",

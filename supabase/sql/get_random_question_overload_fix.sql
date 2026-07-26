@@ -1,0 +1,35 @@
+-- Fixes: Party rooms created with no Arena filter ("mixed"/Freies Spiel)
+-- were created with question_id = null, which cascaded into "insert
+-- skipped entirely" for answers and an empty voting phase.
+--
+-- Root cause: get_random_question has had TWO overloads live in this
+-- database at once ever since couple_mode.sql ran:
+--   get_random_question(exclude_ids uuid[])
+--   get_random_question(exclude_ids uuid[], p_category text default null)
+-- `create or replace function` only replaces an EXACT signature match — a
+-- function with an extra parameter is a distinct overload that gets ADDED,
+-- never dropped. This project has no tracked migrations (every file in
+-- supabase/sql is a one-off script run manually against the dashboard), so
+-- nothing ever removed the original single-arg version once couple_mode.sql
+-- introduced the two-arg one.
+--
+-- room-actions/index.ts's fetchRandomQuestion() calls this RPC with only
+-- exclude_ids whenever there's no category to filter on — the "mixed"
+-- party room path, and the exhausted-category fallback. PostgREST can't
+-- resolve which overload that call means (both accept exclude_ids-only;
+-- p_category defaults) and rejects it outright:
+--   HTTP 300 PGRST203 "Could not choose the best candidate function
+--   between: public.get_random_question(exclude_ids => uuid[]),
+--   public.get_random_question(exclude_ids => uuid[], p_category => text)"
+-- (confirmed live against this project via curl, 2026-07-26). The error is
+-- caught and logged, not surfaced, so create_room's `question` silently
+-- stays null. Any call that DOES pass p_category (every Arena-selected
+-- party room, every couple round) resolves unambiguously and was never
+-- affected — which is why only "mixed" rooms broke.
+--
+-- Fix: drop the now-redundant single-arg overload. The two-arg version's
+-- p_category-null branch already reproduces (and, per couple_mode.sql's
+-- own comment, improves on — it also excludes couple_% questions from the
+-- default pool) the original's behavior, so every existing no-category
+-- caller keeps working, just resolved unambiguously.
+drop function if exists public.get_random_question(uuid[]);

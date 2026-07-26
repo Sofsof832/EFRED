@@ -34,6 +34,7 @@ import { captureAndShare } from "../../lib/share";
 import { showAlert } from "../../lib/alert";
 import { requestPermissionAndEnable, syncDailyReminder } from "../../lib/notifications";
 import { ReactionBar } from "../../components/ReactionBar";
+import { ReportModal } from "../../components/ReportModal";
 
 // Wrap once at module level
 const AnimatedTouchable = Animated.createAnimatedComponent(TouchableOpacity);
@@ -450,6 +451,10 @@ export default function HomeScreen() {
   // ── Share as image: viral loop — "📤 Teilen" button in results phase ──
   const [shareBusy, setShareBusy] = useState(false);
   const shareCardRef = useRef<ViewShot>(null);
+
+  // ── Report (🚩): voting-phase and results answer cards ──────────
+  const [reportingId, setReportingId] = useState<string | null>(null);
+  const [hiddenAnswerIds, setHiddenAnswerIds] = useState<Set<string>>(new Set());
 
   // ── Notification pre-prompt: shown once, right after the player's
   // first-ever answer (see maybeShowNotificationPrompt below).
@@ -1781,7 +1786,7 @@ export default function HomeScreen() {
                 <Text style={[styles.sectionLabel, isRtl && styles.rtl]}>
                   {t.common.voteForBest}
                 </Text>
-                {answers.map((a) => {
+                {answers.filter((a) => !hiddenAnswerIds.has(a.id)).map((a) => {
                   const m = STYLE_META.find((s) => s.key === a.style)!;
                   const isVoted = voted === a.id;
                   return (
@@ -1810,7 +1815,19 @@ export default function HomeScreen() {
                       {renderAuthorLabel(a)}
                       <Text style={[styles.answerTxt, isRtl && styles.rtl]}>{a.text}</Text>
                       {isVoted && <Text style={styles.votedMark}>❤️ {t.common.yourPick}</Text>}
-                      {isRealAnswerId(a.id) && <ReactionBar answerId={a.id} isRtl={isRtl} />}
+                      <View style={[styles.answerCardFooterRow, flexRow(isRtl)]}>
+                        {isRealAnswerId(a.id) && <ReactionBar answerId={a.id} isRtl={isRtl} />}
+                        {!a.isOwn && isRealAnswerId(a.id) && (
+                          <TouchableOpacity
+                            onPress={() => setReportingId(a.id)}
+                            activeOpacity={0.7}
+                            accessibilityLabel={t.report.flagLabel}
+                            style={styles.reportBtn}
+                          >
+                            <Text style={styles.reportBtnTxt}>🚩</Text>
+                          </TouchableOpacity>
+                        )}
+                      </View>
                     </TouchableOpacity>
                   );
                 })}
@@ -1857,7 +1874,7 @@ export default function HomeScreen() {
                 )}
 
                 <Text style={[styles.sectionLabel, isRtl && styles.rtl]}>{t.solo.bestAnswer}</Text>
-                {winner && (
+                {winner && !hiddenAnswerIds.has(winner.id) && (
                   <View style={styles.winnerCard}>
                     <View style={styles.winnerGlow} />
                     {(() => {
@@ -1871,7 +1888,19 @@ export default function HomeScreen() {
                           {renderAuthorLabel(winner)}
                           <Text style={[styles.winnerTxt, isRtl && styles.rtl]}>{winner.text}</Text>
                           <Text style={styles.winnerVotes}>❤️ {winner.votes} {t.solo.votes}</Text>
-                          {isRealAnswerId(winner.id) && <ReactionBar answerId={winner.id} isRtl={isRtl} />}
+                          <View style={[styles.answerCardFooterRow, flexRow(isRtl)]}>
+                            {isRealAnswerId(winner.id) && <ReactionBar answerId={winner.id} isRtl={isRtl} />}
+                            {!winner.isOwn && isRealAnswerId(winner.id) && (
+                              <TouchableOpacity
+                                onPress={() => setReportingId(winner.id)}
+                                activeOpacity={0.7}
+                                accessibilityLabel={t.report.flagLabel}
+                                style={styles.reportBtn}
+                              >
+                                <Text style={styles.reportBtnTxt}>🚩</Text>
+                              </TouchableOpacity>
+                            )}
+                          </View>
                         </>
                       );
                     })()}
@@ -1887,7 +1916,7 @@ export default function HomeScreen() {
                 <Text style={[styles.sectionLabel, { marginTop: Spacing.lg }, isRtl && styles.rtl]}>
                   {t.solo.allResults}
                 </Text>
-                {[...answers].sort((a, b) => b.votes - a.votes).map((a, i) => {
+                {[...answers].sort((a, b) => b.votes - a.votes).filter((a) => !hiddenAnswerIds.has(a.id)).map((a, i) => {
                   const m = STYLE_META.find((s) => s.key === a.style)!;
                   const total = answers.reduce((sum, x) => sum + x.votes, 0);
                   const pct = total > 0 ? Math.round((a.votes / total) * 100) : 0;
@@ -1931,7 +1960,19 @@ export default function HomeScreen() {
                           </View>
                           <Text style={[styles.resultPct, { color: m.color }]}>{pct}%</Text>
                         </View>
-                        {isRealAnswerId(a.id) && <ReactionBar answerId={a.id} isRtl={isRtl} />}
+                        <View style={[styles.answerCardFooterRow, flexRow(isRtl)]}>
+                          {isRealAnswerId(a.id) && <ReactionBar answerId={a.id} isRtl={isRtl} />}
+                          {!a.isOwn && isRealAnswerId(a.id) && (
+                            <TouchableOpacity
+                              onPress={() => setReportingId(a.id)}
+                              activeOpacity={0.7}
+                              accessibilityLabel={t.report.flagLabel}
+                              style={styles.reportBtn}
+                            >
+                              <Text style={styles.reportBtnTxt}>🚩</Text>
+                            </TouchableOpacity>
+                          )}
+                        </View>
                       </View>
                     </View>
                   );
@@ -2087,6 +2128,13 @@ export default function HomeScreen() {
           </View>
         </View>
       )}
+
+      <ReportModal
+        visible={!!reportingId}
+        answerId={reportingId}
+        onClose={() => setReportingId(null)}
+        onReported={(answerId) => setHiddenAnswerIds((prev) => new Set(prev).add(answerId))}
+      />
     </View>
   );
 }
@@ -2686,6 +2734,9 @@ const styles = StyleSheet.create({
   voteHintHidden:  { opacity: 0 },
   answerTxt:       { ...Typography.body, color: Colors.text, lineHeight: 22 },
   votedMark:       { ...Typography.caption, color: "#BE185D", fontWeight: "600" },
+  answerCardFooterRow: { alignItems: "center", justifyContent: "space-between" },
+  reportBtn:       { padding: 2 },
+  reportBtnTxt:    { fontSize: 13, opacity: 0.6 },
 
   xpBadge: { alignSelf: "center", backgroundColor: Colors.accent, borderRadius: BorderRadius.full, paddingHorizontal: 24, paddingVertical: 10, marginBottom: Spacing.lg, shadowColor: Colors.accent, shadowOffset: { width: 0, height: 8 }, shadowOpacity: 0.5, shadowRadius: 16, elevation: 8 },
   xpText:  { fontSize: 22, fontWeight: "900", color: "#fff", letterSpacing: -0.5 },

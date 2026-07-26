@@ -1,0 +1,168 @@
+// components/ReportModal.tsx
+// "🚩 Antwort melden" — the one modal every screen with answer cards
+// (Heute results, Party voting/results, Feed) opens for its flag button.
+// Self-contained: picks a reason, an optional note, and calls
+// reports.submit() (lib/supabase.ts -> report_answer RPC,
+// supabase/sql/reports.sql) itself — the only thing a host screen does is
+// render <ReportModal answerId={...} visible={...} onClose={...}
+// onReported={...}/> and, in onReported, drop that answer out of its own
+// local list. report_answer() treats a repeat report as a graceful no-op
+// server-side, so this never surfaces a "you already reported this"
+// error — onReported always fires on success.
+//
+// Auto-dismisses ~1.2s after showing the thank-you state so the reporter
+// doesn't have to tap anything extra; tapping the overlay or Cancel closes
+// it immediately at any earlier stage.
+
+import React, { useEffect, useState } from "react";
+import { View, Text, TouchableOpacity, TextInput, Modal, ActivityIndicator, StyleSheet } from "react-native";
+import { Colors, Spacing, Typography, BorderRadius } from "../constants/design";
+import { useLangStore } from "../store";
+import { translations } from "../lib/i18n";
+import { flexRow } from "../lib/rtl";
+import { reports as reportsApi, type ReportReason } from "../lib/supabase";
+import { showAlert } from "../lib/alert";
+
+const REASONS: ReportReason[] = ["spam", "offensive", "harassment", "inappropriate", "other"];
+const THANKS_DISPLAY_MS = 1200;
+
+interface ReportModalProps {
+  visible: boolean;
+  answerId: string | null;
+  onClose: () => void;
+  // Fired the moment the report is on file server-side (before the
+  // thank-you delay) so the host screen can hide the answer immediately,
+  // per spec, without waiting for this modal's own dismiss animation.
+  onReported: (answerId: string) => void;
+}
+
+export function ReportModal({ visible, answerId, onClose, onReported }: ReportModalProps) {
+  const { lang } = useLangStore();
+  const t = translations[lang];
+  const isRtl = lang === "AR";
+
+  const [reason, setReason] = useState<ReportReason>("spam");
+  const [note, setNote] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [thanks, setThanks] = useState(false);
+
+  // Fresh state every time a new answer is opened for reporting — never
+  // carries the previous answer's picked reason/note/thanks state into
+  // the next one.
+  useEffect(() => {
+    if (visible) {
+      setReason("spam");
+      setNote("");
+      setBusy(false);
+      setThanks(false);
+    }
+  }, [visible, answerId]);
+
+  useEffect(() => {
+    if (!thanks) return;
+    const timeout = setTimeout(onClose, THANKS_DISPLAY_MS);
+    return () => clearTimeout(timeout);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [thanks]);
+
+  const handleSubmit = async () => {
+    if (!answerId || busy) return;
+    setBusy(true);
+    try {
+      await reportsApi.submit(answerId, reason, note);
+      onReported(answerId);
+      setThanks(true);
+    } catch (err) {
+      console.error("[ReportModal] report_answer failed:", err);
+      showAlert("", t.report.failedMsg);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
+      <TouchableOpacity style={styles.overlay} activeOpacity={1} onPress={thanks ? undefined : onClose}>
+        <TouchableOpacity style={styles.card} activeOpacity={1} onPress={() => {}}>
+          {thanks ? (
+            <Text style={[styles.thanksTxt, isRtl && styles.rtl]}>{t.report.thanksMsg}</Text>
+          ) : (
+            <>
+              <Text style={[styles.title, isRtl && styles.rtl]}>{t.report.modalTitle}</Text>
+
+              <View style={styles.reasonGrid}>
+                {REASONS.map((r) => (
+                  <TouchableOpacity
+                    key={r}
+                    style={[styles.reasonChip, reason === r && styles.reasonChipOn]}
+                    onPress={() => setReason(r)}
+                    activeOpacity={0.75}
+                  >
+                    <Text style={[styles.reasonChipTxt, reason === r && styles.reasonChipTxtOn]}>
+                      {t.report.reasons[r]}
+                    </Text>
+                  </TouchableOpacity>
+                ))}
+              </View>
+
+              <TextInput
+                style={[styles.noteInput, isRtl && styles.rtl]}
+                placeholder={t.report.notePlaceholder}
+                placeholderTextColor={Colors.muted}
+                value={note}
+                onChangeText={(v) => setNote(v.slice(0, 280))}
+                multiline
+                maxLength={280}
+              />
+
+              <View style={[styles.btnRow, flexRow(isRtl)]}>
+                <TouchableOpacity style={styles.cancelBtn} onPress={onClose} activeOpacity={0.8} disabled={busy}>
+                  <Text style={styles.cancelBtnTxt}>{t.report.cancelBtn}</Text>
+                </TouchableOpacity>
+                <TouchableOpacity style={styles.submitBtn} onPress={handleSubmit} activeOpacity={0.85} disabled={busy}>
+                  {busy
+                    ? <ActivityIndicator size="small" color="#fff" />
+                    : <Text style={styles.submitBtnTxt}>{t.report.submitBtn}</Text>}
+                </TouchableOpacity>
+              </View>
+            </>
+          )}
+        </TouchableOpacity>
+      </TouchableOpacity>
+    </Modal>
+  );
+}
+
+const styles = StyleSheet.create({
+  overlay: { flex: 1, backgroundColor: "rgba(0,0,0,0.7)", alignItems: "center", justifyContent: "center", padding: Spacing.lg },
+  card: {
+    width: "100%", maxWidth: 380, backgroundColor: Colors.bg, borderRadius: BorderRadius.xl,
+    borderWidth: 1, borderColor: Colors.border, padding: Spacing.lg, gap: Spacing.md,
+  },
+  rtl: { textAlign: "right", writingDirection: "rtl" },
+
+  title: { ...Typography.h3, color: Colors.text },
+
+  reasonGrid: { flexDirection: "row", flexWrap: "wrap", gap: Spacing.xs },
+  reasonChip: {
+    borderRadius: BorderRadius.full, borderWidth: 1, borderColor: Colors.border,
+    backgroundColor: Colors.surface, paddingHorizontal: 12, paddingVertical: 7,
+  },
+  reasonChipOn: { borderColor: Colors.red, backgroundColor: Colors.redDim },
+  reasonChipTxt: { ...Typography.caption, color: Colors.sub, fontWeight: "600" },
+  reasonChipTxtOn: { color: Colors.red, fontWeight: "700" },
+
+  noteInput: {
+    minHeight: 64, backgroundColor: Colors.surface, borderRadius: BorderRadius.md,
+    borderWidth: 1, borderColor: Colors.border, padding: Spacing.sm, color: Colors.text,
+    textAlignVertical: "top",
+  },
+
+  btnRow: { gap: Spacing.sm },
+  cancelBtn: { flex: 1, backgroundColor: Colors.surface, borderWidth: 1, borderColor: Colors.border, borderRadius: BorderRadius.md, paddingVertical: 10, alignItems: "center" },
+  cancelBtnTxt: { ...Typography.caption, color: Colors.sub, fontWeight: "700" },
+  submitBtn: { flex: 1, backgroundColor: Colors.red, borderRadius: BorderRadius.md, paddingVertical: 10, alignItems: "center" },
+  submitBtnTxt: { ...Typography.caption, color: "#fff", fontWeight: "800" },
+
+  thanksTxt: { ...Typography.body, color: Colors.text, textAlign: "center", paddingVertical: Spacing.md },
+});

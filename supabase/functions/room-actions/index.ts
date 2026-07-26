@@ -51,6 +51,39 @@ function coupleCategoryForRound(roundNumber: number): string {
   return `couple_${COUPLE_LEVELS[levelIndex]}`;
 }
 
+// Wraps get_random_question with a fallback to the unfiltered "mixed" pool
+// (no p_category) whenever the requested category comes back empty — e.g.
+// a brand-new/thin Arena (like 'community' before it has real questions)
+// with too few or zero questions. Without this, a room stuck on such a
+// category gets question_id=null forever from create_room, or never
+// advances past its current round from advanceRoomRound — the game breaks
+// silently for every player in it, with no error surfaced anywhere.
+// Couple categories are exempt: couple_* is a distinct, curated question
+// pool by design (see coupleCategoryForRound), not a thin-Arena edge case,
+// and falling back to the regular debate/standard pool mid-level would
+// show a couple the wrong kind of question entirely rather than none.
+async function fetchRandomQuestion(
+  // deno-lint-ignore no-explicit-any
+  supabase: any,
+  params: { exclude_ids: string[]; p_category?: string }
+  // deno-lint-ignore no-explicit-any
+): Promise<any[]> {
+  const { data, error } = await supabase.rpc("get_random_question", params);
+  if (error) console.error("get_random_question failed:", error);
+  if ((data?.length ?? 0) > 0) return data;
+
+  if (params.p_category && !params.p_category.startsWith("couple_")) {
+    console.warn("category exhausted, falling back to mixed:", params.p_category);
+    const { data: fallbackData, error: fallbackError } = await supabase.rpc("get_random_question", {
+      exclude_ids: params.exclude_ids,
+    });
+    if (fallbackError) console.error("get_random_question fallback failed:", fallbackError);
+    return fallbackData ?? [];
+  }
+
+  return data ?? [];
+}
+
 // Shared by close_round's sole-winner path, resolve_tie_continue, and
 // sudden_death's submit stage — every place a round's outcome is finally
 // settled (i.e. NOT held at 'tie_pending'/'sudden_death') needs to move
@@ -82,8 +115,7 @@ async function advanceRoomRound(
     const rpcParams: { exclude_ids: string[]; p_category?: string } = { exclude_ids: usedIds };
     if (room.mode === "couple") rpcParams.p_category = coupleCategoryForRound(room.round_number + 1);
     else if (room.category) rpcParams.p_category = room.category;
-    const { data: nextQuestions, error: nextQuestionError } = await supabase.rpc("get_random_question", rpcParams);
-    if (nextQuestionError) console.error("get_random_question failed:", nextQuestionError);
+    const nextQuestions = await fetchRandomQuestion(supabase, rpcParams);
     const nextQ = nextQuestions?.[0] ?? null;
 
     await supabase
@@ -209,15 +241,14 @@ serve(async (req: Request) => {
       // category='debate' OR tier='standard' pick — the room-level `tier`
       // param no longer narrows that pick; it still gets stored on the
       // room row for other uses.
-      const { data: firstQuestions, error: questionError } = await supabase.rpc(
-        "get_random_question",
+      const firstQuestions = await fetchRandomQuestion(
+        supabase,
         isCouple
           ? { exclude_ids: [], p_category: coupleCategoryForRound(1) }
           : normalizedCategory
             ? { exclude_ids: [], p_category: normalizedCategory }
             : { exclude_ids: [] }
       );
-      if (questionError) console.error("get_random_question failed:", questionError);
       const question = firstQuestions?.[0] ?? null;
 
       const { data: room, error } = await supabase

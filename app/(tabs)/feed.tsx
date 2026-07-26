@@ -9,6 +9,7 @@ import { translations } from "../../lib/i18n";
 import { flexRow } from "../../lib/rtl";
 import { Avatar } from "../../components/Avatar";
 import { ReactionBar } from "../../components/ReactionBar";
+import { ReportModal } from "../../components/ReportModal";
 
 const STYLE_EMOJI: Record<StyleKey, string> = { funny: "😂", honest: "💙", brave: "🔥", empathy: "🤝" };
 
@@ -36,6 +37,12 @@ export default function FeedScreen() {
 
   const [toastVisible, setToastVisible] = useState(false);
   const toastAnim = useRef(new Animated.Value(0)).current;
+
+  // Reported answers vanish from the feed immediately, client-side — no
+  // refetch needed, and no wait for the admin queue to act (auto-hide only
+  // kicks in at report_count >= 3 — see supabase/sql/reports.sql).
+  const [reportingId, setReportingId] = useState<string | null>(null);
+  const [hiddenIds, setHiddenIds] = useState<Set<string>>(new Set());
 
   useEffect(() => {
     let cancelled = false;
@@ -101,13 +108,13 @@ export default function FeedScreen() {
           </TouchableOpacity>
         </View>
 
-        {entries.length === 0 ? (
+        {entries.filter((e) => !hiddenIds.has(e.id)).length === 0 ? (
           <View style={styles.emptyCard}>
             <Text style={styles.emptyIcon}>👥</Text>
             <Text style={[styles.emptyTxt, isRtl && styles.rtl]}>{t.feed.empty}</Text>
           </View>
         ) : (
-          entries.map((entry) => {
+          entries.filter((e) => !hiddenIds.has(e.id)).map((entry) => {
             const meta = entry.style && (entry.style as StyleKey) in StyleColors
               ? { emoji: STYLE_EMOJI[entry.style as StyleKey], color: StyleColors[entry.style as StyleKey] }
               : { emoji: "💭", color: Colors.muted };
@@ -147,6 +154,16 @@ export default function FeedScreen() {
                     <TouchableOpacity style={styles.giftBtn} onPress={showToast} activeOpacity={0.7}>
                       <Text style={styles.giftIcon}>🎁</Text>
                     </TouchableOpacity>
+                    {entry.userId !== user?.id && (
+                      <TouchableOpacity
+                        style={styles.giftBtn}
+                        onPress={() => setReportingId(entry.id)}
+                        activeOpacity={0.7}
+                        accessibilityLabel={t.report.flagLabel}
+                      >
+                        <Text style={styles.giftIcon}>🚩</Text>
+                      </TouchableOpacity>
+                    )}
                   </View>
                 </View>
 
@@ -180,6 +197,13 @@ export default function FeedScreen() {
           </View>
         </Animated.View>
       )}
+
+      <ReportModal
+        visible={!!reportingId}
+        answerId={reportingId}
+        onClose={() => setReportingId(null)}
+        onReported={(answerId) => setHiddenIds((prev) => new Set(prev).add(answerId))}
+      />
     </View>
   );
 }

@@ -7,6 +7,18 @@
 // sent to the RPC as p_category itself. couple_* categories are
 // deliberately not listed here; they belong only to Couple mode
 // (lib/couple.ts), never to Home/Solo/Party arena selection.
+//
+// Minimum question threshold: an Arena shouldn't be added here until its
+// category has at least 5 questions in the pool — below that, rounds
+// start repeating the same 1-2 questions almost immediately, which reads
+// as broken even though it technically works. This is a manual/editorial
+// check (there's no automatic count-and-hide here), not a hard runtime
+// requirement: supabase/functions/room-actions/index.ts's
+// fetchRandomQuestion() falls back to the unfiltered "mixed" pool whenever
+// a category comes back with zero questions, so an Arena that dips to 0
+// (or is picked before it has any) degrades to Mixed instead of breaking
+// the room — but that fallback doesn't fix repetition once a thin
+// category has, say, 1-4 questions and just hasn't fully run out yet.
 
 export interface Arena {
   id: string;
@@ -76,16 +88,11 @@ export const ARENAS: Arena[] = [
     names: { de: "Fantasie", ar: "خيال", en: "Fantasy" },
     colors: ["#6D28D9", "#C4B5FD"],
   },
-  // Approved community question submissions (see
+  // "community" (approved question submissions — see
   // supabase/sql/question_submissions.sql's admin_approve_submission,
   // which hardcodes category='community' regardless of what the submitter
-  // originally picked) — never itself a submit-question category choice
-  // (see PICKABLE_ARENAS in app/submit-question.tsx), only ever assigned
-  // at approval time.
-  {
-    id: "community",
-    icon: "💡",
-    names: { de: "Community", ar: "المجتمع", en: "Community" },
-    colors: ["#7E22CE", "#D8B4FE"],
-  },
+  // originally picked) is below the minimum-question threshold documented
+  // above, so it's deliberately not listed here yet — only ever assigned
+  // to a question at approval time, never chosen as an Arena. Re-add it
+  // once the community category has 5+ approved questions.
 ];

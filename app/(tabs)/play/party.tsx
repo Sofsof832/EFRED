@@ -31,7 +31,7 @@ import ViewShot from "react-native-view-shot";
 import { ShareCard } from "../../../components/ShareCard";
 import { captureAndShare } from "../../../lib/share";
 import { showAlert } from "../../../lib/alert";
-import { ReactionBar } from "../../../components/ReactionBar";
+import { ReportModal } from "../../../components/ReportModal";
 
 // ── Types ──────────────────────────────────────────────────────
 type Phase = "entry" | "lobby" | "style" | "answering" | "voting" | "scoreboard";
@@ -184,6 +184,13 @@ export default function PartyScreen() {
   const [shareBusy, setShareBusy] = useState(false);
   const shareCardRef = useRef<ViewShot>(null);
 
+  // ── Report (🚩): voting-phase cards and results/winner cards alike.
+  // Reported answers vanish from this client immediately — no refetch,
+  // no wait for admin action (report_count >= 3 auto-hides server-side,
+  // see supabase/sql/reports.sql, but that's independent of this).
+  const [reportingId, setReportingId] = useState<string | null>(null);
+  const [hiddenAnswerIds, setHiddenAnswerIds] = useState<Set<string>>(new Set());
+
   const myAnswerId = useRef<string | null>(null);
   const lastRoundNumberRef = useRef<number | null>(null);
   // close_round advances rooms.question_id to the *next* round's question
@@ -203,6 +210,13 @@ export default function PartyScreen() {
   // completed, so the effect's fetch-based path (same one every non-host
   // client uses) is still the fallback.
   const hostAppliedRoundEndRef = useRef(false);
+  // Guards the auto-close-on-all-voted effect below from firing more than
+  // once for the same round while waiting for the server's round-change to
+  // come back over realtime (close_round is otherwise safe to call twice —
+  // its atomic 'playing'->'scoring' claim in room-actions/index.ts means a
+  // second call just gets already_closed:true — but there's no reason to
+  // make the redundant request).
+  const autoClosedRoundRef = useRef<number | null>(null);
   const revealTimeoutsRef = useRef<ReturnType<typeof setTimeout>[]>([]);
   const shimmerLoopRef = useRef<Animated.CompositeAnimation | null>(null);
   const waveLoopsRef = useRef<Animated.CompositeAnimation[]>([]);
@@ -426,6 +440,26 @@ export default function PartyScreen() {
     applyRoundEnd(null, null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [room?.round_number, room?.phase, isHost]);
+
+  // ── Host only: once every participant has voted, close the round
+  // automatically instead of relying solely on a manual tap. Votes aren't
+  // tracked per-voter on the client, so this approximates "everyone voted"
+  // as total votes-cast >= participant count; the 👑 host button below is
+  // now gated to phase 'voting' plus at least one cast vote (see
+  // canControlRound), so it's just a fallback for a straggler who never
+  // votes, not exposed for the whole round the way it used to be.
+  useEffect(() => {
+    if (!isHost || !room || phase !== "voting" || busy) return;
+    if (participants.length <= 1) return;
+    if (autoClosedRoundRef.current === room.round_number) return;
+
+    const totalVotes = answers.reduce((sum, a) => sum + (a.vote_count ?? 0), 0);
+    if (totalVotes < participants.length) return;
+
+    autoClosedRoundRef.current = room.round_number;
+    handleNextRound();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [answers, participants.length, phase, isHost, room?.round_number, busy]);
 
   // ── Sudden Death countdown — derived from the persisted deadline
   // (sudden_death_deadline, a real timestamp column), not a bare
@@ -718,7 +752,9 @@ export default function PartyScreen() {
       onParticipantUpdate: refetchParticipants,
       onAnswerNew: refetchAnswers,
       onVoteUpdate: refetchAnswers,
-      onRoomUpdate: (payload: any) => useRoomStore.getState().setRoom(payload.new as Room),
+      onRoomUpdate: (payload: any) => {
+        useRoomStore.getState().setRoom(payload.new as Room);
+      },
       onAdvanceRound: applyNewRound,
     });
     setChannel(channel);
@@ -835,8 +871,12 @@ export default function PartyScreen() {
             won: false,
           });
         }
-      } catch {
-        // Best-effort — the round continues on whatever's already fetched.
+      } catch (err) {
+        // Was previously a silent best-effort catch — logged now because a
+        // swallowed insert failure here (RLS, network, etc.) is exactly
+        // what would make this player's answer never exist server-side
+        // while their own client still moves on to voting as if it had.
+        console.error("[Party] submitAnswer: answers.submit() FAILED", err);
       }
     }
 
@@ -1007,6 +1047,7 @@ export default function PartyScreen() {
     leaveRoom();
     resetRound();
     lastRoundNumberRef.current = null;
+    autoClosedRoundRef.current = null;
     myAnswerId.current = null;
     setRoundResult(null);
     setPhase("entry");
@@ -1029,7 +1070,18 @@ export default function PartyScreen() {
   const langKey    = lang.toLowerCase() as "de" | "ar" | "en";
   const timerColor = timeLeft <= 10 ? Colors.red : Colors.accent;
   const sortedParticipants = [...participants].sort((a, b) => b.score - a.score);
-  const canControlRound = isHost && room?.phase === "playing";
+  // Host's manual "end round" control — deliberately withheld until voting
+  // is both reachable AND actually underway (phase 'voting' plus at least
+  // one cast vote), not just whenever room.phase === 'playing' (that alone
+  // covers style/answering too, since the server has no separate phase for
+  // them). Before this, the button was live from the moment a round
+  // started; any tap during style/answering — habit, mis-tap, anything —
+  // called close_round with zero answers/votes in and ended the round
+  // instantly, before voting was ever visible. The auto-close-on-all-voted
+  // effect above is the primary path now; this button is only a fallback
+  // for a straggler who never votes.
+  const roundVoteCount = answers.reduce((sum, a) => sum + (a.vote_count ?? 0), 0);
+  const canControlRound = isHost && room?.phase === "playing" && phase === "voting" && roundVoteCount > 0;
   const maxRoundVotes = roundResult?.winners[0]?.votes || 1;
   // The player's own winning entry this round, if any — feeds both the
   // per-card "Teilen" button and the off-screen ShareCard below.
@@ -1065,13 +1117,11 @@ export default function PartyScreen() {
           </View>
         </View>
 
-        {canControlRound && (phase === "style" || phase === "answering" || phase === "voting") && (
-          <TouchableOpacity style={styles.hostNextBtn} onPress={handleNextRound} disabled={busy} activeOpacity={0.85}>
+        {canControlRound && (
+          <TouchableOpacity style={styles.hostNextBtn} onPress={() => handleNextRound()} disabled={busy} activeOpacity={0.85}>
             {busy
               ? <ActivityIndicator size="small" color={Colors.accent} />
-              : <Text style={styles.hostNextBtnTxt}>
-                  👑 {phase === "voting" ? t.party.endVotingBtn : t.party.nextRoundBtn}
-                </Text>
+              : <Text style={styles.hostNextBtnTxt}>👑 {t.party.endVotingBtn}</Text>
             }
           </TouchableOpacity>
         )}
@@ -1326,7 +1376,7 @@ export default function PartyScreen() {
             <View>
               <Text style={[styles.sectionLabel, isRtl && styles.rtl]}>{t.common.voteForBest}</Text>
 
-              {votingOrderAnswers.map((a, idx) => {
+              {votingOrderAnswers.filter((a) => !hiddenAnswerIds.has(a.id)).map((a, idx) => {
                 const isOwn   = a.user_id === currentUser?.id || a.id === myAnswerId.current;
                 const isVoted = votedAnswerId === a.id;
                 const styleKey = ((a.style as Style) ?? "honest");
@@ -1368,8 +1418,17 @@ export default function PartyScreen() {
                     <View style={[styles.voteCountRow, flexRow(isRtl)]}>
                       <Text style={styles.voteCountTxt}>❤️ {a.vote_count}</Text>
                       {isVoted && <Text style={styles.votedMark}>{t.common.yourPick}</Text>}
+                      {!isOwn && (
+                        <TouchableOpacity
+                          onPress={() => setReportingId(a.id)}
+                          activeOpacity={0.7}
+                          accessibilityLabel={t.report.flagLabel}
+                          style={styles.reportBtn}
+                        >
+                          <Text style={styles.reportBtnTxt}>🚩</Text>
+                        </TouchableOpacity>
+                      )}
                     </View>
-                    <ReactionBar answerId={a.id} isRtl={isRtl} />
                   </TouchableOpacity>
                 );
               })}
@@ -1393,6 +1452,13 @@ export default function PartyScreen() {
               {revealStage === "ranking" && (
                 <View style={{ marginBottom: Spacing.lg, gap: Spacing.sm }}>
                   {revealList.map((r, i) => {
+                    // Left in place as an empty slot (not filtered out of
+                    // revealList itself) rather than re-indexed — cardAnim/
+                    // barAnim above are matched to this array's original
+                    // positions, and reporting mid-reveal is rare enough
+                    // that a gap is preferable to renumbering every other
+                    // card's animation.
+                    if (hiddenAnswerIds.has(r.answerId)) return null;
                     const m = STYLE_META.find((s) => s.key === r.style) ?? STYLE_META[1];
                     const pct = maxRoundVotes > 0 ? Math.min(100, (r.votes / maxRoundVotes) * 100) : 0;
                     const cardAnim = cardAnims[i] ?? cardAnims[cardAnims.length - 1];
@@ -1423,6 +1489,16 @@ export default function PartyScreen() {
                             }]} />
                           </View>
                           <Text style={styles.rankVotesTxt}>❤️ {r.votes}</Text>
+                          {!r.isMine && (
+                            <TouchableOpacity
+                              onPress={() => setReportingId(r.answerId)}
+                              activeOpacity={0.7}
+                              accessibilityLabel={t.report.flagLabel}
+                              style={styles.reportBtn}
+                            >
+                              <Text style={styles.reportBtnTxt}>🚩</Text>
+                            </TouchableOpacity>
+                          )}
                         </View>
                       </Animated.View>
                     );
@@ -1455,7 +1531,7 @@ export default function PartyScreen() {
                     </View>
                   )}
 
-                  {roundResult.winners.map((w, i) => (
+                  {roundResult.winners.map((w, i) => hiddenAnswerIds.has(w.answerId) ? null : (
                     <View key={w.answerId} style={styles.winnerCardWrap}>
                       <View
                         style={[
@@ -1483,8 +1559,19 @@ export default function PartyScreen() {
                           </Text>
                         )}
                         <Text style={styles.winnerTxt}>{w.text}</Text>
-                        <Text style={styles.winnerVotes}>❤️ {w.votes}</Text>
-                        <ReactionBar answerId={w.answerId} isRtl={isRtl} />
+                        <View style={[styles.winnerVotesRow, flexRow(isRtl)]}>
+                          <Text style={styles.winnerVotes}>❤️ {w.votes}</Text>
+                          {!w.isMine && (
+                            <TouchableOpacity
+                              onPress={() => setReportingId(w.answerId)}
+                              activeOpacity={0.7}
+                              accessibilityLabel={t.report.flagLabel}
+                              style={styles.reportBtn}
+                            >
+                              <Text style={styles.reportBtnTxt}>🚩</Text>
+                            </TouchableOpacity>
+                          )}
+                        </View>
                         {w.isMine && (
                           <TouchableOpacity
                             style={styles.shareWinBtn}
@@ -1757,6 +1844,13 @@ export default function PartyScreen() {
           </ViewShot>
         </View>
       )}
+
+      <ReportModal
+        visible={!!reportingId}
+        answerId={reportingId}
+        onClose={() => setReportingId(null)}
+        onReported={(answerId) => setHiddenAnswerIds((prev) => new Set(prev).add(answerId))}
+      />
     </KeyboardAvoidingView>
   );
 }
@@ -1872,6 +1966,8 @@ const styles = StyleSheet.create({
   answerTxt:       { ...Typography.body, color: Colors.text, lineHeight: 22 },
   voteCountRow:    { alignItems: "center", gap: Spacing.sm, marginTop: 2 },
   voteCountTxt:    { ...Typography.caption, color: Colors.sub, fontWeight: "700" },
+  reportBtn:       { padding: 2 },
+  reportBtnTxt:    { fontSize: 13, opacity: 0.6 },
   votedMark:       { ...Typography.caption, color: "#BE185D", fontWeight: "600" },
   waitingHint:     { ...Typography.caption, color: Colors.muted, textAlign: "center", marginTop: Spacing.sm },
 
@@ -1886,6 +1982,7 @@ const styles = StyleSheet.create({
   winnerLabel:  { ...Typography.label, color: Colors.amber, textTransform: "uppercase", letterSpacing: 1 },
   suddenDeathWinnerTag: { ...Typography.caption, color: Colors.red, fontWeight: "800", marginTop: 2 },
   winnerTxt:    { fontSize: 17, fontWeight: "700", color: Colors.text, lineHeight: 24 },
+  winnerVotesRow: { alignItems: "center", gap: Spacing.sm },
   winnerVotes:  { ...Typography.caption, color: Colors.amber, fontWeight: "700" },
   shareWinBtn: {
     flexDirection: "row",

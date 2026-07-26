@@ -18,14 +18,14 @@ import { Colors, CoupleColors, Spacing, Typography, BorderRadius, type StyleKey 
 import { useLangStore, useAuthStore } from "../../../store";
 import { translations } from "../../../lib/i18n";
 import { flexRow } from "../../../lib/rtl";
-import { social, admin, submissions as submissionsApi, type PendingSubmission } from "../../../lib/supabase";
+import { social, admin, submissions as submissionsApi, type PendingSubmission, type PendingReport } from "../../../lib/supabase";
 import { Avatar } from "../../../components/Avatar";
 import { Companion, CompanionEgg } from "../../../components/Companion";
 import { companionForStyle, stageForStyleCount } from "../../../lib/companions";
 import { ARENAS } from "../../../lib/arenas";
 import { showAlert, confirmAlert } from "../../../lib/alert";
 
-type Section = "questions" | "users" | "self";
+type Section = "questions" | "users" | "self" | "reports";
 
 // Shared by every question shape the inline editor can open — the "Alle
 // Fragen" list rows (AdminQuestion) and the "Tagesfrage" card
@@ -50,6 +50,11 @@ interface DailyQuestion extends EditableQuestion {
   // admin_confirm_daily_questions has published it, and only ever equal
   // to today's date at that point (see supabase/sql/daily_confirm.sql).
   daily_date: string | null;
+  // 'admin' = picked via this panel, 'auto' = filled in by
+  // ensure_daily_questions() because the admin hadn't picked one (see
+  // supabase/sql/daily_fallback.sql). Null never happens for a row with a
+  // daily_slot, but the DB column itself is nullable.
+  source: "admin" | "auto" | null;
 }
 
 // Same UTC-based "YYYY-MM-DD" convention as questions.getDaily()
@@ -293,6 +298,42 @@ export default function AdminScreen() {
       setRejectBusy(false);
     }
   };
+
+  // ── 🚩 Meldungen (reported answers) ──────────────────────────
+  const [pendingReports, setPendingReports] = useState<PendingReport[]>([]);
+  const [reportsLoading, setReportsLoading] = useState(true);
+  // The report currently mid-action (dismiss or remove) — disables just
+  // that report's own two buttons, same idiom as approveBusy/rejectBusy
+  // but per-row since either button on any row can be tapped independently.
+  const [reviewingReportId, setReviewingReportId] = useState<string | null>(null);
+
+  const loadReports = async () => {
+    setReportsLoading(true);
+    try {
+      const rows = await admin.getPendingReports();
+      setPendingReports(rows);
+    } catch {
+      setPendingReports([]);
+    } finally {
+      setReportsLoading(false);
+    }
+  };
+
+  useEffect(() => { loadReports(); }, []);
+
+  const handleReviewReport = async (reportId: string, action: "dismiss" | "remove") => {
+    if (reviewingReportId) return;
+    setReviewingReportId(reportId);
+    try {
+      await admin.reviewReport(reportId, action);
+      setPendingReports((prev) => prev.filter((r) => r.id !== reportId));
+    } catch {
+      showAlert("", action === "dismiss" ? t.admin.reportsDismissFailedMsg : t.admin.reportsRemoveFailedMsg);
+    } finally {
+      setReviewingReportId(null);
+    }
+  };
+
   const langKey = lang.toLowerCase() as "de" | "ar" | "en";
 
   // "Alle" first, then every real Arena (skipping "mixed" — a client-only
@@ -692,7 +733,7 @@ export default function AdminScreen() {
 
         {/* Segmented control */}
         <View style={[styles.segmentPill, flexRow(isRtl)]}>
-          {(["questions", "users", "self"] as Section[]).map((s) => (
+          {(["questions", "users", "self", "reports"] as Section[]).map((s) => (
             <TouchableOpacity
               key={s}
               onPress={() => setSection(s)}
@@ -700,8 +741,16 @@ export default function AdminScreen() {
               activeOpacity={0.75}
             >
               <Text style={[styles.segmentTxt, section === s && styles.segmentTxtOn]} numberOfLines={1}>
-                {s === "questions" ? t.admin.questionsTab : s === "users" ? t.admin.usersTab : t.admin.selfTab}
+                {s === "questions" ? t.admin.questionsTab
+                  : s === "users" ? t.admin.usersTab
+                  : s === "self" ? t.admin.selfTab
+                  : t.admin.reportsTab}
               </Text>
+              {s === "reports" && pendingReports.length > 0 && (
+                <View style={[styles.tabBadge, isRtl && styles.tabBadgeRtl]}>
+                  <Text style={styles.tabBadgeTxt}>{pendingReports.length}</Text>
+                </View>
+              )}
             </TouchableOpacity>
           ))}
         </View>
@@ -816,7 +865,14 @@ export default function AdminScreen() {
                   const isPicking = pickingSlot === slot;
                   return (
                     <View key={slot} style={[styles.dailySlotCard, slot > 1 && styles.dailySlotCardDivider]}>
-                      <Text style={[styles.dailySlotLabel, isRtl && styles.rtl]}>{t.admin.dailySlotLabel(slot)}</Text>
+                      <View style={[styles.dailySlotLabelRow, flexRow(isRtl)]}>
+                        <Text style={[styles.dailySlotLabel, isRtl && styles.rtl]}>{t.admin.dailySlotLabel(slot)}</Text>
+                        {q?.source === "auto" && (
+                          <View style={styles.autoBadge}>
+                            <Text style={styles.autoBadgeTxt}>{t.admin.dailyAutoBadge}</Text>
+                          </View>
+                        )}
+                      </View>
 
                       {q ? (
                         <>
@@ -1159,6 +1215,89 @@ export default function AdminScreen() {
             </TouchableOpacity>
           </View>
         )}
+
+        {/* ── 🚩 Meldungen (reported answers) ── */}
+        {section === "reports" && (
+          <View style={styles.submissionsCard}>
+            <View style={[styles.submissionsHeader, flexRow(isRtl)]}>
+              <Text style={[styles.dailyTitle, isRtl && styles.rtl]}>{t.admin.reportsTitle}</Text>
+              {pendingReports.length > 0 && (
+                <View style={styles.submissionsBadge}>
+                  <Text style={styles.submissionsBadgeTxt}>{pendingReports.length}</Text>
+                </View>
+              )}
+            </View>
+
+            {reportsLoading ? (
+              <ActivityIndicator size="small" color={Colors.accent} style={styles.spinner} />
+            ) : pendingReports.length === 0 ? (
+              <Text style={[styles.emptyTxt, isRtl && styles.rtl]}>{t.admin.reportsEmpty}</Text>
+            ) : (
+              pendingReports.map((r) => {
+                const questionText = lang === "AR" ? r.question_text_ar : r.question_text_de;
+                const dateLabel = new Date(r.created_at).toLocaleDateString(
+                  lang === "AR" ? "ar" : lang === "EN" ? "en" : "de",
+                  { day: "2-digit", month: "short", year: "numeric" }
+                );
+                const busy = reviewingReportId === r.id;
+                return (
+                  <View key={r.id} style={styles.submissionCard}>
+                    <View style={[styles.tagRow, flexRow(isRtl)]}>
+                      <View style={[styles.tag, { backgroundColor: Colors.red + "22", borderColor: Colors.red }]}>
+                        <Text style={[styles.tagTxt, { color: Colors.red }]}>{t.report.reasons[r.reason]}</Text>
+                      </View>
+                      <View style={styles.tag}>
+                        <Text style={styles.tagTxt}>{t.admin.reportsCountLabel(r.report_count)}</Text>
+                      </View>
+                    </View>
+
+                    <Text style={[styles.submissionReasonLabel, isRtl && styles.rtl]}>{t.admin.reportsQuestionLabel}</Text>
+                    <Text style={[styles.submissionReasonTxt, isRtl && styles.rtl]} numberOfLines={2}>{questionText}</Text>
+
+                    <Text style={[styles.submissionReasonLabel, isRtl && styles.rtl]}>{t.admin.reportsAnswerLabel}</Text>
+                    <Text style={[styles.submissionReasonTxt, isRtl && styles.rtl]}>{r.answer_text}</Text>
+
+                    {r.note && (
+                      <>
+                        <Text style={[styles.submissionReasonLabel, isRtl && styles.rtl]}>{t.admin.reportsNoteLabel}</Text>
+                        <Text style={[styles.submissionReasonTxt, isRtl && styles.rtl]}>{r.note}</Text>
+                      </>
+                    )}
+
+                    <Text style={[styles.submissionDate, isRtl && styles.rtl]}>
+                      {r.reporter_username ? t.admin.reportsReportedBy(r.reporter_username) : t.admin.reportsReportedByGuest}
+                      {" · "}
+                      {dateLabel}
+                    </Text>
+
+                    <View style={[styles.submissionActionRow, flexRow(isRtl)]}>
+                      <TouchableOpacity
+                        style={styles.modalCancelBtn}
+                        onPress={() => handleReviewReport(r.id, "dismiss")}
+                        activeOpacity={0.85}
+                        disabled={busy}
+                      >
+                        {busy
+                          ? <ActivityIndicator size="small" color={Colors.sub} />
+                          : <Text style={styles.modalCancelTxt}>{t.admin.reportsDismissBtn}</Text>}
+                      </TouchableOpacity>
+                      <TouchableOpacity
+                        style={styles.rejectBtn}
+                        onPress={() => handleReviewReport(r.id, "remove")}
+                        activeOpacity={0.85}
+                        disabled={busy}
+                      >
+                        {busy
+                          ? <ActivityIndicator size="small" color={Colors.red} />
+                          : <Text style={styles.rejectBtnTxt}>{t.admin.reportsRemoveBtn}</Text>}
+                      </TouchableOpacity>
+                    </View>
+                  </View>
+                );
+              })
+            )}
+          </View>
+        )}
       </ScrollView>
 
       {/* ── Approve submission: confirm show_author ── */}
@@ -1233,10 +1372,16 @@ const styles = StyleSheet.create({
     padding: 4,
     gap: 4,
   },
-  segmentBtn: { flex: 1, paddingVertical: 8, borderRadius: BorderRadius.full, alignItems: "center" },
+  segmentBtn: { flex: 1, paddingVertical: 8, borderRadius: BorderRadius.full, alignItems: "center", position: "relative" },
   segmentBtnOn: { backgroundColor: Colors.accent },
   segmentTxt: { ...Typography.caption, fontWeight: "700", color: Colors.muted },
   segmentTxtOn: { color: "#fff" },
+  tabBadge: {
+    position: "absolute", top: -4, right: -4, minWidth: 16, height: 16, borderRadius: 8,
+    backgroundColor: Colors.red, alignItems: "center", justifyContent: "center", paddingHorizontal: 3,
+  },
+  tabBadgeRtl: { right: undefined, left: -4 },
+  tabBadgeTxt: { fontSize: 10, fontWeight: "800", color: "#fff" },
 
   dailyCard: {
     backgroundColor: Colors.accentDim,
@@ -1252,7 +1397,10 @@ const styles = StyleSheet.create({
   dailyTitle: { ...Typography.h3, color: Colors.text },
   dailySlotCard: { gap: Spacing.sm },
   dailySlotCardDivider: { paddingTop: Spacing.md, marginTop: Spacing.sm, borderTopWidth: 1, borderTopColor: Colors.accent + "33" },
+  dailySlotLabelRow: { alignItems: "center", gap: Spacing.xs },
   dailySlotLabel: { ...Typography.label, color: Colors.accent, fontWeight: "800", textTransform: "uppercase", letterSpacing: 1 },
+  autoBadge: { backgroundColor: Colors.amber + "33", borderColor: Colors.amber, borderWidth: 1, borderRadius: BorderRadius.sm, paddingHorizontal: 6, paddingVertical: 1 },
+  autoBadgeTxt: { ...Typography.label, color: Colors.amber, fontWeight: "700", fontSize: 10 },
   dailyActions: { gap: Spacing.sm, marginTop: Spacing.xs },
   pickDailyBtn: { flex: 1, backgroundColor: Colors.accent, borderRadius: BorderRadius.md, paddingVertical: 10, alignItems: "center" },
   pickDailyBtnTxt: { ...Typography.button, color: "#fff" },

@@ -225,6 +225,14 @@ export const questions = {
   // submitter: same embedded-username join as getById above, for the
   // Heute screen's "💡 von @username" credit line.
   getDaily: async () => {
+    // Best-effort: fills any of today's 3 slots the admin hasn't set (or
+    // hasn't confirmed) yet — see ensure_daily_questions in supabase/sql/
+    // daily_fallback.sql. Swallowed on failure so a transient RPC error
+    // never blocks fetching whatever's already published; the select
+    // below is still the source of truth either way.
+    const { error: ensureError } = await supabase.rpc("ensure_daily_questions");
+    if (ensureError) console.warn("[questions.getDaily] ensure_daily_questions failed:", ensureError);
+
     const today = new Date().toISOString().split("T")[0];
     const { data, error } = await supabase
       .from("questions")
@@ -1007,7 +1015,7 @@ export const admin = {
   getDailyQuestions: async () => {
     const { data, error } = await supabase
       .from("questions")
-      .select("id, text_de, text_ar, text_en, category, tier, daily_slot, daily_date")
+      .select("id, text_de, text_ar, text_en, category, tier, daily_slot, daily_date, source")
       .eq("is_daily", true)
       .not("daily_slot", "is", null)
       .order("daily_slot", { ascending: true });
@@ -1090,6 +1098,20 @@ export const admin = {
     const { error } = await supabase.rpc("admin_reset_daily_answers", { question_ids: questionIds });
     if (error) throw error;
   },
+
+  // Admin-only — see get_pending_reports in supabase/sql/reports.sql.
+  getPendingReports: async (): Promise<PendingReport[]> => {
+    const { data, error } = await supabase.rpc("get_pending_reports");
+    if (error) throw error;
+    return (data ?? []) as PendingReport[];
+  },
+
+  // action: 'dismiss' (Verwerfen — no change to the answer) or 'remove'
+  // (Entfernen — sets the answer's is_flagged=true, hiding it everywhere).
+  reviewReport: async (reportId: string, action: "dismiss" | "remove"): Promise<void> => {
+    const { error } = await supabase.rpc("admin_review_report", { report_id: reportId, action });
+    if (error) throw error;
+  },
 };
 
 // ── PUSH TOKENS ──────────────────────────────────────────────
@@ -1137,6 +1159,39 @@ export const reactions = {
     return (data ?? []) as { emoji: string; count: number; reacted_by_me: boolean }[];
   },
 };
+
+export type ReportReason = "spam" | "offensive" | "harassment" | "inappropriate" | "other";
+
+// ── REPORTS (content moderation) ────────────────────────────────
+// Answer flagging — components/ReportModal.tsx is the only UI that calls
+// submit(). See supabase/sql/reports.sql.
+export const reports = {
+  // report_answer() treats a repeat report from the same user on the same
+  // answer as a graceful no-op (ON CONFLICT DO NOTHING) — never throws for
+  // that case, so the caller can always show the same "thanks, we're
+  // reviewing" state on success.
+  submit: async (answerId: string, reason: ReportReason, note?: string): Promise<void> => {
+    const { error } = await supabase.rpc("report_answer", {
+      p_answer_id: answerId,
+      p_reason: reason,
+      p_note: note?.trim() || null,
+    });
+    if (error) throw error;
+  },
+};
+
+export interface PendingReport {
+  id: string;
+  answer_id: string;
+  answer_text: string;
+  report_count: number;
+  question_text_de: string;
+  question_text_ar: string;
+  reason: ReportReason;
+  note: string | null;
+  reporter_username: string | null;
+  created_at: string;
+}
 
 // ── QUESTION SUBMISSIONS ────────────────────────────────────────
 // Community question submissions — app/submit-question.tsx (create),
