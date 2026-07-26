@@ -15,10 +15,10 @@ import {
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Colors, CoupleColors, Spacing, Typography, BorderRadius, type StyleKey } from "../../../constants/design";
-import { useLangStore, useAuthStore } from "../../../store";
+import { useLangStore, useAuthStore, useProgressStore, type User } from "../../../store";
 import { translations } from "../../../lib/i18n";
 import { flexRow } from "../../../lib/rtl";
-import { social, admin, submissions as submissionsApi, type PendingSubmission, type PendingReport } from "../../../lib/supabase";
+import { social, admin, auth, submissions as submissionsApi, supabase, type PendingSubmission, type PendingReport } from "../../../lib/supabase";
 import { Avatar } from "../../../components/Avatar";
 import { Companion, CompanionEgg } from "../../../components/Companion";
 import { companionForStyle, stageForStyleCount } from "../../../lib/companions";
@@ -410,25 +410,63 @@ export default function AdminScreen() {
     }
   };
 
+  // TEMPORARY debug instrumentation (per explicit request) — every
+  // Alert.* call below is showAlert/confirmAlert, not raw Alert.alert:
+  // react-native-web's Alert.alert is a total no-op (see lib/alert.ts), so
+  // a raw Alert.alert here would silently show nothing on web and defeat
+  // the entire point of surfacing these at runtime. Remove this block
+  // (and revert to the plain try/catch) once the real failure is found.
   const handleDeleteQuestion = (q: AdminQuestion) => {
-    Alert.alert(t.admin.deleteQuestionConfirmTitle, t.admin.deleteQuestionConfirmMsg(q.text_de), [
-      { text: t.admin.cancel, style: "cancel" },
-      {
-        text: t.admin.deleteBtn,
-        style: "destructive",
-        onPress: async () => {
-          setDeletingQuestionId(q.id);
-          try {
-            await admin.deleteQuestion(q.id);
-            setQuestions((prev) => prev.filter((x) => x.id !== q.id));
-          } catch {
-            Alert.alert("", t.admin.deleteQuestionFailed);
-          } finally {
-            setDeletingQuestionId(null);
+    if (!currentUser) {
+      showAlert("Debug", "currentUser is null — auth/session not loaded yet.");
+    }
+    // confirmAlert, not Alert.alert directly — react-native-web's
+    // Alert.alert is a total no-op (see lib/alert.ts), so on web the
+    // confirm dialog never appeared and this destructive callback (the
+    // actual delete_question RPC call) never ran. Same bug as
+    // handleDeleteSelf originally had.
+    confirmAlert({
+      title: t.admin.deleteQuestionConfirmTitle,
+      message: t.admin.deleteQuestionConfirmMsg(q.text_de),
+      confirmLabel: t.admin.deleteBtn,
+      cancelLabel: t.admin.cancel,
+      destructive: true,
+      onConfirm: async () => {
+        setDeletingQuestionId(q.id);
+        try {
+          showAlert("Debug", "Calling delete_question with question_id: " + q.id);
+
+          const { data: isAdminData, error: isAdminError } = await supabase.rpc("is_admin");
+          showAlert("is_admin() result", JSON.stringify({ data: isAdminData, error: isAdminError }));
+          if (isAdminError) throw isAdminError;
+          if (!isAdminData) {
+            showAlert("Debug", "is_admin() returned false for this user — the RPC will reject with 'Forbidden: admin only'.");
           }
-        },
+
+          // Calling supabase.rpc directly here (instead of
+          // admin.deleteQuestion, see lib/supabase.ts) so both `data` and
+          // `error` — including error.code/error.message — are visible,
+          // rather than only a thrown Error.
+          const { data: result, error } = await supabase.rpc("delete_question", { question_id: q.id });
+          showAlert("RPC Result", JSON.stringify(result ?? null));
+          if (error) {
+            showAlert("RPC Error", `code: ${error.code}\nmessage: ${error.message}\ndetails: ${error.details ?? "—"}\nhint: ${error.hint ?? "—"}`);
+            throw error;
+          }
+
+          // Soft delete (is_active -> false server-side) — keep the row
+          // visible with the "Inaktiv" badge (see the !q.is_active render
+          // below) instead of removing it from the list, matching how
+          // listQuestions() deliberately returns inactive rows too.
+          setQuestions((prev) => prev.map((x) => (x.id === q.id ? { ...x, is_active: false } : x)));
+        } catch (err: any) {
+          console.error("[Admin] deleteQuestion failed:", err);
+          showAlert("Fehler", err?.message ?? JSON.stringify(err));
+        } finally {
+          setDeletingQuestionId(null);
+        }
       },
-    ]);
+    });
   };
 
   // Card ids whose 3 stacked language texts are expanded past 2 lines —
@@ -646,24 +684,43 @@ export default function AdminScreen() {
   };
 
   const handleDeleteDb = (u: UserStats) => {
-    Alert.alert(t.admin.deleteAnswersConfirmTitle, t.admin.deleteAnswersConfirmMsg(u.username), [
-      { text: t.admin.cancel, style: "cancel" },
-      {
-        text: t.admin.deleteBtn,
-        style: "destructive",
-        onPress: async () => {
-          setDeleteDbBusy(true);
+    // confirmAlert, not Alert.alert directly — react-native-web's
+    // Alert.alert is a total no-op (see lib/alert.ts), so on web the
+    // confirm dialog never appeared and this destructive callback never
+    // ran. Same bug already fixed for handleDeleteSelf/handleDeleteQuestion.
+    confirmAlert({
+      title: t.admin.deleteAnswersConfirmTitle,
+      message: t.admin.deleteAnswersConfirmMsg(u.username),
+      confirmLabel: t.admin.deleteBtn,
+      cancelLabel: t.admin.cancel,
+      destructive: true,
+      onConfirm: async () => {
+        setDeleteDbBusy(true);
+        try {
+          // deleteUserAnswersDB only deletes u's answer rows — it
+          // deliberately does NOT zero their xp/level/streak_days/
+          // total_answers (unlike deleteOwnAnswersDB, used for "Meine
+          // Antworten löschen"): those numbers are real history on
+          // someone else's account, not test data, so they're left as
+          // whatever the DB actually has. Re-fetching afterward is just
+          // to make sure the admin UI's card reflects that DB truth (in
+          // case an admin action elsewhere already changed it), not to
+          // display a reset.
+          await admin.deleteUserAnswersDB(u.id);
           try {
-            await admin.deleteUserAnswersDB(u.id);
-            Alert.alert("", t.admin.deleteDone);
-          } catch {
-            Alert.alert("", t.admin.deleteAnswersFailed);
-          } finally {
-            setDeleteDbBusy(false);
+            const refreshed = await admin.getUserStats(u.id);
+            if (refreshed) setSelectedUser(refreshed as UserStats);
+          } catch (refreshErr) {
+            console.warn("[Admin] post-delete getUserStats refresh failed:", refreshErr);
           }
-        },
+          showAlert("", t.admin.deleteDone);
+        } catch {
+          showAlert("", t.admin.deleteAnswersFailed);
+        } finally {
+          setDeleteDbBusy(false);
+        }
       },
-    ]);
+    });
   };
 
   // ── Meine Antworten löschen ──────────────────────────────────
@@ -673,6 +730,12 @@ export default function AdminScreen() {
   // trusting the confirmation alert.
   const answeredCount = useAuthStore((s) => s.answeredQuestionIds.length);
 
+  // TEMPORARY debug instrumentation (per explicit request) — every
+  // Alert.* call below is showAlert/confirmAlert, not raw Alert.alert:
+  // react-native-web's Alert.alert is a total no-op (see lib/alert.ts), so
+  // a raw Alert.alert here would silently show nothing on web and defeat
+  // the entire point of surfacing these at runtime. Remove this block
+  // (and revert to the plain try/catch) once the real failure is found.
   const handleDeleteSelf = () => {
     console.log("[Admin] handleDeleteSelf tapped, currentUser:", currentUser?.id ?? null);
     if (!currentUser) {
@@ -680,7 +743,7 @@ export default function AdminScreen() {
       // null/stale here (e.g. session hasn't rehydrated), the button
       // looked like it did nothing at all. Surface it instead.
       console.warn("[Admin] handleDeleteSelf: no currentUser, aborting");
-      showAlert("", t.admin.deleteAnswersFailed);
+      showAlert("Debug", "currentUser is null — auth/session not loaded yet.");
       return;
     }
     // confirmAlert, not Alert.alert directly: react-native-web's
@@ -698,21 +761,116 @@ export default function AdminScreen() {
         console.log("[Admin] deleting own answers for user:", currentUser.id);
         setSelfBusy(true);
         try {
-          // (a) delete the DB rows via admin_delete_user_answers (see
-          // supabase/sql/admin_setup.sql) ...
-          await admin.deleteUserAnswersDB(currentUser.id);
-          // ... (b) clear this device's local answered-question cache
-          // so today's questions become answerable again — also flips
-          // pendingAnswersReset (store/index.ts) so an already-mounted
-          // Home/Heute screen resets its own local phase/dailyIndex too.
+          // Session check BEFORE any RPC call: if there's no session (or
+          // it's expired and didn't get refreshed — e.g. the app sat
+          // backgrounded long enough for the refresh token flow to lapse),
+          // supabase-js falls back to sending the anon key as the bearer
+          // token. Postgres would then see auth.uid() = null for every
+          // subsequent call, and admin_delete_own_answers()/is_admin()
+          // would both see a non-admin, unauthenticated caller — exactly
+          // the "Forbidden: admin only" symptom, with no client-side error
+          // of its own since the request itself is perfectly well-formed.
+          const { data: sessionData, error: sessionError } = await supabase.auth.getSession();
+          const session = sessionData?.session ?? null;
+          const expiresAtMs = session?.expires_at ? session.expires_at * 1000 : null;
+          showAlert("Session check", JSON.stringify({
+            hasSession: !!session,
+            sessionUserId: session?.user?.id ?? null,
+            currentUserId: currentUser.id,
+            userIdsMatch: session?.user?.id === currentUser.id,
+            expiresAt: expiresAtMs ? new Date(expiresAtMs).toISOString() : null,
+            isExpired: expiresAtMs ? expiresAtMs < Date.now() : null,
+            error: sessionError,
+          }));
+
+          showAlert("Debug", "Calling admin_delete_own_answers() as auth.uid() = " + currentUser.id);
+
+          const { data: isAdminData, error: isAdminError } = await supabase.rpc("is_admin");
+          showAlert("is_admin() result", JSON.stringify({ data: isAdminData, error: isAdminError }));
+          if (isAdminError) throw isAdminError;
+          if (!isAdminData) {
+            showAlert("Debug", "is_admin() returned false for this user — the RPC will reject with 'Forbidden: admin only'.");
+          }
+
+          // Calling supabase.rpc directly here (instead of
+          // admin.deleteOwnAnswersDB, see lib/supabase.ts) so both `data`
+          // and `error` are visible, rather than only a thrown Error.
+          // admin_delete_own_answers (not admin_delete_user_answers) —
+          // always auth.uid() server-side, no target param — because this
+          // one ALSO zeros xp/level/streak_days/total_answers/win_streak.
+          // admin_delete_user_answers alone (delete-only) would leave
+          // those columns at their old values, so a re-fetch afterward
+          // would pull the stale numbers right back instead of agreeing
+          // with the local zero-out below (see supabase/sql/
+          // admin_delete_own_answers.sql for why: no AFTER DELETE trigger
+          // recomputes them, and xp also comes from voting/winning, not
+          // just answering, so there's nothing to recompute from anyway).
+          const { data: result, error } = await supabase.rpc("admin_delete_own_answers");
+          showAlert("RPC Result", JSON.stringify(result ?? null));
+          if (error) {
+            showAlert("RPC Error", JSON.stringify(error));
+            throw error;
+          }
+
+          // Read the row straight back (users is world-readable via
+          // users_read_public) BEFORE touching the local store at all —
+          // this isolates "did the UPDATE inside admin_delete_own_answers
+          // actually take effect server-side" from "is the local store/UI
+          // re-rendering," since the RPC returning without an `error`
+          // does NOT guarantee it matched/updated any row (a `where id =
+          // auth.uid()` that matches 0 rows still returns success).
+          const { data: readBack, error: readBackError } = await supabase
+            .from("users")
+            .select("xp, level, total_answers")
+            .eq("id", currentUser.id)
+            .maybeSingle();
+          showAlert("DB read-back after RPC", JSON.stringify({ data: readBack, error: readBackError }));
+
+          // Zero the local store immediately so the screen doesn't wait on
+          // a round trip to stop showing stale XP/level/answers. reset()
+          // alone already zeros everything including streakLastDate, but
+          // setFromDB's streakLastDate param falls back to whatever's
+          // already in the store when omitted (see useProgressStore.
+          // setFromDB in store/index.ts) — passing null explicitly here
+          // keeps this line correct on its own even if the reset() call
+          // above it is ever removed or reordered, instead of silently
+          // depending on that ordering.
+          useProgressStore.getState().reset();
+          useProgressStore.getState().setFromDB(0, 1, 0, 0, null);
+          // ...clear this device's local answered-question cache (lives in
+          // useAuthStore, not useProgressStore) so today's questions
+          // become answerable again — also flips pendingAnswersReset
+          // (store/index.ts) so an already-mounted Home/Heute screen
+          // resets its own local phase/dailyIndex too.
           clearAnsweredQuestionIds();
           console.log("[Admin] own answers deleted, answeredQuestionIds cleared");
+
+          // ...then re-fetch from Supabase to confirm the store actually
+          // matches the DB — safe now that admin_delete_own_answers zeroed
+          // xp/level/streak_days/total_answers server-side too, so this
+          // reads back 0 rather than reverting the zero-out above.
+          try {
+            const fresh = await auth.getUser();
+            if (fresh) {
+              useAuthStore.getState().setUser(fresh as User);
+              useProgressStore.getState().setFromDB(
+                fresh.xp, fresh.level, fresh.streak_days, fresh.total_answers,
+                fresh.streak_last ?? null, fresh.win_streak ?? undefined
+              );
+            }
+          } catch (syncErr) {
+            // Best-effort — the local zero-out above already reflects the
+            // successful delete; a failed re-sync here just means the next
+            // natural sync (app restart, next login) catches up instead.
+            console.warn("[Admin] post-delete auth.getUser() resync failed:", syncErr);
+          }
+
           showAlert("", t.admin.deleteDone);
         } catch (err: any) {
           // Previously swallowed silently. Shows the exact error (e.g.
           // "Forbidden: admin only" if is_admin() ever rejects the call)
           // instead of a generic message, per the debugging request.
-          console.error("[Admin] deleteUserAnswersDB failed:", err);
+          console.error("[Admin] deleteOwnAnswersDB failed:", err);
           const detail = err?.message ?? JSON.stringify(err);
           showAlert("Fehler", detail);
         } finally {

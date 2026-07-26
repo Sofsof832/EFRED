@@ -1077,12 +1077,30 @@ export const admin = {
   },
 
   // Hard-deletes every answer row for targetUserId (votes cascade with
-  // them). Used both for a searched user and, with target = the calling
-  // admin's own id, for "Meine Antworten löschen" — no separate RPC for
-  // the self case. See admin_delete_user_answers in
+  // them) — "Nutzer-Antworten löschen (DB)" on a searched user. Does NOT
+  // touch that user's xp/level/streak_days/total_answers: those are
+  // independently accumulated (vote/win XP too, not just answering) and
+  // nothing recomputes them from the answers table, so wiping a real
+  // user's history here deliberately leaves their aggregate stats as-is.
+  // For the admin's own account, use deleteOwnAnswersDB below instead —
+  // that one also resets stats, which would be wrong to do to someone
+  // else's account. See admin_delete_user_answers in
   // supabase/sql/admin_setup.sql.
   deleteUserAnswersDB: async (targetUserId: string) => {
     const { error } = await supabase.rpc("admin_delete_user_answers", { target_user_id: targetUserId });
+    if (error) throw error;
+  },
+
+  // "Meine Antworten löschen" — always the CALLING admin's own account
+  // (auth.uid() server-side, no target param, same pattern as
+  // admin_reset_daily_answers below). Unlike deleteUserAnswersDB above,
+  // this also zeros xp/level/streak_days/total_answers/win_streak: it's a
+  // full test-data reset, so the caller's local store zeroing (reset() +
+  // setFromDB(0,1,0,0)) and any later re-fetch from the DB agree, instead
+  // of a re-fetch pulling the old numbers back. See
+  // admin_delete_own_answers in supabase/sql/admin_delete_own_answers.sql.
+  deleteOwnAnswersDB: async () => {
+    const { error } = await supabase.rpc("admin_delete_own_answers");
     if (error) throw error;
   },
 
