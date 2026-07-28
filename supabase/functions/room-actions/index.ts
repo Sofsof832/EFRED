@@ -37,18 +37,30 @@ const corsHeaders = {
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
 };
 
-// Couple mode's 4 question-pool levels, one every 5 rounds. This exact
-// formula is duplicated in lib/couple.ts on the client (round_number is
-// synced via realtime, so both sides always land on the same level for a
-// given round without either needing to ask the other) — same duplication
-// pattern as the combo-XP curve, which is intentionally kept in sync
-// between combo_system.sql/award_xp_event and this file's inline copy
-// rather than shared across the Deno/Expo boundary.
-const COUPLE_LEVELS = ["icebreaker", "flirt", "closer", "deep"];
-const COUPLE_QUESTIONS_PER_LEVEL = 5;
+// Couple mode's 4 categories x 2 sub-levels each = 8 question-pool levels,
+// one every 3 rounds. This exact formula is duplicated in lib/couple.ts on
+// the client (round_number is synced via realtime, so both sides always
+// land on the same level for a given round without either needing to ask
+// the other) — same duplication pattern as the combo-XP curve, which is
+// intentionally kept in sync between combo_system.sql/award_xp_event and
+// this file's inline copy rather than shared across the Deno/Expo boundary.
+//
+// Each category's 25 questions are split into sub_level 1/2 (~12-13 each)
+// via a `sub_level` column on public.questions — see
+// supabase/sql/couple_sublevels.sql — so p_category narrows to the
+// category and p_sub_level narrows to the half within it.
+const COUPLE_CATEGORIES = ["icebreaker", "flirt", "closer", "deep"];
+const COUPLE_LEVELS = COUPLE_CATEGORIES.flatMap((c) => [`${c}_1`, `${c}_2`]);
+const COUPLE_QUESTIONS_PER_LEVEL = 3;
+function coupleLevelIndexForRound(roundNumber: number): number {
+  return Math.min(COUPLE_LEVELS.length - 1, Math.floor((roundNumber - 1) / COUPLE_QUESTIONS_PER_LEVEL));
+}
 function coupleCategoryForRound(roundNumber: number): string {
-  const levelIndex = Math.min(COUPLE_LEVELS.length - 1, Math.floor((roundNumber - 1) / COUPLE_QUESTIONS_PER_LEVEL));
-  return `couple_${COUPLE_LEVELS[levelIndex]}`;
+  const categoryIndex = Math.floor(coupleLevelIndexForRound(roundNumber) / 2);
+  return `couple_${COUPLE_CATEGORIES[categoryIndex]}`;
+}
+function coupleSubLevelForRound(roundNumber: number): number {
+  return (coupleLevelIndexForRound(roundNumber) % 2) + 1;
 }
 
 // Wraps get_random_question with a fallback to the unfiltered "mixed" pool
@@ -65,7 +77,7 @@ function coupleCategoryForRound(roundNumber: number): string {
 async function fetchRandomQuestion(
   // deno-lint-ignore no-explicit-any
   supabase: any,
-  params: { exclude_ids: string[]; p_category?: string }
+  params: { exclude_ids: string[]; p_category?: string; p_sub_level?: number }
   // deno-lint-ignore no-explicit-any
 ): Promise<any[]> {
   const { data, error } = await supabase.rpc("get_random_question", params);
@@ -112,9 +124,11 @@ async function advanceRoomRound(
     // picked at create_room time, stored on rooms.category — null/absent
     // there means "Gemischt" (no filter), same as it always was.
     const usedIds: string[] = room.used_question_ids ?? [];
-    const rpcParams: { exclude_ids: string[]; p_category?: string } = { exclude_ids: usedIds };
-    if (room.mode === "couple") rpcParams.p_category = coupleCategoryForRound(room.round_number + 1);
-    else if (room.category) rpcParams.p_category = room.category;
+    const rpcParams: { exclude_ids: string[]; p_category?: string; p_sub_level?: number } = { exclude_ids: usedIds };
+    if (room.mode === "couple") {
+      rpcParams.p_category = coupleCategoryForRound(room.round_number + 1);
+      rpcParams.p_sub_level = coupleSubLevelForRound(room.round_number + 1);
+    } else if (room.category) rpcParams.p_category = room.category;
     const nextQuestions = await fetchRandomQuestion(supabase, rpcParams);
     const nextQ = nextQuestions?.[0] ?? null;
 
@@ -203,8 +217,15 @@ serve(async (req: Request) => {
   switch (action) {
     // ── CREATE ROOM ────────────────────────────────────────
     case "create_room": {
-      const { tier, mode, total_rounds, is_live_event, creator_handle, max_players, category } = payload;
+      const { tier, mode, total_rounds, is_live_event, creator_handle, max_players, category, start_round } = payload;
       const isCouple = mode === "couple";
+      // Couple mode only — lets the couple jump straight to a later level
+      // (Flirt/Näher kommen/Tiefe) instead of always starting at Eisbrecher.
+      // Clamped into range so a bad/out-of-range client value can't produce
+      // a round_number past total_rounds or land on a partial final level.
+      const startRound = isCouple && Number.isInteger(start_round) && start_round >= 1
+        ? Math.min(start_round, COUPLE_LEVELS.length * COUPLE_QUESTIONS_PER_LEVEL - COUPLE_QUESTIONS_PER_LEVEL + 1)
+        : 1;
 
       // Arena (see lib/arenas.ts) the host picked, or null for "Gemischt".
       // couple_* is never a legitimate Arena selection (those categories
@@ -235,16 +256,17 @@ serve(async (req: Request) => {
         attempts++;
       } while (attempts < 5);
 
-      // Random starting question. Couple rooms start at level 1
-      // ('couple_icebreaker'); every other mode either uses the host's
-      // chosen Arena (normalizedCategory) or falls back to the existing
-      // category='debate' OR tier='standard' pick — the room-level `tier`
-      // param no longer narrows that pick; it still gets stored on the
-      // room row for other uses.
+      // Random starting question. Couple rooms start at whichever level
+      // startRound falls in (level 1/Eisbrecher unless the couple picked a
+      // later one — see start_round above); every other mode either uses
+      // the host's chosen Arena (normalizedCategory) or falls back to the
+      // existing category='debate' OR tier='standard' pick — the
+      // room-level `tier` param no longer narrows that pick; it still gets
+      // stored on the room row for other uses.
       const firstQuestions = await fetchRandomQuestion(
         supabase,
         isCouple
-          ? { exclude_ids: [], p_category: coupleCategoryForRound(1) }
+          ? { exclude_ids: [], p_category: coupleCategoryForRound(startRound), p_sub_level: coupleSubLevelForRound(startRound) }
           : normalizedCategory
             ? { exclude_ids: [], p_category: normalizedCategory }
             : { exclude_ids: [] }
@@ -260,10 +282,11 @@ serve(async (req: Request) => {
           used_question_ids: question ? [question.id] : [],
           mode,
           tier,
+          round_number: startRound,
           // Couple rooms derive their category from round_number instead
           // (see coupleCategoryForRound) — never store an Arena for them.
           category: isCouple ? null : normalizedCategory,
-          // 4 couple levels x 5 questions each, unless the caller overrides.
+          // 8 couple sub-levels x 3 questions each, unless the caller overrides.
           total_rounds: total_rounds ?? (isCouple ? COUPLE_LEVELS.length * COUPLE_QUESTIONS_PER_LEVEL : 5),
           max_players: max_players ?? 8,
           is_live_event: is_live_event ?? false,
@@ -296,7 +319,7 @@ serve(async (req: Request) => {
     // see the auth gate above. A guest must provide guest_name; a signed-in
     // user joins under their real user_id as before.
     case "join_room": {
-      const { code, guest_name } = payload;
+      const { code, guest_name, expected_mode } = payload;
 
       if (!user && !guest_name?.trim()) {
         return new Response(JSON.stringify({ error: "guest_name is required to join without an account" }), {
@@ -319,6 +342,22 @@ serve(async (req: Request) => {
         });
       }
 
+      // Defense-in-depth against the client-side mode mismatch this used
+      // to allow entirely (see app/(tabs)/play/party.tsx and couple.tsx's
+      // own handleJoin guards, added first) — a couple-room code typed
+      // into Party's join field (or vice versa) would otherwise insert a
+      // room_participants row here before either client-side check ever
+      // ran, since this action has no concept of "which screen is calling
+      // it". expected_mode is optional (older, not-yet-updated clients
+      // omit it) so it only rejects when the caller actually asserted a
+      // mode and it doesn't match — never a blanket requirement.
+      if (expected_mode && room.mode !== expected_mode) {
+        return new Response(JSON.stringify({ error: "Room mode mismatch" }), {
+          status: 400,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+
       // Check capacity
       const { count } = await supabase
         .from("room_participants")
@@ -332,11 +371,24 @@ serve(async (req: Request) => {
         });
       }
 
+      // onConflict must be explicit — without it this defaults to the
+      // table's own primary key (id), which a fresh insert never
+      // collides with, so this behaved as a plain INSERT regardless of
+      // whether the caller had already joined this room. Every re-join
+      // (app restart mid-session, the party.tsx<->couple.tsx mode-mismatch
+      // redirect, retrying after a network hiccup) silently created a
+      // second room_participants row for the same (room_id, user_id) —
+      // see supabase/sql/room_participants_unique_fix.sql for the unique
+      // index this targets (must be run once before this deploy actually
+      // takes effect; onConflict against a nonexistent constraint errors).
+      // Harmless no-op for guests (user_id null) — Postgres never treats
+      // two NULLs as a conflict, so a guest join still always inserts,
+      // same as before.
       const { error } = await supabase.from("room_participants").upsert({
         room_id: room.id,
         user_id: user?.id ?? null,
         guest_name: user ? null : guest_name.trim(),
-      });
+      }, { onConflict: "room_id,user_id" });
 
       if (error) {
         return new Response(JSON.stringify({ error }), {

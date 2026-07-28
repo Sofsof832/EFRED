@@ -29,6 +29,7 @@ import {
   ActivityIndicator,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { useLocalSearchParams } from "expo-router";
 import { LinearGradient } from "expo-linear-gradient";
 import * as Haptics from "expo-haptics";
 import { safeImpact, safeNotification } from "../../../lib/haptics";
@@ -39,13 +40,130 @@ import { rooms as roomsApi, answers as answersApi, questions as questionsApi } f
 import { translations, LANGS, type Lang } from "../../../lib/i18n";
 import { flexRow } from "../../../lib/rtl";
 import { Avatar } from "../../../components/Avatar";
+import { showAlert } from "../../../lib/alert";
 import { COUPLE_LEVELS, coupleLevelIndexForRound, COUPLE_TOTAL_ROUNDS } from "../../../lib/couple";
 
 type Phase = "entry" | "lobby" | "levelup" | "answering" | "revealing" | "ended";
 
 const ANSWER_TIME = 45;
 const HEART_COUNT = 6;
-const LEVEL_EMOJI = ["💜", "🔥", "💫", "🌙"];
+const LEVEL_EMOJI = ["👀", "🦋", "✨", "🔥", "💬", "🤝", "🕊️", "💫"];
+
+// The vertical "level path" — top of screen at start of the game to the
+// deepest level at the end. Pink at the current level, fading to purple
+// then to nothing further down, since levels beyond "next" are never named
+// (see CoupleLevelPath below).
+const PATH_PINK = "#D4537E";
+const PATH_PURPLE = "#7F77DD";
+
+// Renders the couple's progression as a path instead of a grid of 8 equally
+// visible pills: only the active level is named in full, the level right
+// after it is a locked "?" (so advancing feels like an unlock, not a menu
+// pick), and everything past that is an unlabeled fading trail — the whole
+// point is that neither partner can see what's coming.
+//
+// Owns its own one-shot "reveal" animation: when `activeIndex` increases
+// from what it was on the previous render (i.e. the couple just leveled
+// up), the active slot morphs from the locked "?" look to the real
+// icon+name via an opacity/scale crossfade — both driver-native so it can
+// run underneath the full-screen level-up interstitial (see the `levelup`
+// phase below) without jank. On first mount (starting fresh, or the
+// gameplay header mounting at whatever level a joiner's room already sits
+// at) there's nothing to reveal, so it snaps straight to the resolved
+// state instead of animating from a "?" that was never shown.
+function CoupleLevelPath({
+  activeIndex,
+  isRtl,
+  nextLevelHint,
+  levelName,
+  caption,
+}: {
+  activeIndex: number;
+  isRtl: boolean;
+  nextLevelHint: string;
+  levelName: (i: number) => string;
+  caption?: string;
+}) {
+  const prevActiveIndexRef = useRef(activeIndex);
+  const revealAnim = useRef(new Animated.Value(1)).current;
+
+  useEffect(() => {
+    if (activeIndex > prevActiveIndexRef.current) {
+      revealAnim.setValue(0);
+      Animated.timing(revealAnim, {
+        toValue: 1,
+        duration: 450,
+        easing: Easing.out(Easing.cubic),
+        useNativeDriver: true,
+      }).start();
+    }
+    prevActiveIndexRef.current = activeIndex;
+  }, [activeIndex, revealAnim]);
+
+  const ghostOpacity = revealAnim.interpolate({ inputRange: [0, 1], outputRange: [1, 0] });
+  const ghostScale = revealAnim.interpolate({ inputRange: [0, 1], outputRange: [1, 0.7] });
+  const revealScale = revealAnim.interpolate({ inputRange: [0, 1], outputRange: [0.7, 1] });
+
+  const nextIndex = activeIndex + 1;
+  const hasNext = nextIndex < COUPLE_LEVELS.length;
+  const trailCount = Math.max(0, COUPLE_LEVELS.length - activeIndex - 2);
+
+  return (
+    <View style={pathStyles.wrap}>
+      <View style={[pathStyles.row, flexRow(isRtl)]}>
+        <View style={pathStyles.lineCol}>
+          <LinearGradient
+            colors={[PATH_PINK, PATH_PURPLE, "transparent"]}
+            style={StyleSheet.absoluteFill}
+          />
+        </View>
+
+        <View style={pathStyles.nodesCol}>
+          {/* ── Active level — the only fully named/selected one ── */}
+          <View style={[pathStyles.nodeRow, flexRow(isRtl)]}>
+            <View style={pathStyles.activeSlot}>
+              <Animated.View
+                style={[pathStyles.ghostCircle, { opacity: ghostOpacity, transform: [{ scale: ghostScale }] }]}
+              >
+                <Text style={pathStyles.ghostCircleTxt}>?</Text>
+              </Animated.View>
+              <Animated.View
+                style={[pathStyles.activeBadge, { opacity: revealAnim, transform: [{ scale: revealScale }] }]}
+              >
+                <Text style={pathStyles.activeBadgeEmoji}>{LEVEL_EMOJI[activeIndex]}</Text>
+              </Animated.View>
+            </View>
+            <Animated.View style={[pathStyles.activePill, flexRow(isRtl), { opacity: revealAnim }]}>
+              <Text style={[pathStyles.activePillTxt, isRtl && styles.rtl]}>{levelName(activeIndex)}</Text>
+              <Text style={pathStyles.activeCheck}>✓</Text>
+            </Animated.View>
+          </View>
+
+          {/* ── Next level — visible but locked, the "coming soon" beat ── */}
+          {hasNext && (
+            <View style={[pathStyles.nodeRow, flexRow(isRtl)]}>
+              <View style={pathStyles.nextCircle}>
+                <Text style={pathStyles.nextCircleTxt}>?</Text>
+              </View>
+              <Text style={[pathStyles.nextLabel, isRtl && styles.rtl]}>{nextLevelHint}</Text>
+            </View>
+          )}
+
+          {/* ── Everything beyond that — an unlabeled, fading trail ── */}
+          {trailCount > 0 && (
+            <View style={pathStyles.trailCol}>
+              {Array.from({ length: trailCount }).map((_, i) => (
+                <View key={i} style={[pathStyles.trailDot, { opacity: Math.max(0.06, 0.32 - i * 0.05) }]} />
+              ))}
+            </View>
+          )}
+        </View>
+      </View>
+
+      {caption ? <Text style={[pathStyles.caption, isRtl && styles.rtl]}>{caption}</Text> : null}
+    </View>
+  );
+}
 
 // Stable module-level refetch helpers — same idiom as party.tsx: read
 // fresh state via getState() rather than closing over component state,
@@ -67,8 +185,11 @@ async function refetchParticipants() {
         avatar_url: r.users?.avatar_url ?? null,
       }))
     );
-  } catch {
-    // Best-effort; the list just stays as it was.
+  } catch (err) {
+    // Was silently swallowed — if this fails on the host's device,
+    // participants.length never reaches 2 and the couple auto-start
+    // effect below never fires, with nothing anywhere to explain why.
+    console.error("[Couple] refetchParticipants failed:", err);
   }
 }
 
@@ -96,6 +217,7 @@ async function refetchAnswers() {
 
 export default function CoupleScreen() {
   const insets = useSafeAreaInsets();
+  const { prefillCode } = useLocalSearchParams<{ prefillCode?: string }>();
   const { lang, setLang } = useLangStore();
   const t = translations[lang];
   const currentUser = useAuthStore((s) => s.user);
@@ -129,6 +251,17 @@ export default function CoupleScreen() {
 
   const isRtl = lang === "AR";
 
+  // Pre-fills the join field when arriving here via party.tsx's redirect
+  // (a couple-room code typed into the Party tab's generic join field) —
+  // see handleJoin there. A plain useEffect (not a lazy useState
+  // initializer) so it still applies if this tab is already mounted from
+  // an earlier visit and the param changes on a fresh push.
+  useEffect(() => {
+    if (typeof prefillCode === "string" && prefillCode) {
+      setJoinInput(prefillCode.toUpperCase().slice(0, 6));
+    }
+  }, [prefillCode]);
+
   // Unmount only — leaveRoom() (the explicit "Leave" action) also clears
   // room/participants state, which we don't want here.
   useEffect(() => () => {
@@ -157,11 +290,41 @@ export default function CoupleScreen() {
 
   // ── Auto-start once both partners are in the lobby — a couple room
   // never needs a manual "Start" tap since capacity is always exactly 2.
+  // Logs its four gate values on every run — the previous version gave no
+  // visibility into which one was false, or whether startGame itself was
+  // failing (401/403/409/429 rate limit/network — all silently swallowed
+  // before). Also retries a transient startGame failure a few times: once
+  // both partners have settled into the lobby, nothing about isHost/
+  // room?.phase/room?.id/participants.length changes again on its own, so
+  // just resetting autoStartedRef on failure (the old behavior) could
+  // never actually trigger a retry — it would wedge the room forever with
+  // no error visible anywhere.
   useEffect(() => {
-    if (isHost && room?.phase === "lobby" && participants.length >= 2 && !autoStartedRef.current) {
-      autoStartedRef.current = true;
-      roomsApi.startGame(room.id).catch(() => { autoStartedRef.current = false; });
-    }
+    console.log("[Couple] auto-start check", {
+      isHost,
+      roomPhase: room?.phase,
+      roomId: room?.id,
+      participantCount: participants.length,
+      autoStarted: autoStartedRef.current,
+    });
+    if (!isHost || room?.phase !== "lobby" || participants.length < 2 || autoStartedRef.current) return;
+    autoStartedRef.current = true;
+
+    const roomId = room.id;
+    const attemptStart = (attempt: number) => {
+      roomsApi.startGame(roomId).catch((err) => {
+        console.error(`[Couple] startGame failed (attempt ${attempt}):`, err);
+        if (attempt < 3) {
+          setTimeout(() => attemptStart(attempt + 1), 2000);
+        } else {
+          // Give up for now — resetting the ref lets a later change to
+          // isHost/room?.phase/room?.id/participants.length (e.g. a
+          // realtime reconnect re-delivering the join) try again.
+          autoStartedRef.current = false;
+        }
+      });
+    };
+    attemptStart(1);
   }, [isHost, room?.phase, room?.id, participants.length]);
 
   // ── Lobby -> playing: first entry into round 1, no level-up screen ──
@@ -318,7 +481,14 @@ export default function CoupleScreen() {
     if (busy) return;
     setBusy(true);
     try {
-      const roomRow = await roomsApi.create({ tier: "standard", mode: "couple", max_players: 2 });
+      // No start_round — couples always begin at level 1 now. Letting a
+      // host jump straight to a later level would defeat the point of
+      // hiding future levels for suspense (see CoupleLevelPath above).
+      const roomRow = await roomsApi.create({
+        tier: "standard",
+        mode: "couple",
+        max_players: 2,
+      });
       enterRoom(roomRow as Room, true);
     } catch {
       Alert.alert(t.couple.createFailedTitle, t.couple.createFailedMsg);
@@ -338,9 +508,25 @@ export default function CoupleScreen() {
     if (busy) return;
     setBusy(true);
     try {
-      const roomRow = await roomsApi.join(code, currentUser ? undefined : trimmedGuestName);
+      const roomRow = await roomsApi.join(code, currentUser ? undefined : trimmedGuestName, "couple");
+      // Still checked even though expected_mode:"couple" above now makes
+      // join_room reject a party room server-side before ever inserting a
+      // room_participants row — this covers the window where an
+      // already-deployed (not yet redeployed) function still ignores
+      // expected_mode entirely and returns the room as before.
+      if (roomRow.mode !== "couple") {
+        showAlert("", t.couple.wrongModeNotCoupleMsg);
+        return;
+      }
       enterRoom(roomRow as Room, roomRow.host_id === currentUser?.id);
-    } catch {
+    } catch (err) {
+      // "Room mode mismatch" (see join_room's expected_mode check) means a
+      // party-room code was typed into this field — same message as the
+      // roomRow.mode branch above, just reached via the rejection path.
+      if (err instanceof Error && err.message.includes("Room mode mismatch")) {
+        showAlert("", t.couple.wrongModeNotCoupleMsg);
+        return;
+      }
       Alert.alert(t.couple.invalidCodeTitle, t.couple.invalidCodeMsg);
     } finally {
       setBusy(false);
@@ -456,13 +642,14 @@ export default function CoupleScreen() {
           </View>
         </View>
 
-        {/* Level dots — visible for the whole game once past the lobby */}
+        {/* Level path — visible for the whole game once past the lobby */}
         {phase !== "entry" && phase !== "lobby" && (
-          <View style={[styles.levelDotsRow, flexRow(isRtl)]}>
-            {COUPLE_LEVELS.map((_, i) => (
-              <View key={i} style={[styles.levelDot, i <= levelIndex && styles.levelDotOn]} />
-            ))}
-          </View>
+          <CoupleLevelPath
+            activeIndex={levelIndex}
+            isRtl={isRtl}
+            nextLevelHint={t.couple.nextLevelHint}
+            levelName={(i) => t.couple.levelNames[i]}
+          />
         )}
 
         <Animated.View style={{ opacity: fadeAnim }}>
@@ -474,6 +661,18 @@ export default function CoupleScreen() {
               <Text style={[styles.entryTitle, isRtl && styles.rtl]}>{t.couple.cardTitle}</Text>
               <Text style={[styles.entrySub, isRtl && styles.rtl]}>{t.couple.entrySub}</Text>
 
+              {/* A preview of the path ahead — always starting at level 1
+                  now (see handleCreate: no more start_round picker), since
+                  letting a host jump straight to a later level would defeat
+                  the point of hiding future levels for suspense. */}
+              <CoupleLevelPath
+                activeIndex={0}
+                isRtl={isRtl}
+                nextLevelHint={t.couple.nextLevelHint}
+                levelName={(i) => t.couple.levelNames[i]}
+                caption={t.couple.levelPathCaption}
+              />
+
               <TouchableOpacity onPress={handleCreate} activeOpacity={0.85} disabled={busy}>
                 <LinearGradient
                   colors={[CoupleColors.from, CoupleColors.to]}
@@ -482,7 +681,7 @@ export default function CoupleScreen() {
                 >
                   {busy ? <ActivityIndicator color="#fff" /> : (
                     <>
-                      <Text style={styles.createBtnEmoji}>💌</Text>
+                      <Text style={styles.createBtnEmoji}>🚪</Text>
                       <View>
                         <Text style={styles.createBtnTitle}>{t.couple.createRoom}</Text>
                         <Text style={styles.createBtnSub}>{t.couple.youBecomeHost}</Text>
@@ -729,10 +928,6 @@ const styles = StyleSheet.create({
   leaveBtn: { width: 30, height: 30, borderRadius: 15, backgroundColor: Colors.surface, alignItems: "center", justifyContent: "center" },
   leaveTxt: { color: Colors.sub, fontSize: 14, fontWeight: "700" },
 
-  levelDotsRow: { justifyContent: "center", gap: Spacing.sm, marginBottom: Spacing.lg },
-  levelDot: { width: 10, height: 10, borderRadius: 5, backgroundColor: Colors.surfaceHigh },
-  levelDotOn: { backgroundColor: CoupleColors.to },
-
   entryWrap: { alignItems: "center", paddingTop: Spacing.xl },
   entryEmoji: { fontSize: 48, marginBottom: Spacing.sm },
   entryTitle: { ...Typography.h1, color: Colors.text, textAlign: "center" },
@@ -809,16 +1004,16 @@ const styles = StyleSheet.create({
     flex: 1, backgroundColor: Colors.surface, borderRadius: BorderRadius.lg, borderWidth: 1,
     borderColor: Colors.border, padding: Spacing.md, minHeight: 140,
   },
-  revealCardLabel: { ...Typography.label, color: CoupleColors.to, marginBottom: Spacing.xs },
-  revealCardTxt: { ...Typography.body, color: Colors.text },
+  revealCardLabel: { ...Typography.label, color: CoupleColors.to, marginBottom: Spacing.xs, textAlign: "center" },
+  revealCardTxt: { ...Typography.body, color: Colors.text, textAlign: "center" },
   heartBetween: { fontSize: 28, marginTop: Spacing.lg },
   matchBtn: {
     marginTop: Spacing.sm, backgroundColor: CoupleColors.to + "22", borderRadius: BorderRadius.full,
-    paddingVertical: 6, paddingHorizontal: Spacing.sm, alignSelf: "flex-start",
+    paddingVertical: 6, paddingHorizontal: Spacing.sm, alignSelf: "center",
   },
   matchBtnOff: { opacity: 0.5 },
   matchBtnTxt: { ...Typography.caption, color: CoupleColors.to, fontWeight: "700" },
-  partnerTappedHint: { marginTop: Spacing.xs, fontSize: 14 },
+  partnerTappedHint: { marginTop: Spacing.xs, fontSize: 14, textAlign: "center" },
 
   matchToast: {
     position: "absolute", top: 0, alignSelf: "center", backgroundColor: CoupleColors.from,
@@ -831,4 +1026,49 @@ const styles = StyleSheet.create({
 
   floatingHeart: { position: "absolute", bottom: 0 },
   floatingHeartTxt: { fontSize: 18 },
+});
+
+const PATH_ICON_SIZE = 44;
+
+const pathStyles = StyleSheet.create({
+  wrap: { marginBottom: Spacing.lg, width: 300, alignSelf: "center" },
+  row: { alignItems: "stretch" },
+  lineCol: { width: 3, borderRadius: 2, overflow: "hidden", marginHorizontal: Spacing.sm },
+  nodesCol: { flex: 1, gap: Spacing.sm, paddingVertical: 2 },
+
+  nodeRow: { alignItems: "center", gap: Spacing.sm },
+
+  activeSlot: { width: PATH_ICON_SIZE, height: PATH_ICON_SIZE },
+  ghostCircle: {
+    position: "absolute", top: 0, left: 0, width: PATH_ICON_SIZE, height: PATH_ICON_SIZE,
+    borderRadius: PATH_ICON_SIZE / 2, borderWidth: 2, borderStyle: "dashed", borderColor: Colors.muted,
+    alignItems: "center", justifyContent: "center",
+  },
+  ghostCircleTxt: { ...Typography.body, color: Colors.muted, fontWeight: "800" },
+  activeBadge: {
+    position: "absolute", top: 0, left: 0, width: PATH_ICON_SIZE, height: PATH_ICON_SIZE,
+    borderRadius: PATH_ICON_SIZE / 2, backgroundColor: PATH_PINK,
+    alignItems: "center", justifyContent: "center",
+  },
+  activeBadgeEmoji: { fontSize: 22 },
+  activePill: {
+    flex: 1, alignItems: "center", gap: 6, backgroundColor: Colors.surface,
+    borderWidth: 1.5, borderColor: PATH_PINK, borderRadius: BorderRadius.full,
+    paddingVertical: 8, paddingHorizontal: Spacing.md,
+  },
+  activePillTxt: { ...Typography.body, color: Colors.text, fontWeight: "700", flexShrink: 1 },
+  activeCheck: { color: PATH_PINK, fontWeight: "800", fontSize: 16 },
+
+  nextCircle: {
+    width: PATH_ICON_SIZE, height: PATH_ICON_SIZE, borderRadius: PATH_ICON_SIZE / 2,
+    borderWidth: 2, borderStyle: "dashed", borderColor: Colors.border,
+    alignItems: "center", justifyContent: "center",
+  },
+  nextCircleTxt: { ...Typography.body, color: Colors.muted, fontWeight: "800" },
+  nextLabel: { ...Typography.caption, color: Colors.muted, fontStyle: "italic" },
+
+  trailCol: { width: PATH_ICON_SIZE, alignItems: "center", gap: 8, paddingTop: 2 },
+  trailDot: { width: 8, height: 8, borderRadius: 4, backgroundColor: PATH_PURPLE },
+
+  caption: { ...Typography.caption, color: Colors.muted, textAlign: "center", marginTop: Spacing.sm },
 });

@@ -93,6 +93,7 @@ interface Translations {
     join: string;
     invalidCodeTitle: string;
     invalidCodeMsg: string;
+    wrongModeCoupleMsg: string;
     roomCodeLabel: string;
     shareCode: string;
     playersReady: (n: number) => string;
@@ -260,6 +261,8 @@ interface Translations {
     cardSubtitle: string;
     entryTitle: string;
     entrySub: string;
+    nextLevelHint: string;
+    levelPathCaption: string;
     createRoom: string;
     youBecomeHost: string;
     orJoin: string;
@@ -268,6 +271,7 @@ interface Translations {
     join: string;
     invalidCodeTitle: string;
     invalidCodeMsg: string;
+    wrongModeNotCoupleMsg: string;
     notLoggedInTitle: string;
     notLoggedInMsg: string;
     createFailedTitle: string;
@@ -275,7 +279,7 @@ interface Translations {
     roomCodeLabel: string;
     shareCode: string;
     waitingForPartner: string;
-    levelNames: [string, string, string, string];
+    levelNames: [string, string, string, string, string, string, string, string];
     levelUpTitle: (levelIndex: number) => string;
     levelUpSubtitle: (levelIndex: number) => string;
     levelUpContinue: string;
@@ -508,6 +512,7 @@ export const translations: Record<Lang, Translations> = {
       join:             "Beitreten",
       invalidCodeTitle: "Ungültiger Code",
       invalidCodeMsg:   "Bitte gib einen 6-stelligen Code ein.",
+      wrongModeCoupleMsg: "Das ist ein Paar-Modus-Raum 💜 — nutze den „Zu zweit“ Bereich",
       roomCodeLabel:    "Raum-Code",
       shareCode:        "Teile diesen Code mit deinen Freunden",
       playersReady:     (n) => `${n} Spieler bereit`,
@@ -680,6 +685,8 @@ export const translations: Record<Lang, Translations> = {
       cardSubtitle:         "Fragen für euch beide",
       entryTitle:           "Zu zweit",
       entrySub:             "Für Paare · 2 Spieler",
+      nextLevelHint:        "Der nächste Level…",
+      levelPathCaption:     "8 Stufen · werden Stufe für Stufe entdeckt",
       createRoom:           "Raum erstellen",
       youBecomeHost:        "Teile den Code mit deinem Partner",
       orJoin:               "oder beitreten",
@@ -688,6 +695,7 @@ export const translations: Record<Lang, Translations> = {
       join:                 "Beitreten",
       invalidCodeTitle:     "Ungültiger Code",
       invalidCodeMsg:       "Bitte überprüfe den Code und versuche es erneut.",
+      wrongModeNotCoupleMsg: "Das ist kein Paar-Modus-Raum",
       notLoggedInTitle:     "Nicht angemeldet",
       notLoggedInMsg:       "Melde dich an, um einen Raum zu erstellen.",
       createFailedTitle:    "Fehler",
@@ -695,9 +703,19 @@ export const translations: Record<Lang, Translations> = {
       roomCodeLabel:        "Euer Code",
       shareCode:            "Teile diesen Code mit deinem Partner",
       waitingForPartner:    "Warte auf deinen Partner…",
-      levelNames:           ["Eisbrecher", "Flirt", "Näherkommen", "Tiefgang"],
-      levelUpTitle:    (i) => (["Stufe 1: Eisbrecher 💜", "Stufe 2: Flirt 🔥", "Stufe 3: Näherkommen 💫", "Stufe 4: Tiefgang 🌙"] as const)[i],
-      levelUpSubtitle: (i) => (["Lernt euch neu kennen…", "es wird persönlicher…", "es wird ehrlicher…", "es wird tief und intim…"] as const)[i],
+      levelNames:           ["Erster Blick", "Schmetterlinge", "Funkenflug", "Verlangen", "Echte Worte", "Angekommen", "Ungeschützt", "Seelenbund"],
+      levelUpTitle:    (i) => ([
+        "Stufe 1: Eisbrecher I 💜", "Stufe 2: Eisbrecher II 💜",
+        "Stufe 3: Flirt I 🔥", "Stufe 4: Flirt II 🔥",
+        "Stufe 5: Näher kommen I 💫", "Stufe 6: Näher kommen II 💫",
+        "Stufe 7: Tiefe I 🌙", "Stufe 8: Tiefe II 🌙",
+      ] as const)[i],
+      levelUpSubtitle: (i) => ([
+        "Lernt euch neu kennen…", "noch mehr Eisbrecher…",
+        "es wird persönlicher…", "es wird noch persönlicher…",
+        "es wird ehrlicher…", "es wird noch ehrlicher…",
+        "es wird tief und intim…", "es wird noch tiefer…",
+      ] as const)[i],
       levelUpContinue:      "Weiter",
       roundLabel:      (n, total) => `Frage ${n} von ${total}`,
       placeholder:          "Deine Antwort…",
@@ -933,6 +951,7 @@ export const translations: Record<Lang, Translations> = {
       join:             "انضم",
       invalidCodeTitle: "رمز غير صالح",
       invalidCodeMsg:   "يرجى إدخال رمز من 6 أحرف.",
+      wrongModeCoupleMsg: "ده أوضة وضع الأزواج 💜 — استخدم قسم «مع بعض»",
       roomCodeLabel:    "رمز الغرفة",
       shareCode:        "شارك هذا الرمز مع أصدقائك",
       playersReady:     (n) => `${n} لاعبون جاهزون`,
@@ -1105,6 +1124,8 @@ export const translations: Record<Lang, Translations> = {
       cardSubtitle:         "أسئلة ليكم الاتنين",
       entryTitle:           "مع بعض",
       entrySub:             "للأزواج · لاعبين اتنين",
+      nextLevelHint:        "المستوى الجاي…",
+      levelPathCaption:     "8 مستويات · تُكتشف مرحلة بمرحلة",
       createRoom:           "اعمل أوضة",
       youBecomeHost:        "شارك الكود مع شريكك",
       orJoin:               "أو انضم",
@@ -1113,6 +1134,7 @@ export const translations: Record<Lang, Translations> = {
       join:                 "انضم",
       invalidCodeTitle:     "كود غير صحيح",
       invalidCodeMsg:       "راجع الكود وحاول تاني.",
+      wrongModeNotCoupleMsg: "دي مش أوضة وضع الأزواج",
       notLoggedInTitle:     "لازم تسجل دخول",
       notLoggedInMsg:       "سجل دخولك عشان تعمل أوضة.",
       createFailedTitle:    "خطأ",
@@ -1120,9 +1142,19 @@ export const translations: Record<Lang, Translations> = {
       roomCodeLabel:        "كود أوضتكم",
       shareCode:            "شارك الكود ده مع شريكك",
       waitingForPartner:    "بنستنى شريكك…",
-      levelNames:           ["كسر الجليد", "غزل", "قرب أكتر", "عمق"],
-      levelUpTitle:    (i) => (["المستوى 1: كسر الجليد 💜", "المستوى 2: غزل 🔥", "المستوى 3: قرب أكتر 💫", "المستوى 4: عمق 🌙"] as const)[i],
-      levelUpSubtitle: (i) => (["تعارفوا من جديد…", "هيبقى أكتر شخصية…", "هيبقى أصدق…", "هيبقى عميق وحميمي…"] as const)[i],
+      levelNames:           ["أول نظرة", "فراشات", "شرارة", "شغف", "كلام صادق", "وصلنا", "بلا دروع", "رابطة الروح"],
+      levelUpTitle:    (i) => ([
+        "المستوى 1: كسر الجليد 1 💜", "المستوى 2: كسر الجليد 2 💜",
+        "المستوى 3: غزل 1 🔥", "المستوى 4: غزل 2 🔥",
+        "المستوى 5: قرب أكتر 1 💫", "المستوى 6: قرب أكتر 2 💫",
+        "المستوى 7: عمق 1 🌙", "المستوى 8: عمق 2 🌙",
+      ] as const)[i],
+      levelUpSubtitle: (i) => ([
+        "تعارفوا من جديد…", "لسه بنكسر الجليد…",
+        "هيبقى أكتر شخصية…", "هيبقى أكتر شخصية كمان…",
+        "هيبقى أصدق…", "هيبقى أصدق كمان…",
+        "هيبقى عميق وحميمي…", "هيبقى أعمق كمان…",
+      ] as const)[i],
       levelUpContinue:      "كمّل",
       roundLabel:      (n, total) => `سؤال ${n} من ${total}`,
       placeholder:          "إجابتك…",
@@ -1358,6 +1390,7 @@ export const translations: Record<Lang, Translations> = {
       join:             "Join",
       invalidCodeTitle: "Invalid code",
       invalidCodeMsg:   "Please enter a 6-character code.",
+      wrongModeCoupleMsg: "That's a Couple Mode room 💜 — use the \"Together\" section",
       roomCodeLabel:    "Room code",
       shareCode:        "Share this code with your friends",
       playersReady:     (n) => `${n} players ready`,
@@ -1530,6 +1563,8 @@ export const translations: Record<Lang, Translations> = {
       cardSubtitle:         "Questions for you both",
       entryTitle:           "Together",
       entrySub:             "For couples · 2 players",
+      nextLevelHint:        "Next level…",
+      levelPathCaption:     "8 levels · discovered one at a time",
       createRoom:           "Create room",
       youBecomeHost:        "Share the code with your partner",
       orJoin:               "or join",
@@ -1538,6 +1573,7 @@ export const translations: Record<Lang, Translations> = {
       join:                 "Join",
       invalidCodeTitle:     "Invalid code",
       invalidCodeMsg:       "Check the code and try again.",
+      wrongModeNotCoupleMsg: "That's not a Couple Mode room",
       notLoggedInTitle:     "Not signed in",
       notLoggedInMsg:       "Sign in to create a room.",
       createFailedTitle:    "Error",
@@ -1545,9 +1581,19 @@ export const translations: Record<Lang, Translations> = {
       roomCodeLabel:        "Your code",
       shareCode:            "Share this code with your partner",
       waitingForPartner:    "Waiting for your partner…",
-      levelNames:           ["Icebreaker", "Flirt", "Closer", "Deep"],
-      levelUpTitle:    (i) => (["Level 1: Icebreaker 💜", "Level 2: Flirt 🔥", "Level 3: Closer 💫", "Level 4: Deep 🌙"] as const)[i],
-      levelUpSubtitle: (i) => (["Getting to know each other…", "it's getting more personal…", "it's getting more honest…", "it's getting deep and intimate…"] as const)[i],
+      levelNames:           ["First Glance", "Butterflies", "Sparks", "Longing", "Real Talk", "Arrived", "Unguarded", "Soul Bond"],
+      levelUpTitle:    (i) => ([
+        "Level 1: Icebreaker I 💜", "Level 2: Icebreaker II 💜",
+        "Level 3: Flirt I 🔥", "Level 4: Flirt II 🔥",
+        "Level 5: Closer I 💫", "Level 6: Closer II 💫",
+        "Level 7: Deep I 🌙", "Level 8: Deep II 🌙",
+      ] as const)[i],
+      levelUpSubtitle: (i) => ([
+        "Getting to know each other…", "still breaking the ice…",
+        "it's getting more personal…", "it's getting even more personal…",
+        "it's getting more honest…", "it's getting even more honest…",
+        "it's getting deep and intimate…", "it's getting even deeper…",
+      ] as const)[i],
       levelUpContinue:      "Continue",
       roundLabel:      (n, total) => `Question ${n} of ${total}`,
       placeholder:          "Your answer…",

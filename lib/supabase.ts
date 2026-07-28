@@ -466,6 +466,12 @@ export const rooms = {
     // their own round-based level progression, see coupleCategoryForRound
     // in room-actions/index.ts).
     category?: string;
+    // Couple mode only — lets the couple start at a level other than
+    // Eisbrecher (round 1) by picking its first round number directly
+    // (see coupleLevelIndexForRound/COUPLE_QUESTIONS_PER_LEVEL in
+    // lib/couple.ts: level index i starts at round i*3 + 1). Ignored by
+    // every other mode.
+    start_round?: number;
   }) => {
     const session = await supabase.auth.getSession();
     const token = session.data.session?.access_token;
@@ -495,7 +501,13 @@ export const rooms = {
     return (await res.json()).room;
   },
 
-  join: async (code: string, guest_name?: string) => {
+  // expected_mode: which mode the calling screen is actually built for
+  // ('party' from party.tsx, 'couple' from couple.tsx) — asserted so
+  // join_room can reject a cross-mode code server-side, before it ever
+  // inserts a room_participants row, rather than relying solely on the
+  // client-side checks each screen's own handleJoin already does after the
+  // fact (see supabase/functions/room-actions/index.ts's join_room).
+  join: async (code: string, guest_name?: string, expected_mode?: "party" | "couple") => {
     const session = await supabase.auth.getSession();
     // Guests have no session — send the anon key so the Edge Function
     // still gets a well-formed (if unprivileged) bearer token instead of
@@ -504,7 +516,7 @@ export const rooms = {
     // still requires a real user JWT.
     const token = session.data.session?.access_token ?? SUPABASE_ANON_KEY;
     const url = `${SUPABASE_URL}/functions/v1/room-actions`;
-    console.log("[rooms.join] calling", url, { code, hasToken: !!token });
+    console.log("[rooms.join] calling", url, { code, hasToken: !!token, expected_mode });
 
     let res: Response;
     try {
@@ -514,7 +526,7 @@ export const rooms = {
           "Content-Type": "application/json",
           Authorization: `Bearer ${token}`,
         },
-        body: JSON.stringify({ action: "join_room", payload: { code, guest_name } }),
+        body: JSON.stringify({ action: "join_room", payload: { code, guest_name, expected_mode } }),
       });
     } catch (networkError) {
       console.error("[rooms.join] network error calling room-actions:", networkError);
@@ -602,7 +614,15 @@ export const rooms = {
     }
   ) => {
     return supabase
-      .channel(`room:${room_id}`)
+      // ack:true so channel.send() actually confirms the broadcast reached
+      // the Realtime server instead of resolving "ok" the instant it's
+      // handed to the local socket (the supabase-js v2 default) — without
+      // this, a silently-dropped "advance_round" send (e.g. host taps
+      // before the channel is fully joined) looked exactly like a joiner
+      // bug: the host still advances locally, no error anywhere, everyone
+      // else just never gets the signal. See handleNextRound/handleNewRound
+      // in app/(tabs)/play/party.tsx for the retry this enables.
+      .channel(`room:${room_id}`, { config: { broadcast: { ack: true, self: false } } })
       .on("broadcast", { event: "advance_round" }, () => callbacks.onAdvanceRound?.())
       .on("postgres_changes", {
         event: "*",
