@@ -39,11 +39,10 @@ const preloaded = new Map<SoundName, Audio.Sound>();
 // remembered so a broken sound only logs once, not on every call.
 const failed = new Set<SoundName>();
 
-// No Audio.setAudioModeAsync call here — the expo-av default already
-// silences playback when the iOS hardware ring/silent switch is on, which
-// is the right behavior for "subtle" effects like these (haptics alone
-// still fire). Flip on playsInSilentModeIOS only if that default turns
-// out to be unwanted.
+// Audio.setAudioModeAsync is called once at app startup (app/_layout.tsx),
+// not here — this file only ever plays sounds, it doesn't own session setup.
+// playsInSilentModeIOS is false there, so this still silences correctly
+// when the iOS hardware ring/silent switch is on (haptics alone still fire).
 async function getSound(name: SoundName): Promise<Audio.Sound | null> {
   if (failed.has(name)) return null;
   const existing = preloaded.get(name);

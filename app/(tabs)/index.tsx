@@ -1643,15 +1643,28 @@ export default function HomeScreen() {
                     width: progressAnim.interpolate({ inputRange: [0, 1], outputRange: ["0%", "100%"] }),
                     backgroundColor: accentColor,
                   }]} />
-                  {/* Urgency: red overlay fades in when time ≤ 10s */}
+                  {/* Urgency: red overlay fades in when time ≤ 10s. Width
+                      (progressAnim, JS-driven — width isn't natively
+                      animatable) and opacity (urgencyAnim, native-driven)
+                      must never share one style object — same rule as the
+                      accentColorHex/cardAmbientGlow comments above: any
+                      native-driven sibling in a style object force-nativizes
+                      the whole object, including progressAnim (shared with
+                      the accent-colored fill above), which then crashes on
+                      progressAnim's next JS-driven .start() — the very next
+                      style chip tap, since useAccentColor's colorIndex gets
+                      collaterally poisoned through that shared style node
+                      too. Split into an outer JS-width wrapper (no other
+                      animated prop) and an inner native-opacity fill. */}
                   <Animated.View style={[
                     styles.timerFill,
-                    {
-                      width: progressAnim.interpolate({ inputRange: [0, 1], outputRange: ["0%", "100%"] }),
-                      backgroundColor: Colors.red,
-                      opacity: urgencyAnim,
-                    },
-                  ]} />
+                    { width: progressAnim.interpolate({ inputRange: [0, 1], outputRange: ["0%", "100%"] }) },
+                  ]}>
+                    <Animated.View
+                      pointerEvents="none"
+                      style={[StyleSheet.absoluteFillObject, { backgroundColor: Colors.red, opacity: urgencyAnim }]}
+                    />
+                  </Animated.View>
                 </View>
                 {/* HEARTBEAT: timer number scales per second when urgent */}
                 <Animated.Text style={[

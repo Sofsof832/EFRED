@@ -5,6 +5,7 @@ import { Stack, useRouter, useRootNavigationState } from "expo-router";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import * as Notifications from "expo-notifications";
+import { Audio } from "expo-av";
 import { Colors } from "../constants/design";
 import { ONBOARDED_KEY } from "./onboarding";
 import { supabase, auth } from "../lib/supabase";
@@ -23,6 +24,25 @@ Notifications.setNotificationHandler({
     shouldPlaySound: true,
     shouldSetBadge: false,
   }),
+});
+
+// Was missing entirely (found 2026-07-27 debugging "sound doesn't play on
+// iOS at all"): without an explicit AVAudioSession category set up front,
+// iOS leaves expo-av on whatever implicit session state the OS started
+// with, and playback silently no-ops on some devices instead of throwing —
+// nothing in lib/sound.ts's own try/catch ever sees an error, so this was
+// invisible from in-app logging alone. playsInSilentModeIOS stays false
+// (matches the previous no-op-on-ring/silent-switch behavior; only the
+// missing explicit category setup was the bug, not that default). Called
+// once at app startup, before any screen can call playSound().
+Audio.setAudioModeAsync({
+  allowsRecordingIOS: false,
+  staysActiveInBackground: false,
+  playsInSilentModeIOS: false,
+  shouldDuckAndroid: true,
+  playThroughEarpieceAndroid: false,
+}).catch((err) => {
+  console.error("[audio] setAudioModeAsync failed:", err);
 });
 
 // Kept dependency-free (no Colors/theme import) so it still renders even if

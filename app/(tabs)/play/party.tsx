@@ -810,10 +810,31 @@ export default function PartyScreen() {
     if (busy) return;
     setBusy(true);
     try {
-      const roomRow = await roomsApi.join(code, currentUser ? undefined : trimmedGuestName);
+      const roomRow = await roomsApi.join(code, currentUser ? undefined : trimmedGuestName, "party");
       console.log("[Party] joined room", roomRow?.id, roomRow?.code);
+      // Still checked even though expected_mode:"party" above now makes
+      // join_room reject a couple room server-side before ever inserting a
+      // room_participants row — this covers the window where an
+      // already-deployed (not yet redeployed) function still ignores
+      // expected_mode entirely and returns the room as before.
+      if (roomRow.mode === "couple") {
+        showAlert("", t.party.wrongModeCoupleMsg);
+        router.push({ pathname: "/(tabs)/play/couple", params: { prefillCode: code } });
+        return;
+      }
       enterRoom(roomRow as Room, roomRow.host_id === currentUser?.id);
     } catch (err) {
+      // "Room mode mismatch" (see join_room's expected_mode check) means
+      // this succeeded in identifying a couple-room code typed into this
+      // generic field — same graceful redirect as the roomRow.mode branch
+      // above, just reached via the rejection path instead of a successful
+      // response, since the server now refuses the join outright rather
+      // than letting it through and returning the room.
+      if (err instanceof Error && err.message.includes("Room mode mismatch")) {
+        showAlert("", t.party.wrongModeCoupleMsg);
+        router.push({ pathname: "/(tabs)/play/couple", params: { prefillCode: code } });
+        return;
+      }
       console.error("[Party] handleJoin failed:", err);
       Alert.alert(t.party.invalidCodeTitle, t.party.invalidCodeMsg);
     } finally {
@@ -963,6 +984,36 @@ export default function PartyScreen() {
     setPhase("style");
   };
 
+  // Sends the "move on from the scoreboard" signal to every other client —
+  // there's no `rooms` column for this (see subscribeToRoom's comment), so
+  // it's a broadcast, not a postgres_changes-backed update, and broadcast
+  // delivery isn't guaranteed the way a DB write is. lib/supabase.ts now
+  // creates this channel with `broadcast: { ack: true }`, so `.send()`
+  // actually waits for the Realtime server's ack instead of resolving "ok"
+  // the instant the message is handed to the local socket — without that,
+  // a dropped send (e.g. tapped a beat before the channel finished joining)
+  // looked exactly like a joiner-side bug: the host still advanced locally
+  // (applyNewRound already ran before this is even called), nothing ever
+  // threw, and every other client just silently never got the signal. One
+  // retry on anything other than "ok" — cheap, and onAdvanceRound
+  // (applyNewRound) is safe to run twice since it only ever moves local UI
+  // state forward from whatever it currently is.
+  const broadcastAdvanceRound = async () => {
+    const send = () => useRoomStore.getState().channel?.send({ type: "broadcast", event: "advance_round", payload: {} });
+    try {
+      const result = await send();
+      if (result !== "ok") {
+        console.error("[Party] advance_round broadcast not acked, retrying:", result);
+        const retryResult = await send();
+        if (retryResult !== "ok") {
+          console.error("[Party] advance_round broadcast retry also failed:", retryResult);
+        }
+      }
+    } catch (err) {
+      console.error("[Party] advance_round broadcast threw:", err);
+    }
+  };
+
   // ── Host only: starts the next round for everyone at once ──────────
   // If the round is still an unresolved tie ('tie_pending' — the host
   // hasn't picked Sudden Death — or 'sudden_death' itself, if nobody
@@ -992,7 +1043,7 @@ export default function PartyScreen() {
       setBusy(false);
     }
     applyNewRound();
-    useRoomStore.getState().channel?.send({ type: "broadcast", event: "advance_round", payload: {} });
+    broadcastAdvanceRound();
   };
 
   // ── Host only: starts the 15s Sudden Death blitz on the same question ──
