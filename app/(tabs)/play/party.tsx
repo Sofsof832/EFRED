@@ -11,11 +11,13 @@ import {
   Platform,
   Alert,
   ActivityIndicator,
+  Share,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
 import { LinearGradient } from "expo-linear-gradient";
 import * as Haptics from "expo-haptics";
+import * as Clipboard from "expo-clipboard";
 import { safeImpact, safeNotification } from "../../../lib/haptics";
 import { playSound } from "../../../lib/sound";
 import { Colors, Spacing, Typography, BorderRadius, CoupleColors } from "../../../constants/design";
@@ -154,6 +156,10 @@ export default function PartyScreen() {
   const [joinInput,  setJoinInput]  = useState("");
   const [guestName,  setGuestName]  = useState("");
   const [busy,       setBusy]       = useState(false);
+  // Brief "Kopiert!" confirmation swapped in for the copy button's own
+  // label — reset on a timer rather than left to fade on its own so a
+  // second tap right after always restarts the same 1.5s window.
+  const [codeCopied, setCodeCopied] = useState(false);
   // Which entry-phase mode card is currently creating a room — lets the
   // spinner show on the exact card that was tapped instead of always the
   // "Freies Spiel" one, while `busy` still gates every card as disabled.
@@ -842,6 +848,26 @@ export default function PartyScreen() {
     }
   };
 
+  const handleCopyCode = async () => {
+    if (!room) return;
+    await Clipboard.setStringAsync(room.code);
+    safeImpact(Haptics.ImpactFeedbackStyle.Light);
+    setCodeCopied(true);
+    setTimeout(() => setCodeCopied(false), 1500);
+  };
+
+  // react-native's core Share module, not expo-sharing (expo-sharing's
+  // shareAsync only accepts a local file URI — there's no way to hand it a
+  // plain text message, which is all an invite like this needs).
+  const handleShareInvite = async () => {
+    if (!room) return;
+    try {
+      await Share.share({ message: t.party.shareMessage(room.code) });
+    } catch {
+      // Best-effort — the user may have dismissed the share sheet.
+    }
+  };
+
   const handleStartGame = async () => {
     if (!room || busy) return;
     setBusy(true);
@@ -1303,6 +1329,14 @@ export default function PartyScreen() {
                 <Text style={styles.codeCardLabel}>{t.party.roomCodeLabel}</Text>
                 <Text style={styles.codeCardCode}>{room.code}</Text>
                 <Text style={styles.codeCardHint}>{t.party.shareCode}</Text>
+                <View style={[styles.codeActionsRow, flexRow(isRtl)]}>
+                  <TouchableOpacity onPress={handleCopyCode} style={styles.codeActionBtn} activeOpacity={0.8}>
+                    <Text style={styles.codeActionBtnTxt}>{codeCopied ? t.party.copiedConfirm : t.party.copyCode}</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity onPress={handleShareInvite} style={styles.codeActionBtn} activeOpacity={0.8}>
+                    <Text style={styles.codeActionBtnTxt}>{t.party.shareInvite}</Text>
+                  </TouchableOpacity>
+                </View>
               </View>
 
               {/* Players */}
@@ -1963,6 +1997,13 @@ const styles = StyleSheet.create({
   codeCardLabel:  { ...Typography.label, color: Colors.muted, textTransform: "uppercase", letterSpacing: 1.5 },
   codeCardCode:   { fontSize: 40, fontWeight: "900", color: Colors.text, letterSpacing: 8 },
   codeCardHint:   { ...Typography.caption, color: Colors.muted, textAlign: "center" },
+  codeActionsRow: { justifyContent: "center", gap: Spacing.sm, marginTop: Spacing.xs },
+  codeActionBtn: {
+    flexDirection: "row", alignItems: "center", gap: 6, backgroundColor: Colors.bg,
+    borderRadius: BorderRadius.full, borderWidth: 1, borderColor: Colors.border,
+    paddingVertical: 8, paddingHorizontal: Spacing.md,
+  },
+  codeActionBtnTxt: { ...Typography.caption, color: Colors.text, fontWeight: "700" },
   sectionLabel:   { ...Typography.label, color: Colors.muted, textTransform: "uppercase", letterSpacing: 1.2, marginBottom: Spacing.sm },
   playersGrid:    { flexDirection: "row", flexWrap: "wrap", gap: Spacing.sm, marginBottom: Spacing.lg },
   playerChip:     { flexDirection: "row", alignItems: "center", gap: 8, backgroundColor: Colors.surface, borderRadius: BorderRadius.full, paddingHorizontal: 12, paddingVertical: 8, borderWidth: 1, borderColor: Colors.border },

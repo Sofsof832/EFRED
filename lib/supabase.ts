@@ -972,25 +972,48 @@ export const admin = {
   // offset/limit is simple range-based pagination for the admin screen's
   // "Mehr laden" button — callers treat a page shorter than `limit` as the
   // last page.
+  //
+  // `sort` picks the order: "category" (default, the category+text_de
+  // spread described above), "updated_at" (most recently edited first —
+  // see supabase/sql/questions_updated_at_and_display_number.sql), or
+  // "created_at" (newest first).
   listQuestions: async (opts: {
     search?: string;
     category?: string;
+    sort?: "category" | "updated_at" | "created_at";
     offset?: number;
     limit?: number;
   } = {}) => {
-    const { search, category, offset = 0, limit = 100 } = opts;
+    const { search, category, sort = "category", offset = 0, limit = 100 } = opts;
     let q = supabase
       .from("questions")
-      .select("id, text_de, text_ar, text_en, category, tier, is_active")
-      .order("category", { ascending: true })
-      .order("text_de", { ascending: true })
-      .range(offset, offset + limit - 1);
+      .select("id, text_de, text_ar, text_en, category, tier, is_active, updated_at, display_number");
+
+    if (sort === "updated_at") q = q.order("updated_at", { ascending: false });
+    else if (sort === "created_at") q = q.order("created_at", { ascending: false });
+    else q = q.order("category", { ascending: true }).order("text_de", { ascending: true });
+
+    q = q.range(offset, offset + limit - 1);
 
     if (search?.trim()) q = q.ilike("text_de", `%${search.trim()}%`);
     if (category === "couple") q = q.like("category", "couple_%");
     else if (category && category !== "all") q = q.eq("category", category);
 
     const { data, error } = await q;
+    if (error) throw error;
+    return data;
+  },
+
+  // "Jump to #N" — the admin panel's number-search field, both on the main
+  // "Alle Fragen" list and the daily-slot picker modal. display_number is
+  // unique, so this is at most one row (see
+  // supabase/sql/questions_updated_at_and_display_number.sql).
+  getQuestionByNumber: async (n: number) => {
+    const { data, error } = await supabase
+      .from("questions")
+      .select("id, text_de, text_ar, text_en, category, tier, is_active, updated_at, display_number")
+      .eq("display_number", n)
+      .maybeSingle();
     if (error) throw error;
     return data;
   },
@@ -1035,7 +1058,7 @@ export const admin = {
   getDailyQuestions: async () => {
     const { data, error } = await supabase
       .from("questions")
-      .select("id, text_de, text_ar, text_en, category, tier, daily_slot, daily_date, source")
+      .select("id, text_de, text_ar, text_en, category, tier, daily_slot, daily_date, source, display_number")
       .eq("is_daily", true)
       .not("daily_slot", "is", null)
       .order("daily_slot", { ascending: true });
@@ -1238,11 +1261,11 @@ export interface PendingReport {
 export interface PendingSubmission {
   id: string;
   user_id: string;
-  text_de: string;
+  text_de: string | null;
   text_ar: string | null;
   text_en: string | null;
   category: string;
-  reason: string;
+  reason: string | null;
   show_author: boolean;
   created_at: string;
   username: string;

@@ -96,6 +96,10 @@ interface Translations {
     wrongModeCoupleMsg: string;
     roomCodeLabel: string;
     shareCode: string;
+    copyCode: string;
+    copiedConfirm: string;
+    shareInvite: string;
+    shareMessage: (code: string) => string;
     playersReady: (n: number) => string;
     startGame: string;
     hostHint: string;
@@ -278,6 +282,10 @@ interface Translations {
     createFailedMsg: string;
     roomCodeLabel: string;
     shareCode: string;
+    copyCode: string;
+    copiedConfirm: string;
+    shareInvite: string;
+    shareMessage: (code: string) => string;
     waitingForPartner: string;
     levelNames: [string, string, string, string, string, string, string, string];
     levelUpTitle: (levelIndex: number) => string;
@@ -304,6 +312,14 @@ interface Translations {
     selfTab: string;
     reportsTab: string;
     searchQuestionsPlaceholder: string;
+    searchByNumberPlaceholder: string;
+    numberResultLabel: (n: number) => string;
+    numberNotFoundMsg: (n: number) => string;
+    sortByLabel: string;
+    sortByUpdated: string;
+    sortByCategory: string;
+    sortByCreated: string;
+    updatedAtLabel: (date: string) => string;
     noQuestions: string;
     deleteBtn: string;
     deleteQuestionConfirmTitle: string;
@@ -311,6 +327,7 @@ interface Translations {
     deleteQuestionFailed: string;
     allCategory: string;
     coupleModeCategory: string;
+    communityCategory: string;
     inactiveBadge: string;
     loadMoreQuestions: string;
     editBtn: string;
@@ -331,6 +348,10 @@ interface Translations {
     pickNewDailyBtn: string;
     setDailyQuestionFailed: string;
     noCandidateQuestions: string;
+    browseQuestionsBtn: string;
+    pickerModalTitle: (slot: number) => string;
+    pickerSelectBtn: string;
+    pickerSettingFailedMsg: string;
     confirmDailyBtn: string;
     confirmDailyHint: string;
     confirmDailySuccessMsg: string;
@@ -401,12 +422,14 @@ interface Translations {
   };
   submitQuestion: {
     title: string;
+    mainLangLabel: string;
     textDeLabel: string;
     textDePlaceholder: string;
     textArLabel: string;
     textArPlaceholder: string;
     textEnLabel: string;
     textEnPlaceholder: string;
+    optionalTag: string;
     categoryLabel: string;
     reasonLabel: string;
     reasonPlaceholder: string;
@@ -515,6 +538,10 @@ export const translations: Record<Lang, Translations> = {
       wrongModeCoupleMsg: "Das ist ein Paar-Modus-Raum 💜 — nutze den „Zu zweit“ Bereich",
       roomCodeLabel:    "Raum-Code",
       shareCode:        "Teile diesen Code mit deinen Freunden",
+      copyCode:         "📋 Code kopieren",
+      copiedConfirm:    "Kopiert!",
+      shareInvite:      "📤 Teilen",
+      shareMessage:     (code) => `Spiel mit mir bei EFRED! 🎮 Code: ${code} — lade die App und tritt bei: efred.app`,
       playersReady:     (n) => `${n} Spieler bereit`,
       startGame:        "Spiel starten",
       hostHint:         "Nur der Host kann das Spiel starten",
@@ -702,6 +729,10 @@ export const translations: Record<Lang, Translations> = {
       createFailedMsg:      "Der Raum konnte nicht erstellt werden.",
       roomCodeLabel:        "Euer Code",
       shareCode:            "Teile diesen Code mit deinem Partner",
+      copyCode:             "📋 Code kopieren",
+      copiedConfirm:        "Kopiert!",
+      shareInvite:          "📤 Teilen",
+      shareMessage:         (code) => `Lass uns bei EFRED spielen 💜 Code: ${code}`,
       waitingForPartner:    "Warte auf deinen Partner…",
       levelNames:           ["Erster Blick", "Schmetterlinge", "Funkenflug", "Verlangen", "Echte Worte", "Angekommen", "Ungeschützt", "Seelenbund"],
       levelUpTitle:    (i) => ([
@@ -738,6 +769,14 @@ export const translations: Record<Lang, Translations> = {
       selfTab:                     "Meine Antworten",
       reportsTab:                  "Meldungen",
       searchQuestionsPlaceholder:  "Fragen durchsuchen…",
+      searchByNumberPlaceholder:   "# suchen",
+      numberResultLabel:           (n) => `Gefunden: #${n}`,
+      numberNotFoundMsg:           (n) => `Keine Frage mit der Nummer #${n} gefunden.`,
+      sortByLabel:                 "Sortieren nach:",
+      sortByUpdated:               "Neueste Änderung",
+      sortByCategory:              "Kategorie",
+      sortByCreated:               "Erstellt am",
+      updatedAtLabel:              (date) => `Zuletzt geändert: ${date}`,
       noQuestions:                 "Keine Fragen gefunden.",
       deleteBtn:                   "Löschen",
       deleteQuestionConfirmTitle:  "Frage löschen?",
@@ -745,6 +784,7 @@ export const translations: Record<Lang, Translations> = {
       deleteQuestionFailed:        "Löschen fehlgeschlagen.",
       allCategory:                 "Alle",
       coupleModeCategory:          "Paar-Modus",
+      communityCategory:           "Community",
       inactiveBadge:               "Inaktiv",
       loadMoreQuestions:           "Mehr laden",
       editBtn:                     "Bearbeiten",
@@ -765,6 +805,10 @@ export const translations: Record<Lang, Translations> = {
       pickNewDailyBtn:             "Neue Frage wählen",
       setDailyQuestionFailed:      "Tagesfrage konnte nicht gesetzt werden.",
       noCandidateQuestions:        "Keine passenden Fragen gefunden.",
+      browseQuestionsBtn:          "🔍 Frage suchen",
+      pickerModalTitle:            (slot) => `Frage für Slot ${slot} wählen`,
+      pickerSelectBtn:             "Auswählen",
+      pickerSettingFailedMsg:      "Frage konnte nicht gesetzt werden.",
       confirmDailyBtn:             "Heutige Fragen bestätigen",
       confirmDailyHint:            "Wähle alle 3 Fragen aus, um zu bestätigen.",
       confirmDailySuccessMsg:      "Heutige Fragen sind live!",
@@ -841,15 +885,17 @@ export const translations: Record<Lang, Translations> = {
     },
     submitQuestion: {
       title:               "Frage vorschlagen",
-      textDeLabel:         "Deine Frage (Deutsch) *",
+      mainLangLabel:       "Ich schreibe auf:",
+      textDeLabel:         "Deutsch",
       textDePlaceholder:   "z. B. Was war dein peinlichster Moment?",
-      textArLabel:         "Arabisch (optional)",
-      textArPlaceholder:   "الترجمة العربية (اختياري)",
-      textEnLabel:         "Englisch (optional)",
-      textEnPlaceholder:   "English translation (optional)",
+      textArLabel:         "Arabisch",
+      textArPlaceholder:   "الترجمة العربية",
+      textEnLabel:         "Englisch",
+      textEnPlaceholder:   "English translation",
+      optionalTag:         "optional",
       categoryLabel:       "Kategorie",
       reasonLabel:         "Warum ist das eine gute EFRED-Frage?",
-      reasonPlaceholder:   "Kurz erklären …",
+      reasonPlaceholder:   "Warum ist das eine gute EFRED-Frage? (optional)",
       showAuthorLabel:     "Meinen Namen bei der Frage anzeigen",
       submitBtn:           "Vorschlag senden",
       successTitle:        "Danke! Dein Vorschlag wird geprüft 🙏",
@@ -954,6 +1000,10 @@ export const translations: Record<Lang, Translations> = {
       wrongModeCoupleMsg: "ده أوضة وضع الأزواج 💜 — استخدم قسم «مع بعض»",
       roomCodeLabel:    "رمز الغرفة",
       shareCode:        "شارك هذا الرمز مع أصدقائك",
+      copyCode:         "📋 انسخ الكود",
+      copiedConfirm:    "اتنسخ!",
+      shareInvite:      "📤 شارك",
+      shareMessage:     (code) => `العب معايا في EFRED! 🎮 الكود: ${code} — نزّل الأبليكيشن واعمل انضمام: efred.app`,
       playersReady:     (n) => `${n} لاعبون جاهزون`,
       startGame:        "ابدأ اللعبة",
       hostHint:         "فقط المضيف يمكنه بدء اللعبة",
@@ -1141,6 +1191,10 @@ export const translations: Record<Lang, Translations> = {
       createFailedMsg:      "معرفناش نعمل الأوضة.",
       roomCodeLabel:        "كود أوضتكم",
       shareCode:            "شارك الكود ده مع شريكك",
+      copyCode:             "📋 انسخ الكود",
+      copiedConfirm:        "اتنسخ!",
+      shareInvite:          "📤 شارك",
+      shareMessage:         (code) => `خلينا نلعب سوا في EFRED 💜 الكود: ${code}`,
       waitingForPartner:    "بنستنى شريكك…",
       levelNames:           ["أول نظرة", "فراشات", "شرارة", "شغف", "كلام صادق", "وصلنا", "بلا دروع", "رابطة الروح"],
       levelUpTitle:    (i) => ([
@@ -1177,6 +1231,14 @@ export const translations: Record<Lang, Translations> = {
       selfTab:                     "إجاباتي",
       reportsTab:                  "البلاغات",
       searchQuestionsPlaceholder:  "ابحث في الأسئلة…",
+      searchByNumberPlaceholder:   "ابحث برقم #",
+      numberResultLabel:           (n) => `لقيناها: #${n}`,
+      numberNotFoundMsg:           (n) => `مفيش سؤال بالرقم #${n}.`,
+      sortByLabel:                 "رتّب حسب:",
+      sortByUpdated:               "آخر تعديل",
+      sortByCategory:              "الفئة",
+      sortByCreated:               "تاريخ الإنشاء",
+      updatedAtLabel:              (date) => `آخر تعديل: ${date}`,
       noQuestions:                 "لا توجد أسئلة.",
       deleteBtn:                   "حذف",
       deleteQuestionConfirmTitle:  "حذف السؤال؟",
@@ -1184,6 +1246,7 @@ export const translations: Record<Lang, Translations> = {
       deleteQuestionFailed:        "فشل الحذف.",
       allCategory:                 "الكل",
       coupleModeCategory:          "وضع الزوجين",
+      communityCategory:           "المجتمع",
       inactiveBadge:               "غير نشط",
       loadMoreQuestions:           "تحميل المزيد",
       editBtn:                     "تعديل",
@@ -1204,6 +1267,10 @@ export const translations: Record<Lang, Translations> = {
       pickNewDailyBtn:             "اختيار سؤال جديد",
       setDailyQuestionFailed:      "تعذر تعيين سؤال اليوم.",
       noCandidateQuestions:        "لم يتم العثور على أسئلة مناسبة.",
+      browseQuestionsBtn:          "🔍 دوّر على سؤال",
+      pickerModalTitle:            (slot) => `اختار سؤال للسلوت ${slot}`,
+      pickerSelectBtn:             "اختيار",
+      pickerSettingFailedMsg:      "تعذر تعيين السؤال.",
       confirmDailyBtn:             "تأكيد أسئلة اليوم",
       confirmDailyHint:            "اختر الأسئلة الثلاثة كلها قبل التأكيد.",
       confirmDailySuccessMsg:      "أسئلة اليوم أصبحت مباشرة الآن!",
@@ -1280,15 +1347,17 @@ export const translations: Record<Lang, Translations> = {
     },
     submitQuestion: {
       title:               "اقتراح سؤال",
-      textDeLabel:         "سؤالك (ألماني) *",
+      mainLangLabel:       "بكتب بلغة:",
+      textDeLabel:         "ألماني",
       textDePlaceholder:   "مثال: ما كان أكثر موقف محرج مررت به؟",
-      textArLabel:         "عربي (اختياري)",
-      textArPlaceholder:   "الترجمة العربية (اختياري)",
-      textEnLabel:         "إنجليزي (اختياري)",
-      textEnPlaceholder:   "English translation (optional)",
+      textArLabel:         "عربي",
+      textArPlaceholder:   "الترجمة العربية",
+      textEnLabel:         "إنجليزي",
+      textEnPlaceholder:   "English translation",
+      optionalTag:         "اختياري",
       categoryLabel:       "الفئة",
       reasonLabel:         "لماذا هذا سؤال جيد لـ EFRED؟",
-      reasonPlaceholder:   "اشرح باختصار …",
+      reasonPlaceholder:   "لماذا هذا سؤال جيد لـ EFRED؟ (اختياري)",
       showAuthorLabel:     "إظهار اسمي مع السؤال",
       submitBtn:           "إرسال الاقتراح",
       successTitle:        "شكراً! سيتم مراجعة اقتراحك 🙏",
@@ -1393,6 +1462,10 @@ export const translations: Record<Lang, Translations> = {
       wrongModeCoupleMsg: "That's a Couple Mode room 💜 — use the \"Together\" section",
       roomCodeLabel:    "Room code",
       shareCode:        "Share this code with your friends",
+      copyCode:         "📋 Copy code",
+      copiedConfirm:    "Copied!",
+      shareInvite:      "📤 Share",
+      shareMessage:     (code) => `Play with me on EFRED! 🎮 Code: ${code} — download the app and join: efred.app`,
       playersReady:     (n) => `${n} players ready`,
       startGame:        "Start game",
       hostHint:         "Only the host can start the game",
@@ -1580,6 +1653,10 @@ export const translations: Record<Lang, Translations> = {
       createFailedMsg:      "Couldn't create the room.",
       roomCodeLabel:        "Your code",
       shareCode:            "Share this code with your partner",
+      copyCode:             "📋 Copy code",
+      copiedConfirm:        "Copied!",
+      shareInvite:          "📤 Share",
+      shareMessage:         (code) => `Let's play EFRED together 💜 Code: ${code}`,
       waitingForPartner:    "Waiting for your partner…",
       levelNames:           ["First Glance", "Butterflies", "Sparks", "Longing", "Real Talk", "Arrived", "Unguarded", "Soul Bond"],
       levelUpTitle:    (i) => ([
@@ -1616,6 +1693,14 @@ export const translations: Record<Lang, Translations> = {
       selfTab:                     "My Answers",
       reportsTab:                  "Reports",
       searchQuestionsPlaceholder:  "Search questions…",
+      searchByNumberPlaceholder:   "Search by #",
+      numberResultLabel:           (n) => `Found: #${n}`,
+      numberNotFoundMsg:           (n) => `No question with number #${n} found.`,
+      sortByLabel:                 "Sort by:",
+      sortByUpdated:               "Recently edited",
+      sortByCategory:              "Category",
+      sortByCreated:               "Date created",
+      updatedAtLabel:              (date) => `Last edited: ${date}`,
       noQuestions:                 "No questions found.",
       deleteBtn:                   "Delete",
       deleteQuestionConfirmTitle:  "Delete question?",
@@ -1623,6 +1708,7 @@ export const translations: Record<Lang, Translations> = {
       deleteQuestionFailed:        "Delete failed.",
       allCategory:                 "All",
       coupleModeCategory:          "Couple Mode",
+      communityCategory:           "Community",
       inactiveBadge:               "Inactive",
       loadMoreQuestions:           "Load more",
       editBtn:                     "Edit",
@@ -1642,6 +1728,10 @@ export const translations: Record<Lang, Translations> = {
       noDailyQuestion:             "No daily question set.",
       pickNewDailyBtn:             "Choose new question",
       setDailyQuestionFailed:      "Failed to set daily question.",
+      browseQuestionsBtn:          "🔍 Browse questions",
+      pickerModalTitle:            (slot) => `Choose a question for slot ${slot}`,
+      pickerSelectBtn:             "Select",
+      pickerSettingFailedMsg:      "Failed to set the question.",
       noCandidateQuestions:        "No eligible questions found.",
       confirmDailyBtn:             "Confirm today's questions",
       confirmDailyHint:            "Pick all 3 questions to confirm.",
@@ -1719,15 +1809,17 @@ export const translations: Record<Lang, Translations> = {
     },
     submitQuestion: {
       title:               "Suggest a question",
-      textDeLabel:         "Your question (German) *",
+      mainLangLabel:       "I'm writing in:",
+      textDeLabel:         "German",
       textDePlaceholder:   "e.g. What was your most embarrassing moment?",
-      textArLabel:         "Arabic (optional)",
-      textArPlaceholder:   "Arabic translation (optional)",
-      textEnLabel:         "English (optional)",
-      textEnPlaceholder:   "English translation (optional)",
+      textArLabel:         "Arabic",
+      textArPlaceholder:   "Arabic translation",
+      textEnLabel:         "English",
+      textEnPlaceholder:   "English translation",
+      optionalTag:         "optional",
       categoryLabel:       "Category",
       reasonLabel:         "Why is this a good EFRED question?",
-      reasonPlaceholder:   "Explain briefly …",
+      reasonPlaceholder:   "Why is this a good EFRED question? (optional)",
       showAuthorLabel:     "Show my name on the question",
       submitBtn:           "Send suggestion",
       successTitle:        "Thanks! Your suggestion is being reviewed 🙏",

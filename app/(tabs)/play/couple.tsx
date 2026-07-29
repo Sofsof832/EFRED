@@ -27,11 +27,13 @@ import {
   Platform,
   Alert,
   ActivityIndicator,
+  Share,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useLocalSearchParams } from "expo-router";
 import { LinearGradient } from "expo-linear-gradient";
 import * as Haptics from "expo-haptics";
+import * as Clipboard from "expo-clipboard";
 import { safeImpact, safeNotification } from "../../../lib/haptics";
 import { playSound } from "../../../lib/sound";
 import { Colors, Spacing, Typography, BorderRadius, CoupleColors } from "../../../constants/design";
@@ -229,6 +231,9 @@ export default function CoupleScreen() {
   const [joinInput, setJoinInput] = useState("");
   const [guestName, setGuestName] = useState("");
   const [busy, setBusy] = useState(false);
+  // Brief "Kopiert!" confirmation swapped in for the copy button's own
+  // label — same idiom as party.tsx's handleCopyCode.
+  const [codeCopied, setCodeCopied] = useState(false);
   const [input, setInput] = useState("");
   const [timeLeft, setTimeLeft] = useState(ANSWER_TIME);
   const [questionText, setQuestionText] = useState("");
@@ -533,6 +538,26 @@ export default function CoupleScreen() {
     }
   };
 
+  const handleCopyCode = async () => {
+    if (!room) return;
+    await Clipboard.setStringAsync(room.code);
+    safeImpact(Haptics.ImpactFeedbackStyle.Light);
+    setCodeCopied(true);
+    setTimeout(() => setCodeCopied(false), 1500);
+  };
+
+  // react-native's core Share module, not expo-sharing (expo-sharing's
+  // shareAsync only accepts a local file URI — there's no way to hand it a
+  // plain text message, which is all an invite like this needs).
+  const handleShareInvite = async () => {
+    if (!room) return;
+    try {
+      await Share.share({ message: t.couple.shareMessage(room.code) });
+    } catch {
+      // Best-effort — the user may have dismissed the share sheet.
+    }
+  };
+
   const handleLeave = () => {
     stopTimer();
     leaveRoom();
@@ -744,6 +769,14 @@ export default function CoupleScreen() {
                 <Text style={styles.codeCardLabel}>{t.couple.roomCodeLabel}</Text>
                 <Text style={styles.codeCardCode}>{room.code}</Text>
                 <Text style={styles.codeCardHint}>{t.couple.shareCode}</Text>
+                <View style={[styles.codeActionsRow, flexRow(isRtl)]}>
+                  <TouchableOpacity onPress={handleCopyCode} style={styles.codeActionBtn} activeOpacity={0.8}>
+                    <Text style={styles.codeActionBtnTxt}>{codeCopied ? t.couple.copiedConfirm : t.couple.copyCode}</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity onPress={handleShareInvite} style={styles.codeActionBtn} activeOpacity={0.8}>
+                    <Text style={styles.codeActionBtnTxt}>{t.couple.shareInvite}</Text>
+                  </TouchableOpacity>
+                </View>
               </LinearGradient>
 
               <View style={styles.playersGrid}>
@@ -964,6 +997,13 @@ const styles = StyleSheet.create({
   codeCardLabel: { ...Typography.caption, color: "rgba(255,255,255,0.85)" },
   codeCardCode: { fontSize: 40, fontWeight: "800", letterSpacing: 8, color: "#fff", marginVertical: Spacing.xs },
   codeCardHint: { ...Typography.caption, color: "rgba(255,255,255,0.85)" },
+  codeActionsRow: { justifyContent: "center", gap: Spacing.sm, marginTop: Spacing.md },
+  codeActionBtn: {
+    flexDirection: "row", alignItems: "center", gap: 6, backgroundColor: "rgba(255,255,255,0.2)",
+    borderRadius: BorderRadius.full, borderWidth: 1, borderColor: "rgba(255,255,255,0.4)",
+    paddingVertical: 8, paddingHorizontal: Spacing.md,
+  },
+  codeActionBtnTxt: { ...Typography.caption, color: "#fff", fontWeight: "700" },
 
   playersGrid: { flexDirection: "row", flexWrap: "wrap", gap: Spacing.sm, marginBottom: Spacing.lg },
   playerChip: {

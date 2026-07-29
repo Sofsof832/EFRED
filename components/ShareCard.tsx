@@ -75,7 +75,7 @@ export function ShareCard({
           pointerEvents="none"
           style={[styles.companionCorner, { [isRtl ? "left" : "right"]: 18 } as any]}
         >
-          <Companion type={companion.id} stage={companionStage} size={84} />
+          <Companion type={companion.id} stage={companionStage} size={64} />
         </View>
       )}
 

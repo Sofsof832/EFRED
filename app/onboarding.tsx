@@ -24,6 +24,13 @@ const { width: SCREEN_WIDTH } = Dimensions.get("window");
 const NUM_INTRO_CARDS = 3;
 const LANGUAGE_PAGE = NUM_INTRO_CARDS; // 4th page
 
+// How much wider than the screen the hero background renders — the extra
+// width is what the pan below has to reveal. Deliberately modest (50%)
+// so the vertical framing (resizeMode="cover" still fills height first)
+// doesn't crop too aggressively.
+const HERO_PAN_ZOOM = 1.5;
+const HERO_PAN_RANGE = SCREEN_WIDTH * (HERO_PAN_ZOOM - 1);
+
 const INTRO_CARDS = [
   { icon: "🤔", titleKey: "card1Title", subtitleKey: "card1Subtitle" },
   { icon: "🗳️", titleKey: "card2Title", subtitleKey: "card2Subtitle" },
@@ -59,6 +66,26 @@ export default function OnboardingScreen() {
     Animated.timing(heroOpacity, { toValue: 1, duration: 700, useNativeDriver: true }).start();
     Animated.spring(heroScale, { toValue: 1, useNativeDriver: true, speed: 3, bounciness: 6 }).start();
   }, []);
+
+  // Hero pan — tied to the SAME horizontal scroll that drives page
+  // navigation below, rather than a second independent pan gesture, which
+  // would fight the paging ScrollView for every horizontal swipe on the
+  // same screen. The background is rendered HERO_PAN_ZOOM wider than the
+  // viewport and centered at rest; swiping through the intro cards slides
+  // it from its left edge, through center (roughly the original static
+  // crop, at the midpoint of the flow), to its right edge by the language
+  // page — "swipe to see more of the wide artwork" without a competing
+  // responder. Animated.event + interpolate, both native-driver only.
+  const scrollX = useRef(new Animated.Value(0)).current;
+  const onHeroScroll = Animated.event(
+    [{ nativeEvent: { contentOffset: { x: scrollX } } }],
+    { useNativeDriver: true }
+  );
+  const heroTranslateX = scrollX.interpolate({
+    inputRange: [0, LANGUAGE_PAGE * SCREEN_WIDTH],
+    outputRange: [HERO_PAN_RANGE / 2, -HERO_PAN_RANGE / 2],
+    extrapolate: "clamp",
+  });
 
   // Entrance fade/slide-up whenever the active page changes
   useEffect(() => {
@@ -104,10 +131,13 @@ export default function OnboardingScreen() {
   return (
     <View style={styles.root}>
       {/* ── Hero background: EFRED universe artwork behind the whole flow ── */}
-      <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFillObject, { opacity: heroOpacity }]}>
+      <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFillObject, styles.heroClip, { opacity: heroOpacity }]}>
         <Animated.Image
           source={require("../assets/companions/efred_universe.png")}
-          style={[StyleSheet.absoluteFillObject, { transform: [{ scale: heroScale }] }]}
+          style={[
+            styles.heroImage,
+            { transform: [{ scale: heroScale }, { translateX: heroTranslateX }] },
+          ]}
           resizeMode="cover"
         />
         <View style={styles.heroOverlay} />
@@ -130,6 +160,7 @@ export default function OnboardingScreen() {
         showsHorizontalScrollIndicator={false}
         decelerationRate="fast"
         onMomentumScrollEnd={handleMomentumEnd}
+        onScroll={onHeroScroll}
         scrollEventThrottle={16}
       >
         {/* ── Intro cards ────────────────────────────────── */}
@@ -208,6 +239,14 @@ export default function OnboardingScreen() {
 const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: Colors.bg },
 
+  heroClip: { overflow: "hidden" },
+  heroImage: {
+    position: "absolute",
+    top: 0,
+    bottom: 0,
+    left: -HERO_PAN_RANGE / 2,
+    width: SCREEN_WIDTH * HERO_PAN_ZOOM,
+  },
   heroOverlay: { ...StyleSheet.absoluteFillObject, backgroundColor: "rgba(0,0,0,0.5)" },
 
   page: { width: SCREEN_WIDTH, flex: 1, justifyContent: "center", alignItems: "center" },

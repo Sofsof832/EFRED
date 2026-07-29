@@ -23,7 +23,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
 import { Colors, Spacing, Typography, BorderRadius } from "../constants/design";
 import { useLangStore, useAuthStore } from "../store";
-import { translations } from "../lib/i18n";
+import { translations, LANGS, type Lang } from "../lib/i18n";
 import { flexRow } from "../lib/rtl";
 import { submissions } from "../lib/supabase";
 import { ARENAS } from "../lib/arenas";
@@ -50,6 +50,11 @@ export default function SubmitQuestionScreen() {
   const currentUser = useAuthStore((s) => s.user);
 
   const [phase, setPhase] = useState<Phase>("checking");
+  // Which language the player is actually writing their question in — that
+  // one field is required, the other two stay optional translations.
+  // Defaults to the app's current UI language since that's what they're
+  // already typing in everywhere else.
+  const [mainLang, setMainLang] = useState<Lang>(lang);
   const [textDe, setTextDe] = useState("");
   const [textAr, setTextAr] = useState("");
   const [textEn, setTextEn] = useState("");
@@ -76,7 +81,15 @@ export default function SubmitQuestionScreen() {
     return () => { cancelled = true; };
   }, [currentUser?.id]);
 
-  const canSubmit = textDe.trim().length > 0 && reason.trim().length > 0 && !!category && !busy;
+  // Only the chosen main language's field is required — reason is fully
+  // optional now (see submit_question in
+  // supabase/sql/submission_flexible_language.sql, which only enforces
+  // "at least one of the three texts" server-side, not reason at all).
+  const mainText = mainLang === "DE" ? textDe : mainLang === "AR" ? textAr : textEn;
+  const canSubmit = mainText.trim().length > 0 && !!category && !busy;
+
+  const fieldLabel = (base: string, fieldLang: Lang) =>
+    fieldLang === mainLang ? `${base} *` : `${base} (${t.submitQuestion.optionalTag})`;
 
   const handleSubmit = async () => {
     if (!canSubmit || !currentUser) return;
@@ -148,7 +161,21 @@ export default function SubmitQuestionScreen() {
 
         {phase === "form" && !!currentUser && (
           <View style={styles.form}>
-            <Text style={[styles.label, isRtl && styles.rtl]}>{t.submitQuestion.textDeLabel}</Text>
+            <Text style={[styles.label, isRtl && styles.rtl]}>{t.submitQuestion.mainLangLabel}</Text>
+            <View style={[styles.mainLangRow, flexRow(isRtl)]}>
+              {LANGS.map((l) => (
+                <TouchableOpacity
+                  key={l}
+                  onPress={() => setMainLang(l)}
+                  activeOpacity={0.8}
+                  style={[styles.mainLangChip, mainLang === l && styles.mainLangChipOn]}
+                >
+                  <Text style={[styles.mainLangChipTxt, mainLang === l && styles.mainLangChipTxtOn]}>{l}</Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+
+            <Text style={[styles.label, isRtl && styles.rtl]}>{fieldLabel(t.submitQuestion.textDeLabel, "DE")}</Text>
             <TextInput
               style={[styles.input, styles.inputMultiline, isRtl && styles.rtl]}
               placeholder={t.submitQuestion.textDePlaceholder}
@@ -159,7 +186,7 @@ export default function SubmitQuestionScreen() {
               maxLength={300}
             />
 
-            <Text style={[styles.label, isRtl && styles.rtl]}>{t.submitQuestion.textArLabel}</Text>
+            <Text style={[styles.label, isRtl && styles.rtl]}>{fieldLabel(t.submitQuestion.textArLabel, "AR")}</Text>
             <TextInput
               style={[styles.input, styles.inputMultiline, styles.rtl]}
               placeholder={t.submitQuestion.textArPlaceholder}
@@ -170,7 +197,7 @@ export default function SubmitQuestionScreen() {
               maxLength={300}
             />
 
-            <Text style={[styles.label, isRtl && styles.rtl]}>{t.submitQuestion.textEnLabel}</Text>
+            <Text style={[styles.label, isRtl && styles.rtl]}>{fieldLabel(t.submitQuestion.textEnLabel, "EN")}</Text>
             <TextInput
               style={[styles.input, styles.inputMultiline]}
               placeholder={t.submitQuestion.textEnPlaceholder}
@@ -285,6 +312,15 @@ const styles = StyleSheet.create({
 
   form: { gap: 4 },
   label: { ...Typography.label, color: Colors.muted, textTransform: "uppercase", letterSpacing: 1, marginTop: Spacing.md, marginBottom: 6 },
+
+  mainLangRow: { gap: Spacing.sm },
+  mainLangChip: {
+    flex: 1, alignItems: "center", paddingVertical: 10, borderRadius: BorderRadius.lg,
+    borderWidth: 1.5, borderColor: Colors.border, backgroundColor: Colors.surface,
+  },
+  mainLangChipOn: { borderColor: Colors.accent, backgroundColor: Colors.accent + "22" },
+  mainLangChipTxt: { ...Typography.body, color: Colors.muted, fontWeight: "700" },
+  mainLangChipTxtOn: { color: Colors.accent },
   input: {
     backgroundColor: Colors.surface, borderRadius: BorderRadius.lg, borderWidth: 1, borderColor: Colors.border,
     paddingHorizontal: Spacing.md, paddingVertical: 12, ...Typography.body, color: Colors.text,

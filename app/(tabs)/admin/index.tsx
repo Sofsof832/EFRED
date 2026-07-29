@@ -42,9 +42,12 @@ interface EditableQuestion {
 
 interface AdminQuestion extends EditableQuestion {
   is_active: boolean;
+  updated_at: string;
+  display_number: number;
 }
 
 interface DailyQuestion extends EditableQuestion {
+  display_number: number;
   daily_slot: number;
   // Null while merely staged (admin_set_daily_slot) — only set once
   // admin_confirm_daily_questions has published it, and only ever equal
@@ -85,7 +88,15 @@ interface QuestionEditForm {
 // mode, never to Home/Solo/Party arena selection. Every other id here
 // comes straight from ARENAS so category ids/names have one source of
 // truth.
-type CategoryFilterId = "all" | "couple" | (string & {});
+type CategoryFilterId = "all" | "couple" | "community" | (string & {});
+
+type QuestionSort = "category" | "updated_at" | "created_at";
+
+// 'community' (approved question submissions) lives outside ARENAS
+// entirely — see lib/arenas.ts's own comment on why it's excluded from
+// the player-facing list — so it needs its own admin-only color pair here,
+// same as couple mode's CoupleColors.
+const COMMUNITY_COLORS: [string, string] = ["#B45309", "#F59E0B"];
 
 interface UserSearchResult {
   id: string;
@@ -244,6 +255,113 @@ export default function AdminScreen() {
   const [categoryFilter, setCategoryFilter] = useState<CategoryFilterId>("all");
   const questionDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
+  const [questionSort, setQuestionSort] = useState<QuestionSort>("category");
+
+  // "Jump to #N" — separate from the text search box above; undefined =
+  // nothing typed yet, null = searched but no match, otherwise the row.
+  const [numberQuery, setNumberQuery] = useState("");
+  const [numberResult, setNumberResult] = useState<AdminQuestion | null | undefined>(undefined);
+  const [numberSearching, setNumberSearching] = useState(false);
+  const numberDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    if (section !== "questions") return;
+    if (numberDebounceRef.current) clearTimeout(numberDebounceRef.current);
+    const trimmed = numberQuery.trim();
+    if (!trimmed) { setNumberResult(undefined); setNumberSearching(false); return; }
+    const n = Number(trimmed);
+    if (!Number.isInteger(n) || n <= 0) { setNumberResult(null); setNumberSearching(false); return; }
+    setNumberSearching(true);
+    numberDebounceRef.current = setTimeout(async () => {
+      try {
+        const row = await admin.getQuestionByNumber(n);
+        setNumberResult((row as AdminQuestion | null) ?? null);
+      } catch {
+        setNumberResult(null);
+      } finally {
+        setNumberSearching(false);
+      }
+    }, 300);
+    return () => { if (numberDebounceRef.current) clearTimeout(numberDebounceRef.current); };
+  }, [section, numberQuery]);
+
+  // ── Daily-slot picker modal ("🔍 Frage suchen") — a real browsable
+  // alternative to the 🎲 random-reroll button above: search by text or
+  // jump straight to a display_number, then tap a row to stage it into
+  // this slot via the SAME admin.setDailySlot RPC the random button uses
+  // (it already accepts any question_id, not just random ones).
+  const [pickerSlot, setPickerSlot] = useState<DailySlot | null>(null);
+  const [pickerQuery, setPickerQuery] = useState("");
+  const [pickerResults, setPickerResults] = useState<AdminQuestion[]>([]);
+  const [pickerLoading, setPickerLoading] = useState(false);
+  const [pickerNumberQuery, setPickerNumberQuery] = useState("");
+  const [pickerNumberResult, setPickerNumberResult] = useState<AdminQuestion | null | undefined>(undefined);
+  const [pickerNumberSearching, setPickerNumberSearching] = useState(false);
+  const [settingPickedQuestion, setSettingPickedQuestion] = useState(false);
+  const pickerDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pickerNumberDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const openPicker = (slot: DailySlot) => {
+    setPickerSlot(slot);
+    setPickerQuery("");
+    setPickerResults([]);
+    setPickerNumberQuery("");
+    setPickerNumberResult(undefined);
+  };
+  const closePicker = () => setPickerSlot(null);
+
+  useEffect(() => {
+    if (pickerSlot == null) return;
+    if (pickerDebounceRef.current) clearTimeout(pickerDebounceRef.current);
+    setPickerLoading(true);
+    pickerDebounceRef.current = setTimeout(async () => {
+      try {
+        const rows = await admin.listQuestions({ search: pickerQuery, category: "all", sort: "category", offset: 0, limit: 40 });
+        setPickerResults((rows ?? []) as AdminQuestion[]);
+      } catch {
+        setPickerResults([]);
+      } finally {
+        setPickerLoading(false);
+      }
+    }, 300);
+    return () => { if (pickerDebounceRef.current) clearTimeout(pickerDebounceRef.current); };
+  }, [pickerSlot, pickerQuery]);
+
+  useEffect(() => {
+    if (pickerSlot == null) return;
+    if (pickerNumberDebounceRef.current) clearTimeout(pickerNumberDebounceRef.current);
+    const trimmed = pickerNumberQuery.trim();
+    if (!trimmed) { setPickerNumberResult(undefined); setPickerNumberSearching(false); return; }
+    const n = Number(trimmed);
+    if (!Number.isInteger(n) || n <= 0) { setPickerNumberResult(null); setPickerNumberSearching(false); return; }
+    setPickerNumberSearching(true);
+    pickerNumberDebounceRef.current = setTimeout(async () => {
+      try {
+        const row = await admin.getQuestionByNumber(n);
+        setPickerNumberResult((row as AdminQuestion | null) ?? null);
+      } catch {
+        setPickerNumberResult(null);
+      } finally {
+        setPickerNumberSearching(false);
+      }
+    }, 300);
+    return () => { if (pickerNumberDebounceRef.current) clearTimeout(pickerNumberDebounceRef.current); };
+  }, [pickerSlot, pickerNumberQuery]);
+
+  const handlePickerSelect = async (q: AdminQuestion) => {
+    if (pickerSlot == null || settingPickedQuestion) return;
+    setSettingPickedQuestion(true);
+    try {
+      await admin.setDailySlot(pickerSlot, q.id);
+      await loadDailyQuestions();
+      closePicker();
+    } catch {
+      Alert.alert("", t.admin.pickerSettingFailedMsg);
+    } finally {
+      setSettingPickedQuestion(false);
+    }
+  };
+
   // ── Vorschläge (community question submissions) ─────────────
   // Lives inside the "questions" section (not its own top-level Section)
   // specifically so a just-approved submission can be prepended straight
@@ -338,8 +456,13 @@ export default function AdminScreen() {
 
   // "Alle" first, then every real Arena (skipping "mixed" — a client-only
   // sentinel for "no filter" elsewhere, not an actual questions.category
-  // value), then "Paar-Modus" last, since couple_* categories live outside
-  // ARENAS entirely.
+  // value), then "Paar-Modus" and "Community" last — both live outside
+  // ARENAS entirely (couple_* categories belong only to Couple mode;
+  // 'community' is assigned only by admin_approve_submission at approval
+  // time and is deliberately excluded from the player-facing ARENAS list
+  // until it clears the minimum-question threshold, see lib/arenas.ts —
+  // but admins still need to find already-approved community questions
+  // regardless of that threshold).
   const categoryChips = [
     { id: "all" as CategoryFilterId, label: t.admin.allCategory, icon: "🗂️", colors: [Colors.surfaceHigh, Colors.muted] as [string, string] },
     ...ARENAS.filter((a) => a.id !== "mixed").map((a) => ({
@@ -349,15 +472,19 @@ export default function AdminScreen() {
       colors: a.colors,
     })),
     { id: "couple" as CategoryFilterId, label: t.admin.coupleModeCategory, icon: "💞", colors: [CoupleColors.from, CoupleColors.to] as [string, string] },
+    { id: "community" as CategoryFilterId, label: t.admin.communityCategory, icon: "💡", colors: COMMUNITY_COLORS },
   ];
 
   // Badge info for a question's category tag — an Arena color/name when
   // the category matches ARENAS, the couple-mode gradient/name for any
-  // couple_* category, or a plain fallback for anything else (e.g. the
-  // schema default 'general').
+  // couple_* category, the community gradient/name for 'community', or a
+  // plain fallback for anything else (e.g. the schema default 'general').
   const categoryBadge = (category: string | null) => {
     if (category?.startsWith("couple_")) {
       return { label: t.admin.coupleModeCategory, colors: [CoupleColors.from, CoupleColors.to] as [string, string] };
+    }
+    if (category === "community") {
+      return { label: t.admin.communityCategory, colors: COMMUNITY_COLORS };
     }
     const arena = ARENAS.find((a) => a.id === category);
     if (arena) return { label: arena.names[langKey], colors: arena.colors };
@@ -377,6 +504,7 @@ export default function AdminScreen() {
         const rows = await admin.listQuestions({
           search: questionQuery,
           category: categoryFilter,
+          sort: questionSort,
           offset: 0,
           limit: QUESTIONS_PAGE_SIZE,
         });
@@ -390,7 +518,7 @@ export default function AdminScreen() {
       }
     }, 300);
     return () => { if (questionDebounceRef.current) clearTimeout(questionDebounceRef.current); };
-  }, [section, questionQuery, categoryFilter]);
+  }, [section, questionQuery, categoryFilter, questionSort]);
 
   const handleLoadMoreQuestions = async () => {
     setLoadingMoreQuestions(true);
@@ -398,6 +526,7 @@ export default function AdminScreen() {
       const rows = await admin.listQuestions({
         search: questionQuery,
         category: categoryFilter,
+        sort: questionSort,
         offset: questions.length,
         limit: QUESTIONS_PAGE_SIZE,
       });
@@ -600,6 +729,118 @@ export default function AdminScreen() {
       </View>
     );
   };
+
+  // Shared by the main "Alle Fragen" list and the number-search result
+  // panel above it — a found-by-number question renders identically to a
+  // normal list row (same badges, same edit/delete actions), just with a
+  // highlighted border so it's obviously the match rather than the first
+  // row of a coincidentally-reset list.
+  const renderQuestionCard = (q: AdminQuestion, opts?: { highlighted?: boolean }) => {
+    const badge = categoryBadge(q.category);
+    const isEditing = editingQuestionId === q.id;
+    const isExpanded = expandedQuestionIds.has(q.id);
+    const clampLines = isExpanded ? undefined : 2;
+    // Only shown while actually sorted by "Neueste Änderung" — otherwise
+    // every card would carry a timestamp that has nothing to do with why
+    // it's positioned where it is.
+    const updatedLabel = questionSort === "updated_at"
+      ? new Date(q.updated_at).toLocaleString(
+          lang === "AR" ? "ar" : lang === "EN" ? "en" : "de",
+          { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" }
+        )
+      : null;
+    return (
+      <View key={q.id} style={[styles.card, opts?.highlighted && styles.cardHighlighted]}>
+        <View style={[styles.cardHeaderRow, flexRow(isRtl)]}>
+          <View style={styles.numberBadge}>
+            <Text style={styles.numberBadgeTxt}>#{q.display_number}</Text>
+          </View>
+          {updatedLabel && (
+            <Text style={styles.updatedAtTxt} numberOfLines={1}>{t.admin.updatedAtLabel(updatedLabel)}</Text>
+          )}
+        </View>
+        <View style={[styles.cardTop, flexRow(isRtl)]}>
+          <View style={styles.cardBody}>
+            <TouchableOpacity
+              style={styles.langStack}
+              onPress={() => toggleExpanded(q.id)}
+              activeOpacity={0.7}
+            >
+              <View style={styles.langRow}>
+                <Text style={styles.langFlag}>🇩🇪</Text>
+                <Text style={styles.langTxt} numberOfLines={clampLines}>{q.text_de}</Text>
+              </View>
+              <View style={[styles.langRow, styles.langRowRtl]}>
+                <Text style={styles.langFlag}>🇸🇦</Text>
+                <Text style={[styles.langTxt, styles.rtl]} numberOfLines={clampLines}>{q.text_ar}</Text>
+              </View>
+              <View style={styles.langRow}>
+                <Text style={styles.langFlag}>🇬🇧</Text>
+                <Text style={[styles.langTxt, !q.text_en && styles.langTxtMuted]} numberOfLines={clampLines}>
+                  {q.text_en ?? "—"}
+                </Text>
+              </View>
+            </TouchableOpacity>
+            <View style={[styles.tagRow, flexRow(isRtl)]}>
+              {badge ? (
+                <View style={[styles.categoryTag, { backgroundColor: badge.colors[0] + "33", borderColor: badge.colors[1] }]}>
+                  <Text style={[styles.categoryTagTxt, { color: badge.colors[1] }]}>{badge.label}</Text>
+                </View>
+              ) : (
+                <View style={styles.tag}><Text style={styles.tagTxt}>{q.category ?? "—"}</Text></View>
+              )}
+              <View style={styles.tag}><Text style={styles.tagTxt}>{q.tier}</Text></View>
+              {!q.is_active && (
+                <View style={styles.inactiveTag}><Text style={styles.inactiveTagTxt}>{t.admin.inactiveBadge}</Text></View>
+              )}
+            </View>
+          </View>
+          <View style={styles.cardActions}>
+            <TouchableOpacity
+              style={styles.editBtn}
+              onPress={() => (isEditing ? handleCancelEdit() : handleStartEdit(q))}
+              activeOpacity={0.8}
+            >
+              <Text style={styles.editBtnTxt}>✏️ {t.admin.editBtn}</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={styles.deleteBtn}
+              onPress={() => handleDeleteQuestion(q)}
+              disabled={deletingQuestionId === q.id}
+              activeOpacity={0.8}
+            >
+              {deletingQuestionId === q.id
+                ? <ActivityIndicator size="small" color="#fff" />
+                : <Text style={styles.deleteBtnTxt}>{t.admin.deleteBtn}</Text>}
+            </TouchableOpacity>
+          </View>
+        </View>
+
+        {isEditing && renderQuestionEditForm(q.id)}
+      </View>
+    );
+  };
+
+  // Compact tappable row for the daily-slot picker modal — no edit/delete,
+  // just enough to identify the question and stage it.
+  const renderPickerRow = (q: AdminQuestion) => (
+    <TouchableOpacity
+      key={q.id}
+      style={styles.pickerRow}
+      onPress={() => handlePickerSelect(q)}
+      disabled={settingPickedQuestion}
+      activeOpacity={0.8}
+    >
+      <View style={styles.numberBadge}>
+        <Text style={styles.numberBadgeTxt}>#{q.display_number}</Text>
+      </View>
+      <View style={styles.pickerRowText}>
+        <Text style={styles.pickerRowTxt} numberOfLines={1}>{q.text_de}</Text>
+        <Text style={[styles.pickerRowTxt, styles.rtl]} numberOfLines={1}>{q.text_ar}</Text>
+      </View>
+      <Text style={styles.pickerSelectTxt}>{t.admin.pickerSelectBtn}</Text>
+    </TouchableOpacity>
+  );
 
   // ── Nutzer-Suche ─────────────────────────────────────────────
   const [userQuery, setUserQuery] = useState("");
@@ -863,7 +1104,9 @@ export default function AdminScreen() {
                       <View style={styles.langStack}>
                         <View style={styles.langRow}>
                           <Text style={styles.langFlag}>🇩🇪</Text>
-                          <Text style={styles.langTxt}>{sub.text_de}</Text>
+                          <Text style={[styles.langTxt, !sub.text_de && styles.langTxtMuted]}>
+                            {sub.text_de ?? "—"}
+                          </Text>
                         </View>
                         <View style={[styles.langRow, styles.langRowRtl]}>
                           <Text style={styles.langFlag}>🇸🇦</Text>
@@ -887,8 +1130,12 @@ export default function AdminScreen() {
                         </View>
                       )}
 
-                      <Text style={[styles.submissionReasonLabel, isRtl && styles.rtl]}>{t.admin.submissionReasonLabel}</Text>
-                      <Text style={[styles.submissionReasonTxt, isRtl && styles.rtl]}>{sub.reason}</Text>
+                      {sub.reason && (
+                        <>
+                          <Text style={[styles.submissionReasonLabel, isRtl && styles.rtl]}>{t.admin.submissionReasonLabel}</Text>
+                          <Text style={[styles.submissionReasonTxt, isRtl && styles.rtl]}>{sub.reason}</Text>
+                        </>
+                      )}
                       <Text style={[styles.submissionDate, isRtl && styles.rtl]}>{t.admin.submissionSubmittedLabel(dateLabel)}</Text>
 
                       <View style={[styles.submissionActionRow, flexRow(isRtl)]}>
@@ -940,6 +1187,9 @@ export default function AdminScreen() {
 
                       {q ? (
                         <>
+                          <View style={styles.numberBadge}>
+                            <Text style={styles.numberBadgeTxt}>#{q.display_number}</Text>
+                          </View>
                           <View style={styles.langStack}>
                             <View style={styles.langRow}>
                               <Text style={styles.langFlag}>🇩🇪</Text>
@@ -994,6 +1244,13 @@ export default function AdminScreen() {
                             ? <ActivityIndicator size="small" color="#fff" />
                             : <Text style={styles.pickDailyBtnTxt}>🎲 {t.admin.pickNewDailyBtn}</Text>}
                         </TouchableOpacity>
+                        <TouchableOpacity
+                          style={styles.browseDailyBtn}
+                          onPress={() => openPicker(slot)}
+                          activeOpacity={0.85}
+                        >
+                          <Text style={styles.browseDailyBtnTxt}>{t.admin.browseQuestionsBtn}</Text>
+                        </TouchableOpacity>
                       </View>
 
                       {q && isEditingThis && renderQuestionEditForm(q.id)}
@@ -1046,14 +1303,57 @@ export default function AdminScreen() {
               )}
             </View>
 
-            <TextInput
-              style={[styles.input, isRtl && styles.rtl]}
-              placeholder={t.admin.searchQuestionsPlaceholder}
-              placeholderTextColor={Colors.muted}
-              value={questionQuery}
-              onChangeText={setQuestionQuery}
-              autoCapitalize="none"
-            />
+            <View style={[styles.searchRow, flexRow(isRtl)]}>
+              <TextInput
+                style={[styles.input, styles.searchTextInput, isRtl && styles.rtl]}
+                placeholder={t.admin.searchQuestionsPlaceholder}
+                placeholderTextColor={Colors.muted}
+                value={questionQuery}
+                onChangeText={setQuestionQuery}
+                autoCapitalize="none"
+              />
+              <TextInput
+                style={[styles.input, styles.searchNumberInput, isRtl && styles.rtl]}
+                placeholder={t.admin.searchByNumberPlaceholder}
+                placeholderTextColor={Colors.muted}
+                value={numberQuery}
+                onChangeText={setNumberQuery}
+                keyboardType="number-pad"
+              />
+            </View>
+
+            {numberQuery.trim() !== "" && (
+              numberSearching ? (
+                <ActivityIndicator size="small" color={Colors.accent} style={styles.spinner} />
+              ) : numberResult ? (
+                renderQuestionCard(numberResult, { highlighted: true })
+              ) : (
+                <Text style={[styles.emptyTxt, isRtl && styles.rtl]}>
+                  {t.admin.numberNotFoundMsg(Number(numberQuery.trim()))}
+                </Text>
+              )
+            )}
+
+            <View style={[styles.sortRow, flexRow(isRtl)]}>
+              <Text style={[styles.sortLabel, isRtl && styles.rtl]}>{t.admin.sortByLabel}</Text>
+              {([
+                ["category", t.admin.sortByCategory],
+                ["updated_at", t.admin.sortByUpdated],
+                ["created_at", t.admin.sortByCreated],
+              ] as [QuestionSort, string][]).map(([s, label]) => {
+                const active = questionSort === s;
+                return (
+                  <TouchableOpacity
+                    key={s}
+                    onPress={() => setQuestionSort(s)}
+                    style={[styles.sortChip, active && styles.sortChipOn]}
+                    activeOpacity={0.8}
+                  >
+                    <Text style={[styles.sortChipTxt, active && styles.sortChipTxtOn]}>{label}</Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
 
             <ScrollView
               horizontal
@@ -1088,74 +1388,7 @@ export default function AdminScreen() {
               <Text style={[styles.emptyTxt, isRtl && styles.rtl]}>{t.admin.noQuestions}</Text>
             ) : (
               <View style={styles.list}>
-                {questions.map((q) => {
-                  const badge = categoryBadge(q.category);
-                  const isEditing = editingQuestionId === q.id;
-                  const isExpanded = expandedQuestionIds.has(q.id);
-                  const clampLines = isExpanded ? undefined : 2;
-                  return (
-                    <View key={q.id} style={styles.card}>
-                      <View style={[styles.cardTop, flexRow(isRtl)]}>
-                        <View style={styles.cardBody}>
-                          <TouchableOpacity
-                            style={styles.langStack}
-                            onPress={() => toggleExpanded(q.id)}
-                            activeOpacity={0.7}
-                          >
-                            <View style={styles.langRow}>
-                              <Text style={styles.langFlag}>🇩🇪</Text>
-                              <Text style={styles.langTxt} numberOfLines={clampLines}>{q.text_de}</Text>
-                            </View>
-                            <View style={[styles.langRow, styles.langRowRtl]}>
-                              <Text style={styles.langFlag}>🇸🇦</Text>
-                              <Text style={[styles.langTxt, styles.rtl]} numberOfLines={clampLines}>{q.text_ar}</Text>
-                            </View>
-                            <View style={styles.langRow}>
-                              <Text style={styles.langFlag}>🇬🇧</Text>
-                              <Text style={[styles.langTxt, !q.text_en && styles.langTxtMuted]} numberOfLines={clampLines}>
-                                {q.text_en ?? "—"}
-                              </Text>
-                            </View>
-                          </TouchableOpacity>
-                          <View style={[styles.tagRow, flexRow(isRtl)]}>
-                            {badge ? (
-                              <View style={[styles.categoryTag, { backgroundColor: badge.colors[0] + "33", borderColor: badge.colors[1] }]}>
-                                <Text style={[styles.categoryTagTxt, { color: badge.colors[1] }]}>{badge.label}</Text>
-                              </View>
-                            ) : (
-                              <View style={styles.tag}><Text style={styles.tagTxt}>{q.category ?? "—"}</Text></View>
-                            )}
-                            <View style={styles.tag}><Text style={styles.tagTxt}>{q.tier}</Text></View>
-                            {!q.is_active && (
-                              <View style={styles.inactiveTag}><Text style={styles.inactiveTagTxt}>{t.admin.inactiveBadge}</Text></View>
-                            )}
-                          </View>
-                        </View>
-                        <View style={styles.cardActions}>
-                          <TouchableOpacity
-                            style={styles.editBtn}
-                            onPress={() => (isEditing ? handleCancelEdit() : handleStartEdit(q))}
-                            activeOpacity={0.8}
-                          >
-                            <Text style={styles.editBtnTxt}>✏️ {t.admin.editBtn}</Text>
-                          </TouchableOpacity>
-                          <TouchableOpacity
-                            style={styles.deleteBtn}
-                            onPress={() => handleDeleteQuestion(q)}
-                            disabled={deletingQuestionId === q.id}
-                            activeOpacity={0.8}
-                          >
-                            {deletingQuestionId === q.id
-                              ? <ActivityIndicator size="small" color="#fff" />
-                              : <Text style={styles.deleteBtnTxt}>{t.admin.deleteBtn}</Text>}
-                          </TouchableOpacity>
-                        </View>
-                      </View>
-
-                      {isEditing && renderQuestionEditForm(q.id)}
-                    </View>
-                  );
-                })}
+                {questions.map((q) => renderQuestionCard(q))}
 
                 {hasMoreQuestions && (
                   <TouchableOpacity
@@ -1418,6 +1651,61 @@ export default function AdminScreen() {
           </View>
         </View>
       </Modal>
+
+      {/* ── Daily-slot picker: browse/search to pick a SPECIFIC question,
+          instead of only re-rolling random via the 🎲 button above ── */}
+      <Modal visible={pickerSlot !== null} transparent animationType="fade" onRequestClose={closePicker}>
+        <View style={styles.modalOverlay}>
+          <View style={styles.pickerModalCard}>
+            <View style={[styles.modalHeaderRow, flexRow(isRtl)]}>
+              <Text style={[styles.modalTitle, isRtl && styles.rtl]}>
+                {pickerSlot != null ? t.admin.pickerModalTitle(pickerSlot) : ""}
+              </Text>
+              <TouchableOpacity onPress={closePicker} style={styles.modalCloseBtn} activeOpacity={0.7}>
+                <Text style={styles.modalCloseTxt}>✕</Text>
+              </TouchableOpacity>
+            </View>
+
+            <TextInput
+              style={[styles.input, isRtl && styles.rtl]}
+              placeholder={t.admin.searchByNumberPlaceholder}
+              placeholderTextColor={Colors.muted}
+              value={pickerNumberQuery}
+              onChangeText={setPickerNumberQuery}
+              keyboardType="number-pad"
+            />
+            <TextInput
+              style={[styles.input, isRtl && styles.rtl]}
+              placeholder={t.admin.searchQuestionsPlaceholder}
+              placeholderTextColor={Colors.muted}
+              value={pickerQuery}
+              onChangeText={setPickerQuery}
+              autoCapitalize="none"
+            />
+
+            <ScrollView style={styles.pickerList}>
+              {pickerNumberQuery.trim() !== "" && (
+                pickerNumberSearching ? (
+                  <ActivityIndicator size="small" color={Colors.accent} style={styles.spinner} />
+                ) : pickerNumberResult ? (
+                  renderPickerRow(pickerNumberResult)
+                ) : (
+                  <Text style={[styles.emptyTxt, isRtl && styles.rtl]}>
+                    {t.admin.numberNotFoundMsg(Number(pickerNumberQuery.trim()))}
+                  </Text>
+                )
+              )}
+              {pickerLoading ? (
+                <ActivityIndicator size="small" color={Colors.accent} style={styles.spinner} />
+              ) : pickerResults.length === 0 ? (
+                <Text style={[styles.emptyTxt, isRtl && styles.rtl]}>{t.admin.noQuestions}</Text>
+              ) : (
+                pickerResults.map((q) => renderPickerRow(q))
+              )}
+            </ScrollView>
+          </View>
+        </View>
+      </Modal>
     </KeyboardAvoidingView>
   );
 }
@@ -1468,6 +1756,8 @@ const styles = StyleSheet.create({
   dailyActions: { gap: Spacing.sm, marginTop: Spacing.xs },
   pickDailyBtn: { flex: 1, backgroundColor: Colors.accent, borderRadius: BorderRadius.md, paddingVertical: 10, alignItems: "center" },
   pickDailyBtnTxt: { ...Typography.button, color: "#fff" },
+  browseDailyBtn: { flex: 1, backgroundColor: Colors.surfaceHigh, borderWidth: 1, borderColor: Colors.border, borderRadius: BorderRadius.md, paddingVertical: 10, alignItems: "center" },
+  browseDailyBtnTxt: { ...Typography.caption, color: Colors.text, fontWeight: "700" },
 
   dailyConfirmRow: { gap: Spacing.sm, marginTop: Spacing.md, paddingTop: Spacing.md, borderTopWidth: 1, borderTopColor: Colors.accent + "33" },
   dailyConfirmStatusTxt: { ...Typography.caption, color: Colors.muted, fontWeight: "600" },
@@ -1518,7 +1808,29 @@ const styles = StyleSheet.create({
 
   modalOverlay: { flex: 1, backgroundColor: "rgba(0,0,0,0.7)", alignItems: "center", justifyContent: "center", padding: Spacing.lg },
   modalCard: { width: "100%", maxWidth: 400, backgroundColor: Colors.bg, borderRadius: BorderRadius.xl, borderWidth: 1, borderColor: Colors.border, padding: Spacing.lg, gap: Spacing.md },
-  modalTitle: { ...Typography.h3, color: Colors.text },
+  modalTitle: { ...Typography.h3, color: Colors.text, flexShrink: 1 },
+  modalHeaderRow: { alignItems: "center", justifyContent: "space-between", gap: Spacing.sm },
+  modalCloseBtn: {
+    width: 28, height: 28, borderRadius: BorderRadius.full, backgroundColor: Colors.surface,
+    borderWidth: 1, borderColor: Colors.border, alignItems: "center", justifyContent: "center",
+  },
+  modalCloseTxt: { color: Colors.text, fontSize: 13, fontWeight: "700" },
+
+  pickerModalCard: {
+    width: "100%", maxWidth: 420, maxHeight: "80%",
+    backgroundColor: Colors.bg, borderRadius: BorderRadius.xl,
+    borderWidth: 1, borderColor: Colors.border, padding: Spacing.lg, gap: Spacing.sm,
+  },
+  pickerList: { marginTop: Spacing.xs },
+  pickerRow: {
+    flexDirection: "row", alignItems: "center", gap: Spacing.sm,
+    backgroundColor: Colors.surface, borderRadius: BorderRadius.md,
+    borderWidth: 1, borderColor: Colors.border,
+    padding: Spacing.sm, marginBottom: Spacing.xs,
+  },
+  pickerRowText: { flex: 1, gap: 2 },
+  pickerRowTxt: { ...Typography.caption, color: Colors.text },
+  pickerSelectTxt: { ...Typography.caption, color: Colors.accent, fontWeight: "800" },
   modalBtnRow: { gap: Spacing.sm, marginTop: Spacing.xs },
   modalCancelBtn: { flex: 1, backgroundColor: Colors.surface, borderWidth: 1, borderColor: Colors.border, borderRadius: BorderRadius.md, paddingVertical: 10, alignItems: "center" },
   modalCancelTxt: { ...Typography.caption, color: Colors.sub, fontWeight: "700" },
@@ -1535,6 +1847,24 @@ const styles = StyleSheet.create({
     paddingHorizontal: Spacing.md,
     paddingVertical: 10,
   },
+
+  searchRow: { gap: Spacing.sm },
+  searchTextInput: { flex: 2 },
+  searchNumberInput: { flex: 1 },
+
+  sortRow: { alignItems: "center", gap: Spacing.xs, marginTop: Spacing.sm, flexWrap: "wrap" },
+  sortLabel: { ...Typography.label, color: Colors.muted },
+  sortChip: {
+    paddingHorizontal: Spacing.sm,
+    paddingVertical: 6,
+    borderRadius: BorderRadius.full,
+    borderWidth: 1,
+    borderColor: Colors.border,
+    backgroundColor: Colors.surface,
+  },
+  sortChipOn: { borderColor: Colors.accent, backgroundColor: Colors.accentDim },
+  sortChipTxt: { ...Typography.label, color: Colors.sub, fontWeight: "600" },
+  sortChipTxtOn: { color: Colors.accent, fontWeight: "700" },
 
   chipRow: { gap: Spacing.sm, paddingVertical: Spacing.xs, paddingHorizontal: 2, marginTop: Spacing.sm },
   chip: {
@@ -1568,6 +1898,21 @@ const styles = StyleSheet.create({
     padding: Spacing.md,
     gap: Spacing.sm,
   },
+  // The number-search result reuses this exact card — highlighted so it
+  // reads as "the match", not just the first row of the normal list.
+  cardHighlighted: { borderColor: Colors.accent, borderWidth: 1.5 },
+  cardHeaderRow: { alignItems: "center", justifyContent: "space-between", gap: Spacing.sm },
+  numberBadge: {
+    alignSelf: "flex-start",
+    backgroundColor: Colors.surfaceHigh,
+    borderRadius: BorderRadius.sm,
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    borderWidth: 1,
+    borderColor: Colors.border,
+  },
+  numberBadgeTxt: { ...Typography.label, color: Colors.sub, fontWeight: "800" },
+  updatedAtTxt: { ...Typography.label, color: Colors.muted, flexShrink: 1 },
   cardTop: { gap: Spacing.sm, alignItems: "flex-start" },
   cardBody: { flex: 1, gap: Spacing.xs },
   cardTxt: { ...Typography.body, color: Colors.text, lineHeight: 20 },
