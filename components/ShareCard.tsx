@@ -73,9 +73,9 @@ export function ShareCard({
       {companion && (
         <View
           pointerEvents="none"
-          style={[styles.companionCorner, { [isRtl ? "left" : "right"]: 18 } as any]}
+          style={[styles.companionCorner, { [isRtl ? "left" : "right"]: 14 } as any]}
         >
-          <Companion type={companion.id} stage={companionStage} size={64} />
+          <Companion type={companion.id} stage={companionStage} size={96} />
         </View>
       )}
 
@@ -137,7 +137,7 @@ const styles = StyleSheet.create({
   // stacks *behind* the wordmark/text (document order), never covering it.
   companionCorner: {
     position: "absolute",
-    top: 22,
+    top: 10,
   },
   content: {
     flex: 1,
@@ -146,7 +146,10 @@ const styles = StyleSheet.create({
     justifyContent: "space-between",
   },
 
-  topSection: { alignItems: "center", gap: Spacing.sm },
+  // minHeight reserves room below the wordmark for the corner companion
+  // avatar (see companionCorner) so it never overlaps middleSection's
+  // question/quote card, even at its larger evolution-stage scale.
+  topSection: { alignItems: "center", gap: Spacing.sm, minHeight: 108 },
   wordmark: { fontSize: 30, fontWeight: "900", color: Colors.text, letterSpacing: -1 },
   winnerBadge: {
     backgroundColor: Colors.amberDim,

@@ -3,12 +3,12 @@ import {
   View,
   Text,
   TouchableOpacity,
-  ScrollView,
   StyleSheet,
   Animated,
   Dimensions,
   NativeSyntheticEvent,
   NativeScrollEvent,
+  type ScrollView,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
@@ -153,7 +153,7 @@ export default function OnboardingScreen() {
         </TouchableOpacity>
       )}
 
-      <ScrollView
+      <Animated.ScrollView
         ref={scrollRef}
         horizontal
         pagingEnabled
@@ -204,7 +204,7 @@ export default function OnboardingScreen() {
             </View>
           </Animated.View>
         </View>
-      </ScrollView>
+      </Animated.ScrollView>
 
       {/* ── Pagination dots ──────────────────────────────── */}
       {currentPage < LANGUAGE_PAGE && (

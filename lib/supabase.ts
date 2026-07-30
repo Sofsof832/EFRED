@@ -472,9 +472,20 @@ export const rooms = {
     // lib/couple.ts: level index i starts at round i*3 + 1). Ignored by
     // every other mode.
     start_round?: number;
+    // Guest duel creation only (mode:"party", max_players:2, no signed-in
+    // user) — see room-actions/index.ts's create_room. Both required
+    // together in that case; ignored otherwise (a logged-in creator's
+    // room uses their real host_id instead, same as before).
+    host_guest_name?: string;
+    host_token?: string;
   }) => {
     const session = await supabase.auth.getSession();
-    const token = session.data.session?.access_token;
+    // Falls back to the anon key when there's no session — same pattern
+    // join_room already uses for guests (see below) — so a guest duel
+    // creation call sends a well-formed bearer token instead of
+    // "Bearer undefined". Every other caller (logged in) is unaffected,
+    // since session.data.session?.access_token is already set for them.
+    const token = session.data.session?.access_token ?? SUPABASE_ANON_KEY;
     const url = `${SUPABASE_URL}/functions/v1/room-actions`;
     console.log("[rooms.create] calling", url, { hasToken: !!token, params });
 
@@ -573,11 +584,14 @@ export const rooms = {
     return data;
   },
 
-  // Host-only: lobby -> playing. Verified server-side in room-actions
-  // (only the room's host_id may call this).
-  startGame: async (room_id: string) => {
+  // Host-only: lobby -> playing. Verified server-side in room-actions —
+  // either the room's real host_id, or (guest duel rooms only) a matching
+  // room_host_tokens entry for hostToken. hostToken is undefined/ignored
+  // for every logged-in host (couple.tsx never passes it), so this stays
+  // a no-op change for every existing caller.
+  startGame: async (room_id: string, hostToken?: string) => {
     const session = await supabase.auth.getSession();
-    const token = session.data.session?.access_token;
+    const token = session.data.session?.access_token ?? SUPABASE_ANON_KEY;
 
     const res = await fetch(`${SUPABASE_URL}/functions/v1/room-actions`, {
       method: "POST",
@@ -585,7 +599,7 @@ export const rooms = {
         "Content-Type": "application/json",
         Authorization: `Bearer ${token}`,
       },
-      body: JSON.stringify({ action: "start_game", payload: { room_id } }),
+      body: JSON.stringify({ action: "start_game", payload: { room_id, host_token: hostToken } }),
     });
     if (!res.ok) {
       const err = await res.json().catch(() => ({}));
@@ -665,10 +679,11 @@ export const rooms = {
 
   // Host-only: ends voting for the current round — picks the winner,
   // awards XP/score, then either advances to the next round's question or
-  // (on the last round) ends the game. Doubles as "Next Round".
-  closeRound: async (room_id: string) => {
+  // (on the last round) ends the game. Doubles as "Next Round". hostToken —
+  // see startGame above; same no-op-for-existing-callers reasoning.
+  closeRound: async (room_id: string, hostToken?: string) => {
     const session = await supabase.auth.getSession();
-    const token = session.data.session?.access_token;
+    const token = session.data.session?.access_token ?? SUPABASE_ANON_KEY;
 
     const res = await fetch(`${SUPABASE_URL}/functions/v1/room-actions`, {
       method: "POST",
@@ -676,7 +691,7 @@ export const rooms = {
         "Content-Type": "application/json",
         Authorization: `Bearer ${token}`,
       },
-      body: JSON.stringify({ action: "close_round", payload: { room_id } }),
+      body: JSON.stringify({ action: "close_round", payload: { room_id, host_token: hostToken } }),
     });
     if (!res.ok) {
       const err = await res.json().catch(() => ({}));
@@ -689,10 +704,10 @@ export const rooms = {
   // supabase/functions/room-actions/index.ts) and advances the round.
   // Also the escape hatch out of a stalled Sudden Death (nobody submitted
   // in time) — the server accepts this from phase 'tie_pending' or
-  // 'sudden_death' alike.
-  resolveTie: async (room_id: string) => {
+  // 'sudden_death' alike. hostToken — see startGame above.
+  resolveTie: async (room_id: string, hostToken?: string) => {
     const session = await supabase.auth.getSession();
-    const token = session.data.session?.access_token;
+    const token = session.data.session?.access_token ?? SUPABASE_ANON_KEY;
 
     const res = await fetch(`${SUPABASE_URL}/functions/v1/room-actions`, {
       method: "POST",
@@ -700,7 +715,7 @@ export const rooms = {
         "Content-Type": "application/json",
         Authorization: `Bearer ${token}`,
       },
-      body: JSON.stringify({ action: "resolve_tie_continue", payload: { room_id } }),
+      body: JSON.stringify({ action: "resolve_tie_continue", payload: { room_id, host_token: hostToken } }),
     });
     if (!res.ok) {
       const err = await res.json().catch(() => ({}));

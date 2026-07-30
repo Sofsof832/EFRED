@@ -9,7 +9,6 @@ import {
   Animated,
   KeyboardAvoidingView,
   Platform,
-  Alert,
   ActivityIndicator,
   Share,
 } from "react-native";
@@ -82,8 +81,34 @@ const STYLE_META: { key: Style; emoji: string; color: string }[] = [
 
 const ANSWER_TIME = 45;
 
-// Party rooms cap at 8 players (see t.party.playerCount, "2–8 Spieler"),
-// so at most 7 non-winning answers ever need a reveal card/animation slot.
+// Top-level room-size picker (entry phase, step 1 — see PartyRoomMode/
+// PARTY_ROOM_MODES below and t.party.roomModes). Reveal-card animation
+// slots are deliberately capped independent of these (MAX_REVEAL_CARDS
+// below) rather than sized to "big"'s 100, so this cap alone never needs
+// to change room-size math elsewhere in this file.
+type PartyRoomModeId = "duel" | "group" | "big";
+interface PartyRoomMode {
+  id: PartyRoomModeId;
+  icon: string;
+  maxPlayers: number;
+  colors: [string, string];
+}
+const PARTY_ROOM_MODES: PartyRoomMode[] = [
+  { id: "duel",  icon: "⚔️", maxPlayers: 2,   colors: ["#B91C1C", "#EF4444"] },
+  { id: "group", icon: "👥", maxPlayers: 8,   colors: ["#0F766E", "#14B8A6"] },
+  { id: "big",   icon: "🎉", maxPlayers: 100, colors: ["#7C3AED", "#C4B5FD"] },
+];
+
+// The results-reveal "ranking" sequence (see startReveal below) only ever
+// shows the bottom N losers one-by-one before the winner's own finale —
+// intentionally capped regardless of room size (previously safe to assume
+// this meant "at most 7 players total" back when 8 was the only party
+// size; Big Party rooms can now have up to 99 non-winning answers, of
+// which only the bottom 7 ever get their own reveal card — see
+// .slice(0, MAX_REVEAL_CARDS) in startReveal). A full one-by-one reveal
+// of up to 99 answers would take almost a minute at the existing
+// 600ms/card pace, so this cap is a deliberate scaling mitigation, not
+// an oversight.
 const MAX_REVEAL_CARDS = 7;
 const CONFETTI_COUNT = 24;
 const CONFETTI_COLORS = [Colors.amber, Colors.accent, "#EF4444", "#22C55E", "#3B82F6"];
@@ -137,6 +162,22 @@ async function refetchAnswers() {
   }
 }
 
+// Identifies which room_participants row is the room's host, for the 👑
+// badge in the lobby/scoreboard player lists. A plain `p.user_id ===
+// room.host_id` breaks for a guest-hosted duel room: room.host_id is
+// null there, and EVERY guest participant also has user_id null (guests
+// have no persistent identity — see room_participants.user_id), so that
+// comparison would match every guest in the room, not just the host.
+// Falls back to a guest_name match against room.host_guest_name in that
+// case — not airtight if two guests happen to pick the identical
+// nickname (guest names were never enforced-unique anywhere in this
+// app), but correct in the overwhelmingly common case and a strict
+// improvement over crowning every guest.
+function isRoomHostParticipant(room: Room, p: Participant): boolean {
+  if (room.host_id) return p.user_id === room.host_id;
+  return p.user_id === null && !!room.host_guest_name && p.guest_name === room.host_guest_name;
+}
+
 // ── Component ──────────────────────────────────────────────────
 export default function PartyScreen() {
   const insets = useSafeAreaInsets();
@@ -149,7 +190,7 @@ export default function PartyScreen() {
   // Reused as the share card's corner mascot when sharing a winning answer.
   const { companion, companionStage } = useOwnCompanion();
 
-  const { room, participants, isHost, setRoom, setParticipants, setChannel, setIsHost, leaveRoom } = useRoomStore();
+  const { room, participants, isHost, hostToken, setRoom, setParticipants, setChannel, setIsHost, setHostToken, leaveRoom } = useRoomStore();
   const { answers, hasVoted, votedAnswerId, setAnswers, setHasVoted, resetRound } = useGameStore();
 
   const [phase,      setPhase]      = useState<Phase>("entry");
@@ -160,6 +201,12 @@ export default function PartyScreen() {
   // label — reset on a timer rather than left to fade on its own so a
   // second tap right after always restarts the same 1.5s window.
   const [codeCopied, setCodeCopied] = useState(false);
+  // Entry phase, step 1: which room size the player picked (2er/2-8er/Big
+  // Party) — null shows the mode-select grid; set shows the existing
+  // category/arena picker (step 2, ARENAS below) for that mode. Reset back
+  // to null on leaving a room (handleLeave) so returning players always
+  // start over at step 1.
+  const [selectedRoomMode, setSelectedRoomMode] = useState<PartyRoomMode | null>(null);
   // Which entry-phase mode card is currently creating a room — lets the
   // spinner show on the exact card that was tapped instead of always the
   // "Freies Spiel" one, while `busy` still gates every card as disabled.
@@ -768,33 +815,108 @@ export default function PartyScreen() {
     setPhase(roomRow.phase === "playing" ? "style" : roomRow.phase === "ended" ? "scoreboard" : "lobby");
   };
 
-  // arenaId comes straight from whichever mode card was tapped (see the
-  // entry-phase card list below) — "mixed" (Freies Spiel) maps to no
-  // category filter, every other id is a real Arena (lib/arenas.ts).
-  const handleCreate = async (arenaId: string) => {
-    console.log("[Party] handleCreate called", { userId: currentUser?.id ?? null, busy, arenaId });
-
+  // Entry phase, step 1 (mode card tap). Only "duel" (2er) can be created
+  // without an account — see room-actions/index.ts's create_room, which
+  // only accepts a guest call for mode:'party'+max_players:2. 2-8er/Big
+  // Party/Paar-Modus (the couple card doesn't even reach this function)
+  // still gate on login exactly as before. A logged-out duel tap needs a
+  // nickname first (same guestName field/state the join flow already
+  // uses, just moved above the mode grid — see the entry-phase JSX) —
+  // gated here already, before the category picker, rather than only
+  // inside handleCreate below.
+  const handleSelectRoomMode = (m: PartyRoomMode) => {
+    console.log("[Party] handleSelectRoomMode called", { modeId: m.id, userId: currentUser?.id ?? null });
     if (!currentUser) {
+      if (m.id !== "duel") {
+        // showAlert, not Alert.alert — react-native-web's Alert.alert is a
+        // total no-op (node_modules/react-native-web/.../Alert/index.js is
+        // literally `static alert() {}`), so on web this branch used to
+        // silently swallow the tap: no dialog, no callback, nothing
+        // visibly happens, and setSelectedRoomMode below never runs. See
+        // lib/alert.ts for the full story — same bug class as the admin
+        // delete-answers issue documented there.
+        showAlert(t.party.notLoggedInTitle, t.party.createNotLoggedInMsg);
+        return;
+      }
+      if (!guestName.trim()) {
+        showAlert(t.party.guestNameRequiredTitle, t.party.guestNameRequiredMsg);
+        return;
+      }
+    }
+    setSelectedRoomMode(m);
+    console.log("[Party] selectedRoomMode set", m.id);
+  };
+
+  // Guest-hosted duel rooms only — a lightweight, client-generated session
+  // credential (not a real auth token) that proves "I'm the guest who
+  // created this room" to room-actions' host-only endpoints (start_game/
+  // close_round/resolve_tie_continue), since there's no user_id to check
+  // host_id against for a guest. See useRoomStore's hostToken and
+  // supabase/sql/party_guest_hosts.sql's room_host_tokens table (kept
+  // separate from `rooms` — never exposed to any client, including other
+  // players in this same room — for why a plain string check server-side
+  // is safe to trust here).
+  function generateGuestHostToken(): string {
+    return `${Date.now().toString(36)}${Math.random().toString(36).slice(2)}${Math.random().toString(36).slice(2)}`;
+  }
+
+  // arenaId comes straight from whichever category card was tapped (see
+  // the entry-phase, step 2 card list below) — "mixed" (Freies Spiel) maps
+  // to no category filter, every other id is a real Arena (lib/arenas.ts).
+  // The room's max_players comes from whichever mode card was tapped in
+  // step 1 (selectedRoomMode); total_rounds/voting_seconds are no longer
+  // sent from here at all — room-actions/index.ts's create_room now
+  // derives both itself from max_players (see its comments for the
+  // per-mode reasoning), so this is the single source of truth instead of
+  // being silently overridden by a client-sent value.
+  const handleCreate = async (arenaId: string) => {
+    console.log("[Party] handleCreate called", { userId: currentUser?.id ?? null, busy, arenaId, roomMode: selectedRoomMode?.id ?? null });
+
+    // isGuestDuel: the only shape handleSelectRoomMode ever lets through
+    // without an account (see above) — everything else here is defensive,
+    // not reachable from the UI, since the category grid only renders
+    // once selectedRoomMode is set.
+    const isGuestDuel = !currentUser && selectedRoomMode?.id === "duel";
+    if (!currentUser && !isGuestDuel) {
       console.log("[Party] handleCreate blocked: no authenticated user");
-      Alert.alert(t.party.notLoggedInTitle, t.party.createNotLoggedInMsg);
+      showAlert(t.party.notLoggedInTitle, t.party.createNotLoggedInMsg);
+      return;
+    }
+    if (isGuestDuel && !guestName.trim()) {
+      showAlert(t.party.guestNameRequiredTitle, t.party.guestNameRequiredMsg);
       return;
     }
     if (busy) return;
+    const maxPlayers = selectedRoomMode?.maxPlayers ?? 8;
 
     setBusy(true);
     setPendingArenaId(arenaId);
     try {
+      const hostToken = isGuestDuel ? generateGuestHostToken() : undefined;
       const roomRow = await roomsApi.create({
         tier: "standard",
         mode: "party",
-        total_rounds: 5,
+        max_players: maxPlayers,
         category: arenaId === "mixed" ? undefined : arenaId,
+        host_guest_name: isGuestDuel ? guestName.trim() : undefined,
+        host_token: hostToken,
       });
       console.log("[Party] room created", roomRow?.id, roomRow?.code);
+      if (hostToken) setHostToken(hostToken);
       enterRoom(roomRow as Room, true);
     } catch (err) {
-      console.error("[Party] handleCreate failed:", err);
-      Alert.alert(t.party.createFailedTitle, t.party.createFailedMsg);
+      // roomsApi.create's error already carries the server's actual
+      // response body (see lib/supabase.ts: `room-actions ${status}: ${body}`)
+      // — logged in full here since this is exactly the kind of failure
+      // (a rejected create_room call — bad max_players, a missing SQL
+      // migration column, etc.) that otherwise only ever shows up as
+      // "nothing happened" to whoever's testing.
+      console.error("[Party] handleCreate failed:", err instanceof Error ? err.message : err);
+      // showAlert, not Alert.alert — see handleSelectRoomMode's comment
+      // above; the same no-op-on-web bug was still here, making a real
+      // create_room rejection (e.g. a not-yet-run SQL migration) look
+      // exactly like the button doing nothing at all.
+      showAlert(t.party.createFailedTitle, t.party.createFailedMsg);
     } finally {
       setPendingArenaId(null);
       setBusy(false);
@@ -807,7 +929,9 @@ export default function PartyScreen() {
     console.log("[Party] handleJoin called", { code, userId: currentUser?.id ?? null, busy });
 
     if (code.length < 6) {
-      Alert.alert(t.party.invalidCodeTitle, t.party.invalidCodeMsg);
+      // showAlert, not Alert.alert — react-native-web no-op, see
+      // handleSelectRoomMode's comment above for the full story.
+      showAlert(t.party.invalidCodeTitle, t.party.invalidCodeMsg);
       return;
     }
     // No account required to join (unlike create) — a guest just needs a
@@ -841,8 +965,8 @@ export default function PartyScreen() {
         router.push({ pathname: "/(tabs)/play/couple", params: { prefillCode: code } });
         return;
       }
-      console.error("[Party] handleJoin failed:", err);
-      Alert.alert(t.party.invalidCodeTitle, t.party.invalidCodeMsg);
+      console.error("[Party] handleJoin failed:", err instanceof Error ? err.message : err);
+      showAlert(t.party.invalidCodeTitle, t.party.invalidCodeMsg);
     } finally {
       setBusy(false);
     }
@@ -872,7 +996,7 @@ export default function PartyScreen() {
     if (!room || busy) return;
     setBusy(true);
     try {
-      await roomsApi.startGame(room.id);
+      await roomsApi.startGame(room.id, hostToken ?? undefined);
       // Realtime onRoomUpdate flips room.phase -> "playing"; the effect
       // above drives the local phase transition for every client.
     } catch {
@@ -954,7 +1078,7 @@ export default function PartyScreen() {
     if (!room || busy) return;
     setBusy(true);
     try {
-      const result = await roomsApi.closeRound(room.id);
+      const result = await roomsApi.closeRound(room.id, hostToken ?? undefined);
       if (result.already_closed) {
         // Lost the server-side claim (room-actions/index.ts close_round's
         // atomic phase='scoring' guard) — someone/something else already
@@ -1057,7 +1181,7 @@ export default function PartyScreen() {
         // moves the UI on directly below, same reasoning as
         // handleNextRound's use of the same ref for a normal round end.
         hostAppliedRoundEndRef.current = true;
-        const result = await roomsApi.resolveTie(currentRoom.id);
+        const result = await roomsApi.resolveTie(currentRoom.id, hostToken ?? undefined);
         if (result.room) useRoomStore.getState().setRoom(result.room);
       } catch {
         // Best-effort — leave the room at tie_pending/sudden_death; the
@@ -1128,6 +1252,7 @@ export default function PartyScreen() {
     myAnswerId.current = null;
     setRoundResult(null);
     setPhase("entry");
+    setSelectedRoomMode(null);
     setJoinInput("");
     setStyle(null);
     setInput("");
@@ -1159,6 +1284,18 @@ export default function PartyScreen() {
   // for a straggler who never votes.
   const roundVoteCount = answers.reduce((sum, a) => sum + (a.vote_count ?? 0), 0);
   const canControlRound = isHost && room?.phase === "playing" && phase === "voting" && roundVoteCount > 0;
+  // A guest host's session token only covers start_game/close_round/
+  // resolve_tie_continue (see room-actions/index.ts) — Sudden Death stays
+  // real-user-only, since it requires giving every eligible *player* (not
+  // just the host) an identity too, which is a larger change than "guest
+  // hosts can control their own room." Hiding the button rather than
+  // letting a guest host tap it and hit a silent 401 — handleStartSuddenDeath
+  // fails best-effort/silent on error, which would otherwise look exactly
+  // like the "nothing happens" Alert.alert bug this same file already had.
+  // "Continue" (resolve_tie_continue) stays available either way, so a
+  // guest-hosted duel that ties is never stuck — it just can't offer the
+  // Sudden Death blitz.
+  const isGuestHost = isHost && !currentUser;
   const maxRoundVotes = roundResult?.winners[0]?.votes || 1;
   // The player's own winning entry this round, if any — feeds both the
   // per-card "Teilen" button and the off-screen ShareCard below.
@@ -1208,20 +1345,154 @@ export default function PartyScreen() {
           {/* ════════════════════════════════════════════════
               PHASE: ENTRY
           ════════════════════════════════════════════════ */}
-          {phase === "entry" && (
+          {phase === "entry" && !selectedRoomMode && (
             <View style={styles.entryWrap}>
               <Text style={[styles.entryTitle, isRtl && styles.rtl]}>{t.party.playWithFriends}</Text>
               <Text style={[styles.entrySub, isRtl && styles.rtl]}>{t.party.playerCount}</Text>
 
-              {/* Mode cards — tapping one both picks its category and
-                  immediately creates the room (see handleCreate(arenaId)); a
-                  joiner just plays whatever category the host picked
-                  (room.category), so there's nothing to choose on their side.
-                  "Freies Spiel" (mixed, no category filter) is the first
-                  card; every other Arena (lib/arenas.ts) follows, all in a
+              {/* Not logged in: a nickname is required both to join (any
+                  mode — see room-actions/index.ts join_room) and to create
+                  a duel/2er room as a guest (see handleSelectRoomMode/
+                  handleCreate). Moved up here, above both the mode grid
+                  and the join row below, so it covers whichever of those
+                  two actions a logged-out player takes first — same
+                  guestName state and field either way, entered once. */}
+              {!currentUser && (
+                <TextInput
+                  style={[styles.guestNameInput, isRtl && styles.rtl]}
+                  placeholder={t.party.guestNamePlaceholder}
+                  placeholderTextColor={Colors.muted}
+                  value={guestName}
+                  onChangeText={(text) => setGuestName(text.slice(0, 20))}
+                  maxLength={20}
+                />
+              )}
+
+              {/* Step 1: room-size mode cards — 2er/2-8er/Big Party each
+                  set selectedRoomMode and advance to the category/arena
+                  picker below (step 2, handleCreate(arenaId) actually
+                  creates the room from there); Paar-Modus is a straight
+                  navigation to its own screen, unchanged — couple.tsx owns
+                  its whole room-creation flow independently, this is just
+                  a 4th card alongside the other 3. Only "duel" (2er) is
+                  creatable without an account (see handleSelectRoomMode) —
+                  2-8er/Big Party still gate on login exactly as before.
                   2-column grid — flexRow(isRtl) on the grid container
                   mirrors column order in RTL the same way every other
                   multi-column row in this screen does (see styleGrid). */}
+              <View style={[styles.modeGrid, flexRow(isRtl)]}>
+                {PARTY_ROOM_MODES.map((m) => {
+                  const copy = t.party.roomModes[m.id];
+                  return (
+                    <TouchableOpacity
+                      key={m.id}
+                      onPress={() => handleSelectRoomMode(m)}
+                      activeOpacity={0.85}
+                      disabled={busy}
+                      style={styles.modeCardWrap}
+                    >
+                      <LinearGradient
+                        colors={m.colors}
+                        start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }}
+                        style={styles.modeCard}
+                      >
+                        <Text style={styles.modeCardEmoji}>{m.icon}</Text>
+                        <View style={styles.modeCardTextWrap}>
+                          <Text style={[styles.modeCardTitle, isRtl && styles.centerRtl]} numberOfLines={1}>{copy.title}</Text>
+                          <Text style={[styles.modeCardSub, isRtl && styles.centerRtl]} numberOfLines={2}>{copy.subtitle}</Text>
+                        </View>
+                      </LinearGradient>
+                    </TouchableOpacity>
+                  );
+                })}
+
+                {/* Couple mode — a private 2-person room, same
+                    infrastructure as Party (mode='couple'), its own
+                    screen. t.couple.cardTitle already carries its own
+                    leading emoji (see lib/i18n.ts), unlike the 3 room-size
+                    cards above, so this card has no separate icon line. */}
+                <TouchableOpacity
+                  onPress={() => router.push("/(tabs)/play/couple")}
+                  activeOpacity={0.85}
+                  style={styles.modeCardWrap}
+                >
+                  <LinearGradient
+                    colors={[CoupleColors.from, CoupleColors.to]}
+                    start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }}
+                    style={styles.modeCard}
+                  >
+                    <View style={styles.modeCardTextWrap}>
+                      <Text style={[styles.modeCardTitle, isRtl && styles.centerRtl]} numberOfLines={1}>{t.couple.cardTitle}</Text>
+                      <Text style={[styles.modeCardSub, isRtl && styles.centerRtl]} numberOfLines={2}>{t.couple.cardSubtitle}</Text>
+                    </View>
+                  </LinearGradient>
+                </TouchableOpacity>
+              </View>
+
+              {/* Divider */}
+              <View style={[styles.dividerRow, flexRow(isRtl)]}>
+                <View style={styles.dividerLine} />
+                <Text style={styles.dividerTxt}>{t.party.orJoin}</Text>
+                <View style={styles.dividerLine} />
+              </View>
+
+              {/* Join — nickname field for this (if logged out) lives above
+                  the mode grid now, shared with duel guest-creation. */}
+              <View style={[styles.joinRow, flexRow(isRtl)]}>
+                <TextInput
+                  style={[styles.codeInput, isRtl && styles.rtl]}
+                  placeholder={t.party.codePlaceholder}
+                  placeholderTextColor={Colors.muted}
+                  value={joinInput}
+                  onChangeText={(text) => setJoinInput(text.toUpperCase().slice(0, 6))}
+                  autoCapitalize="characters"
+                  maxLength={6}
+                />
+                <TouchableOpacity
+                  style={[
+                    styles.joinBtn,
+                    (joinInput.trim().length < 6 || busy || (!currentUser && !guestName.trim())) && styles.joinBtnOff,
+                  ]}
+                  onPress={handleJoin}
+                  disabled={joinInput.trim().length < 6 || busy || (!currentUser && !guestName.trim())}
+                  activeOpacity={0.85}
+                >
+                  <Text style={styles.joinBtnTxt}>{t.party.join}</Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+          )}
+
+          {/* ════════════════════════════════════════════════
+              PHASE: ENTRY, STEP 2 — category/arena picker for
+              whichever room size was picked in step 1 above. Unchanged
+              from the pre-restructure single-step flow except it now runs
+              after a mode card tap instead of being the first thing shown.
+          ════════════════════════════════════════════════ */}
+          {phase === "entry" && selectedRoomMode && (
+            <View style={styles.entryWrap}>
+              <TouchableOpacity
+                onPress={() => setSelectedRoomMode(null)}
+                activeOpacity={0.7}
+                disabled={busy}
+                style={[styles.categoryBackRow, flexRow(isRtl)]}
+              >
+                <View style={styles.backBtn}>
+                  <Text style={styles.backIcon}>{isRtl ? "→" : "←"}</Text>
+                </View>
+                <Text style={styles.categoryBackTxt}>{t.party.backToModes}</Text>
+              </TouchableOpacity>
+
+              <Text style={[styles.entryTitle, isRtl && styles.rtl]}>{t.party.pickCategoryTitle}</Text>
+              <Text style={[styles.entrySub, isRtl && styles.rtl]}>{t.party.roomModes[selectedRoomMode.id].subtitle}</Text>
+
+              {/* Category cards — tapping one both picks its category and
+                  immediately creates the room (see handleCreate(arenaId));
+                  a joiner just plays whatever category the host picked
+                  (room.category), so there's nothing to choose on their
+                  side. "Freies Spiel" (mixed, no category filter) is the
+                  first card; every other Arena (lib/arenas.ts) follows,
+                  all in the same 2-column grid as step 1. */}
               <View style={[styles.modeGrid, flexRow(isRtl)]}>
                 {ARENAS.map((a) => {
                   const isMixed = a.id === "mixed";
@@ -1251,71 +1522,6 @@ export default function PartyScreen() {
                   );
                 })}
               </View>
-
-              {/* Divider */}
-              <View style={[styles.dividerRow, flexRow(isRtl)]}>
-                <View style={styles.dividerLine} />
-                <Text style={styles.dividerTxt}>{t.party.orJoin}</Text>
-                <View style={styles.dividerLine} />
-              </View>
-
-              {/* Join */}
-              {/* Not logged in: a guest nickname is required before the
-                  code input — see room-actions/index.ts join_room, which
-                  now allows joining without an account. */}
-              {!currentUser && (
-                <TextInput
-                  style={[styles.guestNameInput, isRtl && styles.rtl]}
-                  placeholder={t.party.guestNamePlaceholder}
-                  placeholderTextColor={Colors.muted}
-                  value={guestName}
-                  onChangeText={(text) => setGuestName(text.slice(0, 20))}
-                  maxLength={20}
-                />
-              )}
-
-              <View style={[styles.joinRow, flexRow(isRtl)]}>
-                <TextInput
-                  style={[styles.codeInput, isRtl && styles.rtl]}
-                  placeholder={t.party.codePlaceholder}
-                  placeholderTextColor={Colors.muted}
-                  value={joinInput}
-                  onChangeText={(text) => setJoinInput(text.toUpperCase().slice(0, 6))}
-                  autoCapitalize="characters"
-                  maxLength={6}
-                />
-                <TouchableOpacity
-                  style={[
-                    styles.joinBtn,
-                    (joinInput.trim().length < 6 || busy || (!currentUser && !guestName.trim())) && styles.joinBtnOff,
-                  ]}
-                  onPress={handleJoin}
-                  disabled={joinInput.trim().length < 6 || busy || (!currentUser && !guestName.trim())}
-                  activeOpacity={0.85}
-                >
-                  <Text style={styles.joinBtnTxt}>{t.party.join}</Text>
-                </TouchableOpacity>
-              </View>
-
-              {/* Couple mode — a private 2-person room, same infrastructure
-                  as Party (mode='couple'), its own screen. */}
-              <TouchableOpacity
-                onPress={() => router.push("/(tabs)/play/couple")}
-                activeOpacity={0.85}
-                style={styles.coupleCardWrap}
-              >
-                <LinearGradient
-                  colors={[CoupleColors.from, CoupleColors.to]}
-                  start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }}
-                  style={[styles.coupleCard, flexRow(isRtl)]}
-                >
-                  <Text style={styles.coupleCardEmoji}>💜</Text>
-                  <View>
-                    <Text style={styles.coupleCardTitle}>{t.couple.cardTitle}</Text>
-                    <Text style={styles.coupleCardSub}>{t.couple.cardSubtitle}</Text>
-                  </View>
-                </LinearGradient>
-              </TouchableOpacity>
             </View>
           )}
 
@@ -1348,7 +1554,7 @@ export default function PartyScreen() {
                   <View key={p.id} style={[styles.playerChip, flexRow(isRtl), p.user_id === currentUser?.id && styles.playerChipYou]}>
                     <Avatar uri={p.avatar_url} label={p.username ?? p.guest_name ?? "?"} size={26} />
                     <Text style={styles.playerName}>{p.username ?? p.guest_name ?? "?"}</Text>
-                    {p.user_id === room.host_id && <Text style={styles.hostBadge}>👑</Text>}
+                    {isRoomHostParticipant(room, p) && <Text style={styles.hostBadge}>👑</Text>}
                   </View>
                 ))}
               </View>
@@ -1748,7 +1954,7 @@ export default function PartyScreen() {
                             ) : (
                               <Text style={styles.scoreName}>{name}</Text>
                             )}
-                            {p.user_id === room?.host_id && <Text style={styles.scoreHostBadge}>👑</Text>}
+                            {room && isRoomHostParticipant(room, p) && <Text style={styles.scoreHostBadge}>👑</Text>}
                             {isYou && <Text style={styles.scoreYouBadge}>{t.common.ownTag}</Text>}
                             {currentUser && p.user_id && !isYou && (() => {
                               const uid = p.user_id as string;
@@ -1795,7 +2001,7 @@ export default function PartyScreen() {
                       </TouchableOpacity>
                     ) : isHost ? (
                       <Animated.View style={{ transform: [{ scale: newRoundBtnAnim }], opacity: newRoundBtnAnim, gap: Spacing.sm }}>
-                        {roundResult?.isTie && room?.phase === "tie_pending" && (
+                        {roundResult?.isTie && room?.phase === "tie_pending" && !isGuestHost && (
                           <TouchableOpacity
                             style={styles.suddenDeathBtn}
                             onPress={handleStartSuddenDeath}
@@ -1987,11 +2193,14 @@ const styles = StyleSheet.create({
   joinBtnOff:  { borderColor: Colors.border, opacity: 0.5 },
   joinBtnTxt:  { ...Typography.button, color: Colors.accent },
 
-  coupleCardWrap: { marginTop: Spacing.md },
-  coupleCard:     { alignItems: "center", gap: Spacing.md, borderRadius: BorderRadius.xl, paddingVertical: Spacing.md, paddingHorizontal: Spacing.lg },
-  coupleCardEmoji:{ fontSize: 26 },
-  coupleCardTitle:{ ...Typography.button, color: "#fff" },
-  coupleCardSub:  { ...Typography.caption, color: "rgba(255,255,255,0.85)" },
+  // Step 2 (category picker) back-to-modes row — same circular
+  // backBtn/backIcon convention used by leaderboard.tsx/search.tsx/
+  // player/[id].tsx, kept local here since this screen builds its own
+  // stylesheet rather than sharing a common one.
+  categoryBackRow: { alignItems: "center", gap: Spacing.sm, marginBottom: Spacing.md },
+  backBtn:         { width: 36, height: 36, borderRadius: 18, backgroundColor: Colors.surface, borderWidth: 1, borderColor: Colors.border, justifyContent: "center", alignItems: "center" },
+  backIcon:        { fontSize: 18, color: Colors.text },
+  categoryBackTxt: { ...Typography.button, color: Colors.text },
 
   codeCard:       { backgroundColor: Colors.surface, borderRadius: BorderRadius.xl, padding: Spacing.xl, alignItems: "center", borderWidth: 1, borderColor: Colors.border, marginBottom: Spacing.lg, gap: Spacing.sm },
   codeCardLabel:  { ...Typography.label, color: Colors.muted, textTransform: "uppercase", letterSpacing: 1.5 },

@@ -30,6 +30,12 @@ import { Companion, CompanionEgg, type CompanionHandle } from "../../components/
 import { useOwnCompanion } from "../../lib/useOwnCompanion";
 import ViewShot from "react-native-view-shot";
 import { ShareCard } from "../../components/ShareCard";
+import {
+  DailySummaryShareCard,
+  CARD_WIDTH as SUMMARY_CARD_WIDTH,
+  CARD_HEIGHT as SUMMARY_CARD_HEIGHT,
+  type DailyQA,
+} from "../../components/DailySummaryShareCard";
 import { captureAndShare } from "../../lib/share";
 import { showAlert } from "../../lib/alert";
 import { requestPermissionAndEnable, syncDailyReminder } from "../../lib/notifications";
@@ -218,6 +224,15 @@ export default function HomeScreen() {
     }[]
   >([]);
   const [dailyIndex, setDailyIndex] = useState(0);
+  // Accumulates the player's own answer (text + style) for each daily
+  // question they've reached results on, keyed by question id — filled by
+  // the effect below as `ownAnswer` becomes available, regardless of
+  // whether that happened via a fresh submit or an already-answered
+  // question's results being loaded straight away (enterQuestion). Powers
+  // the end-of-day "Alle teilen" combined summary card; question text
+  // itself is re-derived from dailyQuestions/lang at render time rather
+  // than stored here, so a language switch mid-day never shows stale text.
+  const [dailyAnswers, setDailyAnswers] = useState<Record<string, { answerText: string; style: Style }>>({});
   // True only while there's a next daily slot left to advance to — once
   // false, the player has reached the 3rd (last) question's results and
   // the results-phase button becomes the end-of-day message instead.
@@ -452,6 +467,10 @@ export default function HomeScreen() {
   const [shareBusy, setShareBusy] = useState(false);
   const shareCardRef = useRef<ViewShot>(null);
 
+  // ── Share all 3: end-of-day "📤 Alle teilen" combined summary card ──
+  const [shareAllBusy, setShareAllBusy] = useState(false);
+  const shareAllCardRef = useRef<ViewShot>(null);
+
   // ── Report (🚩): voting-phase and results answer cards ──────────
   const [reportingId, setReportingId] = useState<string | null>(null);
   const [hiddenAnswerIds, setHiddenAnswerIds] = useState<Set<string>>(new Set());
@@ -470,6 +489,29 @@ export default function HomeScreen() {
   const nearMissMargin = ownAnswer && winner && winner.id !== ownAnswer.id
     ? winner.votes - ownAnswer.votes
     : null;
+
+  // Records this question's own answer into dailyAnswers the moment it's
+  // available — see the dailyAnswers declaration above for why.
+  useEffect(() => {
+    if (!ownAnswer || !effectiveQuestionId) return;
+    setDailyAnswers((prev) => {
+      const existing = prev[effectiveQuestionId];
+      if (existing && existing.answerText === ownAnswer.text && existing.style === ownAnswer.style) return prev;
+      return { ...prev, [effectiveQuestionId]: { answerText: ownAnswer.text, style: ownAnswer.style } };
+    });
+  }, [ownAnswer, effectiveQuestionId]);
+
+  // All of today's daily questions the player has actually reached
+  // results on, in order, paired with their own answer — undefined
+  // entries (not yet answered) are dropped, so this only reaches full
+  // length once every daily question has been answered.
+  const dailySummaryItems: DailyQA[] = dailyQuestions
+    .map((q): DailyQA | null => {
+      const rec = dailyAnswers[q.id];
+      if (!rec) return null;
+      return { questionText: pickQuestionText(q, lang) ?? "", answerText: rec.answerText, style: rec.style };
+    })
+    .filter((item): item is DailyQA => item !== null);
 
   // ── Sync refs to avoid stale closures in timer callback ───────
   useEffect(() => { inputRef.current = input; }, [input]);
@@ -1285,6 +1327,21 @@ export default function HomeScreen() {
     }
   };
 
+  // Same flow as handleShare, but for the end-of-day combined summary
+  // card (see the DailySummaryShareCard mount further below, gated on
+  // dailySummaryItems being complete).
+  const handleShareAll = async () => {
+    setShareAllBusy(true);
+    try {
+      await captureAndShare(shareAllCardRef, t.share.shareAllDialogTitle);
+    } catch (err) {
+      console.error("[Home] share-all failed:", err);
+      showAlert("", t.share.shareFailed);
+    } finally {
+      setShareAllBusy(false);
+    }
+  };
+
   // "Ja, erinnere mich" — only past this tap does the real OS permission
   // dialog ever appear (requestPermissionAndEnable), never on cold start.
   const handleNotificationPromptYes = async () => {
@@ -2009,15 +2066,30 @@ export default function HomeScreen() {
                       </AnimatedTouchable>
                     </View>
                   ) : (
-                    <ImageBackground
-                      source={require("../../assets/companions/efred_universe.png")}
-                      style={styles.dailyDoneCard}
-                      imageStyle={styles.dailyDoneImage}
-                      resizeMode="cover"
-                    >
-                      <View style={styles.dailyDoneOverlay} />
-                      <Text style={[styles.dailyDoneTxt, isRtl && styles.centerRtl]}>{t.home.dailyDoneMsg}</Text>
-                    </ImageBackground>
+                    <>
+                      <ImageBackground
+                        source={require("../../assets/companions/efred_universe.png")}
+                        style={styles.dailyDoneCard}
+                        imageStyle={styles.dailyDoneImage}
+                        resizeMode="cover"
+                      >
+                        <View style={styles.dailyDoneOverlay} />
+                        <Text style={[styles.dailyDoneTxt, isRtl && styles.centerRtl]}>{t.home.dailyDoneMsg}</Text>
+                      </ImageBackground>
+
+                      {dailySummaryItems.length === dailyQuestions.length && (
+                        <TouchableOpacity
+                          style={styles.shareAllBtn}
+                          onPress={handleShareAll}
+                          disabled={shareAllBusy}
+                          activeOpacity={0.85}
+                        >
+                          {shareAllBusy
+                            ? <ActivityIndicator size="small" color="#fff" />
+                            : <Text style={styles.shareBtnTxt}>📤 {t.share.shareAllBtn}</Text>}
+                        </TouchableOpacity>
+                      )}
+                    </>
                   )}
                 </View>
 
@@ -2086,6 +2158,34 @@ export default function HomeScreen() {
               questionText={questionText}
               answerText={ownAnswer.text}
               style={ownAnswer.style}
+              username={currentUser?.username ?? t.party.guestLabel}
+              level={level}
+              companion={companion}
+              companionStage={companionStage}
+            />
+          </ViewShot>
+        </View>
+      )}
+
+      {/* ── Share-all-3-as-image: DailySummaryShareCard rendered
+          off-screen, same rationale as the single ShareCard above.
+          Mounted once the player has actually reached results on every
+          daily question (dailySummaryItems is only complete then),
+          matching when the "Alle teilen" button itself is visible. ── */}
+      {!hasMoreDaily && dailySummaryItems.length === dailyQuestions.length && dailyQuestions.length > 0 && (
+        <View style={styles.shareCardOffscreen} pointerEvents="none">
+          <ViewShot
+            ref={shareAllCardRef}
+            options={{
+              format: "png",
+              quality: 1,
+              width: 1080,
+              height: Math.round((1080 * SUMMARY_CARD_HEIGHT) / SUMMARY_CARD_WIDTH),
+            }}
+          >
+            <DailySummaryShareCard
+              lang={lang}
+              items={dailySummaryItems}
               username={currentUser?.username ?? t.party.guestLabel}
               level={level}
               companion={companion}
@@ -2766,6 +2866,18 @@ const styles = StyleSheet.create({
     marginBottom: Spacing.lg,
   },
   shareBtnTxt: { ...Typography.button, color: Colors.text, fontWeight: "800" },
+
+  shareAllBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    backgroundColor: Colors.surfaceHigh,
+    borderRadius: BorderRadius.full,
+    borderWidth: 1.5,
+    borderColor: Colors.accent,
+    paddingVertical: 13,
+    marginTop: Spacing.md,
+  },
 
   winnerCard: { backgroundColor: Colors.surface, borderRadius: BorderRadius.xl, padding: Spacing.lg, borderWidth: 1, borderColor: Colors.amber, marginBottom: Spacing.lg, overflow: "hidden" },
   winnerGlow: { position: "absolute", top: 0, left: 0, right: 0, height: 3, backgroundColor: Colors.amber },

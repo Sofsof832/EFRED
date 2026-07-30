@@ -52,7 +52,13 @@ export interface Answer {
 export interface Room {
   id: string;
   code: string;
-  host_id: string;
+  // null only for a guest-created duel (2er, max_players=2) room — see
+  // room-actions/index.ts's create_room and isRoomHost. Every other mode/
+  // size still always has a real host_id, unchanged.
+  host_id: string | null;
+  // Set only alongside a null host_id above — the guest host's nickname
+  // (same free-text convention as room_participants.guest_name).
+  host_guest_name?: string | null;
   question_id: string | null;
   mode: string;
   tier: string;
@@ -509,6 +515,14 @@ interface RoomState {
   participants: Participant[];
   channel: RealtimeChannel | null;
   isHost: boolean;
+  // Guest duel host only (see Room.host_id/host_guest_name and
+  // room-actions/index.ts's isRoomHost) — this session's own
+  // client-generated credential for this room's host-only actions
+  // (start_game/close_round/resolve_tie_continue). null for every
+  // logged-in host; never persisted (this store isn't wrapped in
+  // persist(), same as isHost — guest host status, like real host
+  // status, doesn't survive an app restart).
+  hostToken: string | null;
 
   setRoom: (room: Room | null) => void;
   setParticipants: (participants: Participant[]) => void;
@@ -516,6 +530,7 @@ interface RoomState {
   updateScore: (user_id: string, score: number) => void;
   setChannel: (channel: RealtimeChannel | null) => void;
   setIsHost: (isHost: boolean) => void;
+  setHostToken: (hostToken: string | null) => void;
   leaveRoom: () => void;
 }
 
@@ -524,6 +539,7 @@ export const useRoomStore = create<RoomState>()((set, get) => ({
   participants: [],
   channel: null,
   isHost: false,
+  hostToken: null,
 
   setRoom: (room) => set({ room }),
   setParticipants: (participants) => set({ participants }),
@@ -541,10 +557,11 @@ export const useRoomStore = create<RoomState>()((set, get) => ({
     })),
   setChannel: (channel) => set({ channel }),
   setIsHost: (isHost) => set({ isHost }),
+  setHostToken: (hostToken) => set({ hostToken }),
   leaveRoom: () => {
     const { channel } = get();
     if (channel) channel.unsubscribe();
-    set({ room: null, participants: [], channel: null, isHost: false });
+    set({ room: null, participants: [], channel: null, isHost: false, hostToken: null });
   },
 }));
 

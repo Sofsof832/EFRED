@@ -148,6 +148,36 @@ async function advanceRoomRound(
   return { isLastRound };
 }
 
+// Authorizes a host-only action (start_game/close_round/
+// resolve_tie_continue) for either kind of host:
+//   - a real user: room.host_id is set, and the caller's own resolved
+//     `user` must match it exactly (unchanged from before this change).
+//   - a guest duel host (room.host_id null — see create_room): looked up
+//     via the separate room_host_tokens table (never exposed to any
+//     client — see supabase/sql/party_guest_hosts.sql for why it's a
+//     separate table, not a rooms column) and compared against whatever
+//     token this caller's request included. Missing/empty on either side
+//     never matches — a room that somehow has no stored token can't be
+//     "hosted" by an empty token guess, and a caller sending no token
+//     can never match a room that does have one.
+async function isRoomHost(
+  // deno-lint-ignore no-explicit-any
+  supabase: any,
+  roomId: string,
+  hostId: string | null,
+  user: { id: string } | null,
+  hostToken?: string
+): Promise<boolean> {
+  if (hostId) return user?.id === hostId;
+  if (!hostToken) return false;
+  const { data } = await supabase
+    .from("room_host_tokens")
+    .select("token")
+    .eq("room_id", roomId)
+    .maybeSingle();
+  return !!data?.token && data.token === hostToken;
+}
+
 serve(async (req: Request) => {
   if (req.method === "OPTIONS") {
     return new Response("ok", { headers: corsHeaders });
@@ -165,26 +195,38 @@ serve(async (req: Request) => {
   const { action, payload } = await req.json();
 
   // Auth — resolves the caller's identity if a real user JWT was sent.
-  // join_room is the only action a guest (no account — the client sends
-  // the anon key as its bearer token, see lib/supabase.ts rooms.join) may
-  // call; every other action still requires a resolved user, same as
-  // before. Guests can join and then answer/vote (those go straight
-  // through Postgres RLS with user_id null, not through this function),
-  // but can never create a room or start/close a round — those cases
-  // below all still key off `user`, which join_room is the only one that
-  // tolerates being null.
+  // join_room has always been guest-reachable (no account — the client
+  // sends the anon key as its bearer token, see lib/supabase.ts
+  // rooms.join). Guest room creation is now also allowed, but ONLY for a
+  // 2-player duel (payload.mode==='party' && payload.max_players===2) —
+  // 2-8er, Big Party, and Couple all still require a resolved user, same
+  // as every action not listed here. start_game/close_round/
+  // resolve_tie_continue are also let through unauthenticated: a guest
+  // duel host has no user_id for the old `host_id === user.id` check to
+  // match, so those 3 cases now authorize via isRoomHost() below instead
+  // (real host_id match for logged-in hosts, or a room_host_tokens match
+  // for a guest-hosted duel) — letting the *request* through here doesn't
+  // grant anything by itself; a non-host caller (guest or not) still gets
+  // rejected inside the case once isRoomHost() comes back false. Every
+  // other action (sudden_death, couple_reveal, etc.) is unaffected and
+  // still requires a real user, exactly as before.
+  const isGuestDuelCreate = action === "create_room" && payload?.mode === "party" && payload?.max_players === 2;
+  const GUEST_HOST_ACTIONS = ["join_room", "start_game", "close_round", "resolve_tie_continue"];
   const jwt = req.headers.get("Authorization")?.replace("Bearer ", "");
   const { data: { user } } = await supabase.auth.getUser(jwt!);
-  if (!user && action !== "join_room") {
+  if (!user && !isGuestDuelCreate && !GUEST_HOST_ACTIONS.includes(action)) {
     return new Response("Unauthorized", { status: 401, headers: corsHeaders });
   }
 
   // Rate limiting (see supabase/sql/rate_limit.sql) — one fixed-window
-  // counter per (user, action) via check_and_increment_rate_limit, which
-  // the auth gate above already guarantees `user` is non-null for except
-  // join_room. Guest join_room calls (no account yet) are skipped here —
-  // an IP-based fallback for guests is a later TODO, not covered by this
-  // per-user counter.
+  // counter per (user, action) via check_and_increment_rate_limit. Any
+  // call with no resolved `user` — join_room, guest duel create_room, and
+  // a guest duel host's own start_game/close_round/resolve_tie_continue —
+  // is skipped here entirely and goes unmetered; an IP-based fallback for
+  // guests is a later TODO, not covered by this per-user counter. Worth
+  // noting explicitly: this means guest duel-room creation currently has
+  // NO rate limit at all, unlike the 5/hour cap logged-in create_room
+  // calls get.
   const RATE_LIMITS: Record<string, { max: number; windowSeconds: number }> = {
     create_room: { max: 5, windowSeconds: 3600 },
     join_room: { max: 20, windowSeconds: 3600 },
@@ -196,29 +238,74 @@ serve(async (req: Request) => {
   };
   const rateLimit = RATE_LIMITS[action];
   if (rateLimit && user) {
-    const { data: allowed, error: rateLimitError } = await supabase.rpc("check_and_increment_rate_limit", {
-      p_user_id: user.id,
-      p_action: action,
-      p_max: rateLimit.max,
-      p_window_seconds: rateLimit.windowSeconds,
-    });
-    if (rateLimitError) {
-      // Fail open — a broken rate-limit check shouldn't take down room
-      // actions entirely; it just means this call goes unmetered.
-      console.error("[room-actions] rate limit check failed:", rateLimitError);
-    } else if (!allowed) {
-      return new Response(JSON.stringify({ error: "Too many requests" }), {
-        status: 429,
-        headers: { ...corsHeaders, "Content-Type": "application/json" },
+    // Admin bypass — while heavily testing (e.g. this Party restructure),
+    // admins shouldn't have to wait out the 5/hour create_room cap like a
+    // regular user. Checked via a direct admin_flags lookup, NOT the
+    // public.is_admin() RPC: that function reads auth.uid() from the
+    // *request's own* JWT claims as seen by PostgREST, which only
+    // resolves to the real caller when the request is itself authenticated
+    // as them. Every call this function makes authenticates as the
+    // service role instead (see the createClient call above), so
+    // `supabase.rpc("is_admin")` from here would see auth.uid() as null
+    // and always return false, regardless of who actually called this
+    // action — same class of mistake as trusting a client-sent user id.
+    // Querying admin_flags directly with the already-verified `user.id`
+    // (from supabase.auth.getUser(jwt) above) sidesteps that entirely.
+    const { data: adminFlag } = await supabase
+      .from("admin_flags")
+      .select("is_admin")
+      .eq("user_id", user.id)
+      .maybeSingle();
+    const isAdminCaller = !!adminFlag?.is_admin;
+
+    if (!isAdminCaller) {
+      const { data: allowed, error: rateLimitError } = await supabase.rpc("check_and_increment_rate_limit", {
+        p_user_id: user.id,
+        p_action: action,
+        p_max: rateLimit.max,
+        p_window_seconds: rateLimit.windowSeconds,
       });
+      if (rateLimitError) {
+        // Fail open — a broken rate-limit check shouldn't take down room
+        // actions entirely; it just means this call goes unmetered.
+        console.error("[room-actions] rate limit check failed:", rateLimitError);
+      } else if (!allowed) {
+        return new Response(JSON.stringify({ error: "Too many requests" }), {
+          status: 429,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
     }
   }
 
   switch (action) {
     // ── CREATE ROOM ────────────────────────────────────────
     case "create_room": {
-      const { tier, mode, total_rounds, is_live_event, creator_handle, max_players, category, start_round } = payload;
+      const { tier, mode, total_rounds, is_live_event, creator_handle, max_players, category, start_round, host_guest_name, host_token } = payload;
       const isCouple = mode === "couple";
+      const isParty = mode === "party";
+
+      // Guest duel creation only (see isGuestDuelCreate/the auth gate
+      // above — this is the only shape of create_room a null `user` can
+      // ever reach). Requires both a nickname (same free-text convention
+      // as join_room's guest_name) and a client-generated host_token to
+      // register as this room's host below — see isRoomHost() and
+      // room_host_tokens for why 2-8er/Big Party/Couple never take this
+      // path at all (their !user calls already 401'd before reaching here).
+      if (!user) {
+        if (!host_guest_name?.trim()) {
+          return new Response(JSON.stringify({ error: "host_guest_name is required to create a room without an account" }), {
+            status: 400,
+            headers: { ...corsHeaders, "Content-Type": "application/json" },
+          });
+        }
+        if (!host_token?.trim()) {
+          return new Response(JSON.stringify({ error: "host_token is required to create a room without an account" }), {
+            status: 400,
+            headers: { ...corsHeaders, "Content-Type": "application/json" },
+          });
+        }
+      }
       // Couple mode only — lets the couple jump straight to a later level
       // (Flirt/Näher kommen/Tiefe) instead of always starting at Eisbrecher.
       // Clamped into range so a bad/out-of-range client value can't produce
@@ -226,6 +313,49 @@ serve(async (req: Request) => {
       const startRound = isCouple && Number.isInteger(start_round) && start_round >= 1
         ? Math.min(start_round, COUPLE_LEVELS.length * COUPLE_QUESTIONS_PER_LEVEL - COUPLE_QUESTIONS_PER_LEVEL + 1)
         : 1;
+
+      // Party mode's 3 fixed room sizes — see the mode cards on the Party
+      // tab's entry screen (app/(tabs)/play/party.tsx: PARTY_ROOM_MODES).
+      // Rejected outright rather than clamped: a bad max_players here
+      // becomes the room's join-capacity check for its entire lifetime
+      // (see the `count >= room.max_players` check in join_room below), so
+      // silently coercing a stray value to the nearest valid size would
+      // hide a client bug behind a room that quietly enforces a cap nobody
+      // asked for.
+      const PARTY_MAX_PLAYERS = [2, 8, 100];
+      if (isParty && !PARTY_MAX_PLAYERS.includes(max_players)) {
+        return new Response(
+          JSON.stringify({ error: `Invalid max_players for party mode: must be one of ${PARTY_MAX_PLAYERS.join(", ")}` }),
+          { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+        );
+      }
+      // Couple mode always sends max_players:2 itself (see couple.tsx) and
+      // is untouched by this change; any other future mode falls back to
+      // the pre-existing implicit default of 8 rather than rejecting outright.
+      const resolvedMaxPlayers = isParty ? max_players : (max_players ?? 8);
+
+      // voting_seconds: stored per room, not yet enforced by any client —
+      // see the notes accompanying this change for why. null for 2er/2-8er
+      // keeps their voting phase exactly as untimed as it's always been
+      // (host taps "Abstimmung beenden", or it auto-closes once every
+      // participant has voted — see party.tsx's auto-close effect). Big
+      // Party (100) is the one size where that auto-close heuristic
+      // (total votes >= participant count) gets meaningfully less
+      // reliable — a single straggler among 100 concurrent players (a
+      // backgrounded app, a flaky connection, a guest who wandered off)
+      // blocks it forever, and "the host notices and taps the button
+      // manually" doesn't scale the same way it does in an 8-player room
+      // where everyone's looking at the same small screen together. 45s
+      // also just gives players more time to scroll a much longer list of
+      // answers before voting. total_rounds deliberately stays 5 for every
+      // party size (see below) rather than growing with max_players —
+      // holding it constant bounds how many realtime broadcast bursts a
+      // room generates over its lifetime instead of multiplying an
+      // already-heavy per-round fan-out (every answer INSERT and vote
+      // UPDATE is delivered to every connected client — already up to
+      // ~10k vote-update deliveries in a single Big Party round; see the
+      // scalability notes accompanying this change).
+      const votingSeconds: number | null = isParty && resolvedMaxPlayers === 100 ? 45 : null;
 
       // Arena (see lib/arenas.ts) the host picked, or null for "Gemischt".
       // couple_* is never a legitimate Arena selection (those categories
@@ -277,7 +407,10 @@ serve(async (req: Request) => {
         .from("rooms")
         .insert({
           code,
-          host_id: user!.id,
+          host_id: user?.id ?? null,
+          // Guest duel host only (see the !user block above — every other
+          // mode/size still requires a real user, so this is null there).
+          host_guest_name: user ? null : host_guest_name.trim(),
           question_id: question?.id,
           used_question_ids: question ? [question.id] : [],
           mode,
@@ -286,9 +419,12 @@ serve(async (req: Request) => {
           // Couple rooms derive their category from round_number instead
           // (see coupleCategoryForRound) — never store an Arena for them.
           category: isCouple ? null : normalizedCategory,
-          // 8 couple sub-levels x 3 questions each, unless the caller overrides.
+          // 8 couple sub-levels x 3 questions each, unless the caller
+          // overrides; 5 for every party room size regardless of
+          // max_players — see the votingSeconds/total_rounds comment above.
           total_rounds: total_rounds ?? (isCouple ? COUPLE_LEVELS.length * COUPLE_QUESTIONS_PER_LEVEL : 5),
-          max_players: max_players ?? 8,
+          max_players: resolvedMaxPlayers,
+          voting_seconds: votingSeconds,
           is_live_event: is_live_event ?? false,
           creator_handle: creator_handle ?? null,
         })
@@ -302,10 +438,31 @@ serve(async (req: Request) => {
         });
       }
 
+      // Guest duel host only — registers this room's host_token (see
+      // isRoomHost/room_host_tokens) so start_game/close_round/
+      // resolve_tie_continue can authorize this guest later. A failure
+      // here would leave a room nobody can ever control (host_id is
+      // null and no token exists to match), so unlike the best-effort
+      // "auto-join host" insert below, this one is fatal — surfaced as an
+      // error rather than silently returning an uncontrollable room.
+      if (!user) {
+        const { error: tokenError } = await supabase
+          .from("room_host_tokens")
+          .insert({ room_id: room.id, token: host_token.trim() });
+        if (tokenError) {
+          console.error("[create_room] room_host_tokens insert failed:", tokenError);
+          return new Response(JSON.stringify({ error: "Failed to register room host" }), {
+            status: 500,
+            headers: { ...corsHeaders, "Content-Type": "application/json" },
+          });
+        }
+      }
+
       // Auto-join host
       await supabase.from("room_participants").insert({
         room_id: room.id,
-        user_id: user!.id,
+        user_id: user?.id ?? null,
+        guest_name: user ? null : host_guest_name.trim(),
         is_ready: true,
       });
 
@@ -404,7 +561,7 @@ serve(async (req: Request) => {
 
     // ── START GAME (host only) ─────────────────────────────
     case "start_game": {
-      const { room_id } = payload;
+      const { room_id, host_token } = payload;
 
       const { data: room } = await supabase
         .from("rooms")
@@ -412,7 +569,7 @@ serve(async (req: Request) => {
         .eq("id", room_id)
         .single();
 
-      if (room?.host_id !== user!.id) {
+      if (!room || !(await isRoomHost(supabase, room_id, room.host_id, user, host_token))) {
         return new Response("Forbidden", { status: 403, headers: corsHeaders });
       }
       if (room.phase !== "lobby") {
@@ -443,7 +600,7 @@ serve(async (req: Request) => {
 
     // ── CLOSE VOTING (host only) ───────────────────────────
     case "close_round": {
-      const { room_id } = payload;
+      const { room_id, host_token } = payload;
 
       // Verify host — a cheap, non-mutating check, done before the claim
       // below so a non-host caller never flips the room's phase at all
@@ -457,19 +614,26 @@ serve(async (req: Request) => {
         .single();
 
       // Couple rooms have no real host hierarchy for "advance the round" —
-      // either partner can call this once both have answered. Every other
-      // mode keeps the original host-only gate.
+      // either partner can call this once both have answered. Couple mode
+      // stays login-required (unlike duel), so a guest (`!user`) is
+      // rejected outright here rather than reaching the `user!.id` lookup
+      // below with a null user. Every other mode keeps the host-only gate
+      // (isRoomHost — real host_id match, or a guest duel host's
+      // room_host_tokens match).
       if (hostCheck?.mode === "couple") {
+        if (!user) {
+          return new Response("Forbidden", { status: 403, headers: corsHeaders });
+        }
         const { data: participantCheck } = await supabase
           .from("room_participants")
           .select("id")
           .eq("room_id", room_id)
-          .eq("user_id", user!.id)
+          .eq("user_id", user.id)
           .maybeSingle();
         if (!participantCheck) {
           return new Response("Forbidden", { status: 403, headers: corsHeaders });
         }
-      } else if (hostCheck?.host_id !== user!.id) {
+      } else if (!hostCheck || !(await isRoomHost(supabase, room_id, hostCheck.host_id, user, host_token))) {
         return new Response("Forbidden", { status: 403, headers: corsHeaders });
       }
 
@@ -723,14 +887,14 @@ serve(async (req: Request) => {
     // it, so the host falling back to "just accept the tie" is what
     // prevents the room getting stuck forever.
     case "resolve_tie_continue": {
-      const { room_id } = payload;
+      const { room_id, host_token } = payload;
 
       const { data: hostCheck } = await supabase
         .from("rooms")
         .select("host_id")
         .eq("id", room_id)
         .single();
-      if (hostCheck?.host_id !== user!.id) {
+      if (!hostCheck || !(await isRoomHost(supabase, room_id, hostCheck.host_id, user, host_token))) {
         return new Response("Forbidden", { status: 403, headers: corsHeaders });
       }
 

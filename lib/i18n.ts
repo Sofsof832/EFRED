@@ -84,11 +84,28 @@ interface Translations {
     question: string;
     playWithFriends: string;
     playerCount: string;
+    // Top-level room-size picker (entry phase, step 1) — duel/group/big
+    // each pick a max_players and advance to the existing category/arena
+    // picker (freePlayTitle/arenaCardSubtitle below, step 2) before the
+    // room is actually created. See PARTY_ROOM_MODES in party.tsx.
+    roomModes: {
+      duel: { title: string; subtitle: string };
+      group: { title: string; subtitle: string };
+      big: { title: string; subtitle: string };
+    };
+    pickCategoryTitle: string;
+    backToModes: string;
     freePlayTitle: string;
     freePlaySubtitle: string;
     arenaCardSubtitle: (arenaName: string) => string;
     orJoin: string;
     guestNamePlaceholder: string;
+    // Guest duel (2er) creation only — shown when a logged-out player taps
+    // "2er" without having filled in the nickname field above the mode
+    // grid yet (2-8er/Big Party still use notLoggedInTitle/
+    // createNotLoggedInMsg below — they still require an account).
+    guestNameRequiredTitle: string;
+    guestNameRequiredMsg: string;
     codePlaceholder: string;
     join: string;
     invalidCodeTitle: string;
@@ -226,6 +243,9 @@ interface Translations {
     wonBadge: string;
     levelBadge: (level: number) => string;
     hookLine: string;
+    shareAllBtn: string;
+    shareAllDialogTitle: string;
+    shareAllSubhead: string;
   };
   notifications: {
     prePromptMsg: string;
@@ -525,12 +545,21 @@ export const translations: Record<Lang, Translations> = {
     party: {
       question:         "Was wäre wenn du für einen Monat kein Internet hättest?",
       playWithFriends:  "Spiele mit Freunden",
-      playerCount:      "2–8 Spieler · Jeder sein eigenes Gerät",
+      playerCount:      "Wähle deinen Spielmodus",
+      roomModes: {
+        duel:  { title: "2er",      subtitle: "Duell · genau 2 Spieler" },
+        group: { title: "2-8er",    subtitle: "Kleine Gruppe · bis zu 8 Spieler" },
+        big:   { title: "Big Party", subtitle: "Große Runde · bis zu 100 Spieler" },
+      },
+      pickCategoryTitle: "Kategorie wählen",
+      backToModes:       "Zurück",
       freePlayTitle:    "Freies Spiel",
       freePlaySubtitle: "Zufällige Fragen aus allen Kategorien",
       arenaCardSubtitle: (name) => `Fragen aus dem Bereich ${name}`,
       orJoin:           "oder beitreten",
       guestNamePlaceholder: "Dein Spitzname",
+      guestNameRequiredTitle: "Name erforderlich",
+      guestNameRequiredMsg:   "Gib oben einen Spitznamen ein, um ein 2er-Duell zu erstellen.",
       codePlaceholder:  "6-stelliger Code",
       join:             "Beitreten",
       invalidCodeTitle: "Ungültiger Code",
@@ -673,6 +702,9 @@ export const translations: Record<Lang, Translations> = {
       wonBadge:     "Gewonnen!",
       levelBadge:   (level) => `Level ${level}`,
       hookLine:     "Was hättest du geantwortet? 👀 efred.app",
+      shareAllBtn:         "Alle teilen",
+      shareAllDialogTitle: "Alle Antworten teilen",
+      shareAllSubhead:     "Meine 3 Antworten von heute",
     },
     notifications: {
       prePromptMsg:        "🌍 Willst du erinnert werden, wenn die Welt eine neue Frage denkt?",
@@ -987,12 +1019,21 @@ export const translations: Record<Lang, Translations> = {
     party: {
       question:         "ماذا لو لم يكن لديك إنترنت لمدة شهر؟",
       playWithFriends:  "العب مع الأصدقاء",
-      playerCount:      "٢–٨ لاعبين · كل شخص على جهازه",
+      playerCount:      "اختر وضع اللعب",
+      roomModes: {
+        duel:  { title: "ثنائي",       subtitle: "مبارزة · لاعبان بالضبط" },
+        group: { title: "٢-٨ لاعبين",  subtitle: "مجموعة صغيرة · حتى ٨ لاعبين" },
+        big:   { title: "بيغ بارتي",   subtitle: "جولة كبيرة · حتى ١٠٠ لاعب" },
+      },
+      pickCategoryTitle: "اختر فئة",
+      backToModes:       "رجوع",
       freePlayTitle:    "لعب حر",
       freePlaySubtitle: "أسئلة عشوائية من كل الفئات",
       arenaCardSubtitle: (name) => `أسئلة من فئة ${name}`,
       orJoin:           "أو انضم",
       guestNamePlaceholder: "اسمك المستعار",
+      guestNameRequiredTitle: "الاسم مطلوب",
+      guestNameRequiredMsg:   "أدخل اسماً مستعاراً أعلاه لإنشاء مبارزة ثنائية.",
       codePlaceholder:  "رمز من ٦ أحرف",
       join:             "انضم",
       invalidCodeTitle: "رمز غير صالح",
@@ -1135,6 +1176,9 @@ export const translations: Record<Lang, Translations> = {
       wonBadge:     "فزت!",
       levelBadge:   (level) => `المستوى ${level}`,
       hookLine:     "ماذا كنت ستجيب؟ 👀 efred.app",
+      shareAllBtn:         "مشاركة الكل",
+      shareAllDialogTitle: "مشاركة كل الإجابات",
+      shareAllSubhead:     "إجاباتي الثلاث اليوم",
     },
     notifications: {
       prePromptMsg:        "🌍 هل تريد أن نذكّرك عندما يفكر العالم بسؤال جديد؟",
@@ -1449,12 +1493,21 @@ export const translations: Record<Lang, Translations> = {
     party: {
       question:         "What if you had no internet for a month?",
       playWithFriends:  "Play with friends",
-      playerCount:      "2–8 players · Everyone on their own device",
+      playerCount:      "Choose your game mode",
+      roomModes: {
+        duel:  { title: "1v1",          subtitle: "Duel · exactly 2 players" },
+        group: { title: "2-8 Players",  subtitle: "Small group · up to 8 players" },
+        big:   { title: "Big Party",    subtitle: "Large room · up to 100 players" },
+      },
+      pickCategoryTitle: "Choose a category",
+      backToModes:       "Back",
       freePlayTitle:    "Free Play",
       freePlaySubtitle: "Random questions from every category",
       arenaCardSubtitle: (name) => `Questions from ${name}`,
       orJoin:           "or join",
       guestNamePlaceholder: "Your nickname",
+      guestNameRequiredTitle: "Nickname required",
+      guestNameRequiredMsg:   "Enter a nickname above to create a 2-player duel.",
       codePlaceholder:  "6-char code",
       join:             "Join",
       invalidCodeTitle: "Invalid code",
@@ -1597,6 +1650,9 @@ export const translations: Record<Lang, Translations> = {
       wonBadge:     "Won!",
       levelBadge:   (level) => `Level ${level}`,
       hookLine:     "What would you have answered? 👀 efred.app",
+      shareAllBtn:         "Share all",
+      shareAllDialogTitle: "Share all answers",
+      shareAllSubhead:     "My 3 answers today",
     },
     notifications: {
       prePromptMsg:        "🌍 Want to be reminded when the world thinks up a new question?",
