@@ -20,7 +20,7 @@ import { Colors, Spacing, Typography, BorderRadius } from "../constants/design";
 import { useLangStore } from "../store";
 import { translations } from "../lib/i18n";
 import { flexRow } from "../lib/rtl";
-import { reports as reportsApi, type ReportReason } from "../lib/supabase";
+import { reports as reportsApi, comments as commentsApi, type ReportReason } from "../lib/supabase";
 import { showAlert } from "../lib/alert";
 
 const REASONS: ReportReason[] = ["spam", "offensive", "harassment", "inappropriate", "other"];
@@ -34,9 +34,14 @@ interface ReportModalProps {
   // thank-you delay) so the host screen can hide the answer immediately,
   // per spec, without waiting for this modal's own dismiss animation.
   onReported: (answerId: string) => void;
+  // "answer" (default, unchanged) reports answerId via report_answer.
+  // "comment" reports it via report_comment instead (components/
+  // CommentSection.tsx) — same modal, same UX, different RPC target. Every
+  // existing call site omits this and keeps reporting answers.
+  kind?: "answer" | "comment";
 }
 
-export function ReportModal({ visible, answerId, onClose, onReported }: ReportModalProps) {
+export function ReportModal({ visible, answerId, onClose, onReported, kind = "answer" }: ReportModalProps) {
   const { lang } = useLangStore();
   const t = translations[lang];
   const isRtl = lang === "AR";
@@ -69,11 +74,12 @@ export function ReportModal({ visible, answerId, onClose, onReported }: ReportMo
     if (!answerId || busy) return;
     setBusy(true);
     try {
-      await reportsApi.submit(answerId, reason, note);
+      if (kind === "comment") await commentsApi.reportComment(answerId, reason, note);
+      else await reportsApi.submit(answerId, reason, note);
       onReported(answerId);
       setThanks(true);
     } catch (err) {
-      console.error("[ReportModal] report_answer failed:", err);
+      console.error(`[ReportModal] report_${kind} failed:`, err);
       showAlert("", t.report.failedMsg);
     } finally {
       setBusy(false);

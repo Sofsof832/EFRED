@@ -7,6 +7,7 @@ import {
   ScrollView,
   StyleSheet,
   Animated,
+  ImageBackground,
   KeyboardAvoidingView,
   Platform,
   ActivityIndicator,
@@ -311,6 +312,11 @@ export default function PartyScreen() {
   const timerRef     = useRef<ReturnType<typeof setInterval> | null>(null);
   const progressAnim = useRef(new Animated.Value(1)).current;
   const fadeAnim      = useRef(new Animated.Value(1)).current;
+  // Lobby background artwork fade-in — opacity only, native driver. Its
+  // own Animated.Value/style object, independent of fadeAnim above (which
+  // drives the whole-screen phase cross-fade and gets reset on every lang
+  // switch) — reusing it here would fight that unrelated animation.
+  const lobbyBgFadeAnim = useRef(new Animated.Value(0)).current;
 
   // Unmount only — leaveRoom() (used for the explicit "Leave" action) also
   // clears room/participants state, which we don't want here: this just
@@ -321,6 +327,17 @@ export default function PartyScreen() {
     useRoomStore.getState().channel?.unsubscribe();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // Lobby background artwork fades in each time the lobby phase is
+  // (re)entered — reset to 0 first so leaving and coming back (e.g. a
+  // Sudden Death round looping back, or a fresh room) replays the fade
+  // instead of snapping straight to opaque on a value left at 1.
+  useEffect(() => {
+    if (phase !== "lobby") return;
+    lobbyBgFadeAnim.setValue(0);
+    Animated.timing(lobbyBgFadeAnim, { toValue: 1, duration: 700, useNativeDriver: true }).start();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [phase]);
 
   // ── Fetch the room's current question text whenever it changes ──
   useEffect(() => {
@@ -1529,48 +1546,66 @@ export default function PartyScreen() {
               PHASE: LOBBY
           ════════════════════════════════════════════════ */}
           {phase === "lobby" && room && (
-            <View>
-              {/* Room code card */}
-              <View style={styles.codeCard}>
-                <Text style={styles.codeCardLabel}>{t.party.roomCodeLabel}</Text>
-                <Text style={styles.codeCardCode}>{room.code}</Text>
-                <Text style={styles.codeCardHint}>{t.party.shareCode}</Text>
-                <View style={[styles.codeActionsRow, flexRow(isRtl)]}>
-                  <TouchableOpacity onPress={handleCopyCode} style={styles.codeActionBtn} activeOpacity={0.8}>
-                    <Text style={styles.codeActionBtnTxt}>{codeCopied ? t.party.copiedConfirm : t.party.copyCode}</Text>
-                  </TouchableOpacity>
-                  <TouchableOpacity onPress={handleShareInvite} style={styles.codeActionBtn} activeOpacity={0.8}>
-                    <Text style={styles.codeActionBtnTxt}>{t.party.shareInvite}</Text>
-                  </TouchableOpacity>
-                </View>
-              </View>
-
-              {/* Players */}
-              <Text style={[styles.sectionLabel, isRtl && styles.rtl]}>
-                {t.party.playersReady(participants.length)}
-              </Text>
-              <View style={styles.playersGrid}>
-                {participants.map((p) => (
-                  <View key={p.id} style={[styles.playerChip, flexRow(isRtl), p.user_id === currentUser?.id && styles.playerChipYou]}>
-                    <Avatar uri={p.avatar_url} label={p.username ?? p.guest_name ?? "?"} size={26} />
-                    <Text style={styles.playerName}>{p.username ?? p.guest_name ?? "?"}</Text>
-                    {isRoomHostParticipant(room, p) && <Text style={styles.hostBadge}>👑</Text>}
+            // Fade-in on entering the lobby (see lobbyBgFadeAnim's effect
+            // above) — opacity only, native driver, on its own wrapping
+            // Animated.View so the ImageBackground/overlay/content below
+            // never touch an animated style themselves.
+            <Animated.View style={{ opacity: lobbyBgFadeAnim }}>
+              <ImageBackground
+                source={require("../../../assets/companions/efred_universe.png")}
+                style={styles.lobbyBg}
+                imageStyle={styles.lobbyBgImage}
+                resizeMode="cover"
+              >
+                {/* Dark overlay so the code/players/button — every one of
+                    them already an opaque card of its own — read cleanly
+                    against the artwork rather than fighting it for
+                    contrast in the gaps between them. */}
+                <View style={styles.lobbyBgOverlay} />
+                <View>
+                  {/* Room code card */}
+                  <View style={styles.codeCard}>
+                    <Text style={styles.codeCardLabel}>{t.party.roomCodeLabel}</Text>
+                    <Text style={styles.codeCardCode}>{room.code}</Text>
+                    <Text style={styles.codeCardHint}>{t.party.shareCode}</Text>
+                    <View style={[styles.codeActionsRow, flexRow(isRtl)]}>
+                      <TouchableOpacity onPress={handleCopyCode} style={styles.codeActionBtn} activeOpacity={0.8}>
+                        <Text style={styles.codeActionBtnTxt}>{codeCopied ? t.party.copiedConfirm : t.party.copyCode}</Text>
+                      </TouchableOpacity>
+                      <TouchableOpacity onPress={handleShareInvite} style={styles.codeActionBtn} activeOpacity={0.8}>
+                        <Text style={styles.codeActionBtnTxt}>{t.party.shareInvite}</Text>
+                      </TouchableOpacity>
+                    </View>
                   </View>
-                ))}
-              </View>
 
-              {/* Start (host only) */}
-              {isHost ? (
-                <TouchableOpacity style={styles.startBtn} onPress={handleStartGame} activeOpacity={0.85} disabled={busy}>
-                  {busy
-                    ? <ActivityIndicator color="#fff" />
-                    : <Text style={styles.startBtnTxt}>{t.party.startGame}</Text>
-                  }
-                </TouchableOpacity>
-              ) : (
-                <Text style={[styles.hint, isRtl && styles.rtl]}>{t.party.hostHint}</Text>
-              )}
-            </View>
+                  {/* Players */}
+                  <Text style={[styles.sectionLabel, isRtl && styles.rtl]}>
+                    {t.party.playersReady(participants.length)}
+                  </Text>
+                  <View style={styles.playersGrid}>
+                    {participants.map((p) => (
+                      <View key={p.id} style={[styles.playerChip, flexRow(isRtl), p.user_id === currentUser?.id && styles.playerChipYou]}>
+                        <Avatar uri={p.avatar_url} label={p.username ?? p.guest_name ?? "?"} size={26} />
+                        <Text style={styles.playerName}>{p.username ?? p.guest_name ?? "?"}</Text>
+                        {isRoomHostParticipant(room, p) && <Text style={styles.hostBadge}>👑</Text>}
+                      </View>
+                    ))}
+                  </View>
+
+                  {/* Start (host only) */}
+                  {isHost ? (
+                    <TouchableOpacity style={styles.startBtn} onPress={handleStartGame} activeOpacity={0.85} disabled={busy}>
+                      {busy
+                        ? <ActivityIndicator color="#fff" />
+                        : <Text style={styles.startBtnTxt}>{t.party.startGame}</Text>
+                      }
+                    </TouchableOpacity>
+                  ) : (
+                    <Text style={[styles.hint, isRtl && styles.rtl]}>{t.party.hostHint}</Text>
+                  )}
+                </View>
+              </ImageBackground>
+            </Animated.View>
           )}
 
           {/* ════════════════════════════════════════════════
@@ -2201,6 +2236,14 @@ const styles = StyleSheet.create({
   backBtn:         { width: 36, height: 36, borderRadius: 18, backgroundColor: Colors.surface, borderWidth: 1, borderColor: Colors.border, justifyContent: "center", alignItems: "center" },
   backIcon:        { fontSize: 18, color: Colors.text },
   categoryBackTxt: { ...Typography.button, color: Colors.text },
+
+  // Lobby background artwork — see the phase==='lobby' render above.
+  // padding (not the code/players/button's own margins) is what actually
+  // leaves the image visible around them; overflow hidden on both so the
+  // image never bleeds past its own rounded corners.
+  lobbyBg:        { borderRadius: BorderRadius.xl, overflow: "hidden", padding: Spacing.md, paddingTop: Spacing.lg, paddingBottom: Spacing.lg },
+  lobbyBgImage:   { borderRadius: BorderRadius.xl },
+  lobbyBgOverlay: { ...StyleSheet.absoluteFillObject, backgroundColor: "rgba(0,0,0,0.55)" },
 
   codeCard:       { backgroundColor: Colors.surface, borderRadius: BorderRadius.xl, padding: Spacing.xl, alignItems: "center", borderWidth: 1, borderColor: Colors.border, marginBottom: Spacing.lg, gap: Spacing.sm },
   codeCardLabel:  { ...Typography.label, color: Colors.muted, textTransform: "uppercase", letterSpacing: 1.5 },

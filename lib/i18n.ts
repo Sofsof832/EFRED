@@ -255,6 +255,8 @@ interface Translations {
     settingsLabel: string;
     settingsHint: string;
     permissionDeniedMsg: string;
+    engagementSettingsLabel: string;
+    engagementSettingsHint: string;
   };
   sound: {
     settingsLabel: string;
@@ -439,6 +441,25 @@ interface Translations {
     thanksMsg: string;
     failedMsg: string;
     alreadyReportedHint: string;
+  };
+  comments: {
+    sectionTitle: (n: number) => string;
+    placeholder: string;
+    postBtn: string;
+    emptyMsg: string;
+    charCounter: (used: number, max: number) => string;
+    postFailedMsg: string;
+    rateLimitMsg: string;
+    profanityMsg: string;
+    menuLabel: string;
+    reportBtn: string;
+    blockBtn: string;
+    blockConfirmTitle: string;
+    blockConfirmMsg: string;
+    blockConfirmBtn: string;
+    cancelBtn: string;
+    blockedToast: string;
+    blockFailedMsg: string;
   };
   submitQuestion: {
     title: string;
@@ -714,6 +735,8 @@ export const translations: Record<Lang, Translations> = {
       settingsLabel:       "Tägliche Erinnerung",
       settingsHint:        "Erinnert dich um 19 Uhr, falls du die Tagesfragen noch nicht beantwortet hast.",
       permissionDeniedMsg: "Benachrichtigungen sind deaktiviert. Aktiviere sie in den Systemeinstellungen.",
+      engagementSettingsLabel: "Benachrichtigungen bei Kommentaren & Reaktionen",
+      engagementSettingsHint:  "Wir benachrichtigen dich, wenn jemand auf deine Antworten reagiert oder kommentiert.",
     },
     sound: {
       settingsLabel: "Soundeffekte",
@@ -914,6 +937,25 @@ export const translations: Record<Lang, Translations> = {
       thanksMsg:             "Danke, wir prüfen das 🙏",
       failedMsg:             "Melden fehlgeschlagen. Bitte versuch es erneut.",
       alreadyReportedHint:   "Du hast diese Antwort bereits gemeldet.",
+    },
+    comments: {
+      sectionTitle:      (n) => `💬 ${n} Kommentar${n === 1 ? "" : "e"}`,
+      placeholder:       "Kommentar schreiben...",
+      postBtn:           "Senden",
+      emptyMsg:          "Noch keine Kommentare. Sei der Erste!",
+      charCounter:       (used, max) => `${used}/${max}`,
+      postFailedMsg:     "Kommentar konnte nicht gesendet werden. Bitte versuch es erneut.",
+      rateLimitMsg:      "Du kommentierst gerade zu viel. Versuch es später erneut.",
+      profanityMsg:      "Dieser Kommentar enthält unangemessene Sprache.",
+      menuLabel:         "Weitere Optionen",
+      reportBtn:         "Melden",
+      blockBtn:          "Blockieren",
+      blockConfirmTitle: "Nutzer blockieren?",
+      blockConfirmMsg:   "Du siehst dann keine Antworten oder Kommentare mehr von diesem Nutzer.",
+      blockConfirmBtn:   "Blockieren",
+      cancelBtn:         "Abbrechen",
+      blockedToast:      "Nutzer blockiert.",
+      blockFailedMsg:    "Blockieren fehlgeschlagen. Bitte versuch es erneut.",
     },
     submitQuestion: {
       title:               "Frage vorschlagen",
@@ -1188,6 +1230,8 @@ export const translations: Record<Lang, Translations> = {
       settingsLabel:       "تذكير يومي",
       settingsHint:        "يذكّرك الساعة 7 مساءً إذا لم تُجب على أسئلة اليوم بعد.",
       permissionDeniedMsg: "الإشعارات معطّلة. فعّلها من إعدادات النظام.",
+      engagementSettingsLabel: "إشعارات التعليقات والتفاعلات",
+      engagementSettingsHint:  "نُعلمك عندما يعلّق أحد على إجاباتك أو يتفاعل معها.",
     },
     sound: {
       settingsLabel: "المؤثرات الصوتية",
@@ -1388,6 +1432,25 @@ export const translations: Record<Lang, Translations> = {
       thanksMsg:             "شكرًا، سنراجع ذلك 🙏",
       failedMsg:             "فشل الإبلاغ. حاول مرة أخرى.",
       alreadyReportedHint:   "لقد أبلغت عن هذه الإجابة من قبل.",
+    },
+    comments: {
+      sectionTitle:      (n) => `💬 ${n} ${n === 1 ? "تعليق" : "تعليقات"}`,
+      placeholder:       "اكتب تعليقًا...",
+      postBtn:           "إرسال",
+      emptyMsg:          "لا توجد تعليقات بعد. كن أول من يعلق!",
+      charCounter:       (used, max) => `${used}/${max}`,
+      postFailedMsg:     "تعذر إرسال التعليق. حاول مرة أخرى.",
+      rateLimitMsg:      "أنت تعلّق كثيرًا الآن. حاول لاحقًا.",
+      profanityMsg:      "يحتوي هذا التعليق على لغة غير لائقة.",
+      menuLabel:         "خيارات إضافية",
+      reportBtn:         "إبلاغ",
+      blockBtn:          "حظر",
+      blockConfirmTitle: "حظر هذا المستخدم؟",
+      blockConfirmMsg:   "لن ترى بعد الآن إجابات أو تعليقات من هذا المستخدم.",
+      blockConfirmBtn:   "حظر",
+      cancelBtn:         "إلغاء",
+      blockedToast:      "تم حظر المستخدم.",
+      blockFailedMsg:    "فشل الحظر. حاول مرة أخرى.",
     },
     submitQuestion: {
       title:               "اقتراح سؤال",
@@ -1662,6 +1725,8 @@ export const translations: Record<Lang, Translations> = {
       settingsLabel:       "Daily Reminder",
       settingsHint:        "Reminds you at 7 PM if you haven't answered today's questions yet.",
       permissionDeniedMsg: "Notifications are disabled. Enable them in your system settings.",
+      engagementSettingsLabel: "Comment & Reaction Notifications",
+      engagementSettingsHint:  "We'll notify you when someone comments on or reacts to your answers.",
     },
     sound: {
       settingsLabel: "Sound Effects",
@@ -1862,6 +1927,25 @@ export const translations: Record<Lang, Translations> = {
       thanksMsg:             "Thanks, we'll review it 🙏",
       failedMsg:             "Report failed. Please try again.",
       alreadyReportedHint:   "You've already reported this answer.",
+    },
+    comments: {
+      sectionTitle:      (n) => `💬 ${n} Comment${n === 1 ? "" : "s"}`,
+      placeholder:       "Write a comment...",
+      postBtn:           "Post",
+      emptyMsg:          "No comments yet. Be the first!",
+      charCounter:       (used, max) => `${used}/${max}`,
+      postFailedMsg:     "Couldn't post your comment. Please try again.",
+      rateLimitMsg:      "You're commenting too much right now. Try again later.",
+      profanityMsg:      "This comment contains inappropriate language.",
+      menuLabel:         "More options",
+      reportBtn:         "Report",
+      blockBtn:          "Block",
+      blockConfirmTitle: "Block this user?",
+      blockConfirmMsg:   "You'll no longer see answers or comments from this user.",
+      blockConfirmBtn:   "Block",
+      cancelBtn:         "Cancel",
+      blockedToast:      "User blocked.",
+      blockFailedMsg:    "Couldn't block this user. Please try again.",
     },
     submitQuestion: {
       title:               "Suggest a question",

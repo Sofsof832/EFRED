@@ -24,7 +24,7 @@ import * as Haptics from "expo-haptics";
 import { safeImpact } from "../lib/haptics";
 import { playSound } from "../lib/sound";
 import { Colors, Spacing, BorderRadius, Typography } from "../constants/design";
-import { reactions as reactionsApi } from "../lib/supabase";
+import { reactions as reactionsApi, engagement as engagementApi } from "../lib/supabase";
 import { flexRow } from "../lib/rtl";
 import { useAuthStore } from "../store";
 
@@ -94,7 +94,13 @@ export function ReactionBar({ answerId, isRtl }: ReactionBarProps) {
     ]).start();
 
     try {
-      await reactionsApi.toggle(answerId, emoji);
+      const nowReacted = await reactionsApi.toggle(answerId, emoji);
+      // Only a genuine first-time add (no reaction before this tap) counts
+      // as "adding a reaction" for the push notification — a switch
+      // (previous emoji A -> B) also returns true from toggle() but isn't
+      // a new engagement worth re-notifying the author about, and would
+      // otherwise let rapid emoji-switching spam their push notifications.
+      if (nowReacted && !previous) engagementApi.notify(answerId, "reaction");
     } catch {
       // Roll back to exactly the previous state — the server never saw
       // this as applied.

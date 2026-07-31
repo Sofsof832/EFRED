@@ -41,6 +41,7 @@ import { showAlert } from "../../lib/alert";
 import { requestPermissionAndEnable, syncDailyReminder } from "../../lib/notifications";
 import { ReactionBar } from "../../components/ReactionBar";
 import { ReportModal } from "../../components/ReportModal";
+import { CommentSection } from "../../components/CommentSection";
 
 // Wrap once at module level
 const AnimatedTouchable = Animated.createAnimatedComponent(TouchableOpacity);
@@ -474,6 +475,11 @@ export default function HomeScreen() {
   // ── Report (🚩): voting-phase and results answer cards ──────────
   const [reportingId, setReportingId] = useState<string | null>(null);
   const [hiddenAnswerIds, setHiddenAnswerIds] = useState<Set<string>>(new Set());
+  // Blocking a commenter (CommentSection's onBlocked) drops every answer
+  // by that user from this screen immediately, not just their comments —
+  // answers.getForQuestion/getRecent already exclude them on the NEXT
+  // fetch (lib/supabase.ts), this is only for what's already rendered.
+  const [blockedUserIds, setBlockedUserIds] = useState<Set<string>>(new Set());
 
   // ── Notification pre-prompt: shown once, right after the player's
   // first-ever answer (see maybeShowNotificationPrompt below).
@@ -1856,7 +1862,7 @@ export default function HomeScreen() {
                 <Text style={[styles.sectionLabel, isRtl && styles.rtl]}>
                   {t.common.voteForBest}
                 </Text>
-                {answers.filter((a) => !hiddenAnswerIds.has(a.id)).map((a) => {
+                {answers.filter((a) => !hiddenAnswerIds.has(a.id) && (!a.userId || !blockedUserIds.has(a.userId))).map((a) => {
                   const m = STYLE_META.find((s) => s.key === a.style)!;
                   const isVoted = voted === a.id;
                   return (
@@ -1944,7 +1950,7 @@ export default function HomeScreen() {
                 )}
 
                 <Text style={[styles.sectionLabel, isRtl && styles.rtl]}>{t.solo.bestAnswer}</Text>
-                {winner && !hiddenAnswerIds.has(winner.id) && (
+                {winner && !hiddenAnswerIds.has(winner.id) && (!winner.userId || !blockedUserIds.has(winner.userId)) && (
                   <View style={styles.winnerCard}>
                     <View style={styles.winnerGlow} />
                     {(() => {
@@ -1971,6 +1977,13 @@ export default function HomeScreen() {
                               </TouchableOpacity>
                             )}
                           </View>
+                          {isRealAnswerId(winner.id) && (
+                            <CommentSection
+                              answerId={winner.id}
+                              isRtl={isRtl}
+                              onBlocked={(uid) => setBlockedUserIds((prev) => new Set(prev).add(uid))}
+                            />
+                          )}
                         </>
                       );
                     })()}
@@ -1986,7 +1999,7 @@ export default function HomeScreen() {
                 <Text style={[styles.sectionLabel, { marginTop: Spacing.lg }, isRtl && styles.rtl]}>
                   {t.solo.allResults}
                 </Text>
-                {[...answers].sort((a, b) => b.votes - a.votes).filter((a) => !hiddenAnswerIds.has(a.id)).map((a, i) => {
+                {[...answers].sort((a, b) => b.votes - a.votes).filter((a) => !hiddenAnswerIds.has(a.id) && (!a.userId || !blockedUserIds.has(a.userId))).map((a, i) => {
                   const m = STYLE_META.find((s) => s.key === a.style)!;
                   const total = answers.reduce((sum, x) => sum + x.votes, 0);
                   const pct = total > 0 ? Math.round((a.votes / total) * 100) : 0;
@@ -2043,6 +2056,13 @@ export default function HomeScreen() {
                             </TouchableOpacity>
                           )}
                         </View>
+                        {isRealAnswerId(a.id) && (
+                          <CommentSection
+                            answerId={a.id}
+                            isRtl={isRtl}
+                            onBlocked={(uid) => setBlockedUserIds((prev) => new Set(prev).add(uid))}
+                          />
+                        )}
                       </View>
                     </View>
                   );

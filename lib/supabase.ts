@@ -148,6 +148,18 @@ export const auth = {
     return data;
   },
 
+  // "Benachrichtigungen bei Kommentaren & Reaktionen" toggle (profile.tsx)
+  // — a plain users table update under users_update_own (same RLS path as
+  // avatar_url below), read server-side by supabase/functions/
+  // notify-engagement/index.ts before sending a push. See
+  // supabase/sql/notify_engagement.sql.
+  setNotifyOnEngagement: async (enabled: boolean): Promise<void> => {
+    const { data: { user } } = await supabase.auth.getUser();
+    if (!user) throw new Error("Must be signed in");
+    const { error } = await supabase.from("users").update({ notify_on_engagement: enabled }).eq("id", user.id);
+    if (error) throw error;
+  },
+
   // Uploads a profile photo to the fixed path "<userId>/avatar.jpg" in the
   // "avatars" bucket (see supabase/sql/avatars_storage.sql) and saves the
   // public URL to users.avatar_url. `base64` must come from
@@ -191,6 +203,50 @@ export const auth = {
     if (!res.ok) {
       const err = await res.json().catch(() => ({}));
       throw new Error(err.error ?? "Failed to delete account");
+    }
+  },
+};
+
+// ── USERS (blocking) ────────────────────────────────────────────
+// See supabase/sql/comments.sql section 3 — one-directional mute, RLS-
+// scoped to the caller's own rows, so both of these are plain table
+// reads/writes, no RPC needed (same shape as social.followUser/
+// getFollowingAmong).
+export const users = {
+  block: async (userId: string): Promise<void> => {
+    const { data: { user } } = await supabase.auth.getUser();
+    if (!user) throw new Error("Must be signed in to block");
+    const { error } = await supabase
+      .from("blocked_users")
+      .insert({ blocker_user_id: user.id, blocked_user_id: userId });
+    if (error) {
+      if (error.code === "23505") return; // already blocked — nothing more to do
+      throw error;
+    }
+  },
+
+  // Every user id the signed-in caller has blocked — empty set for guests.
+  // Used client-side to filter blocked users' content out of
+  // answers.getForQuestion/getRecent below, which are plain PostgREST
+  // reads (not RPCs), so there's no server-side query to add the exclusion
+  // to the way get_feed's redefinition in comments.sql does it for Feed.
+  // Never throws — both callers are on the hot path for every answer list
+  // in the app (including Party's per-poll refetch), so a failure here
+  // (e.g. supabase/sql/comments.sql hasn't been run yet and blocked_users
+  // doesn't exist) degrades to "no blocking applied" rather than breaking
+  // answer loading entirely.
+  getBlockedIds: async (): Promise<Set<string>> => {
+    try {
+      const { data: { user } } = await supabase.auth.getUser();
+      if (!user) return new Set();
+      const { data, error } = await supabase
+        .from("blocked_users")
+        .select("blocked_user_id")
+        .eq("blocker_user_id", user.id);
+      if (error) throw error;
+      return new Set((data ?? []).map((r) => r.blocked_user_id));
+    } catch {
+      return new Set();
     }
   },
 };
@@ -375,7 +431,13 @@ export const answers = {
     const { data, error } = await query;
     if (error) throw error;
     console.log(`[answers.getForQuestion] question_id=${question_id}${room_id ? ` room_id=${room_id}` : ""} -> ${data?.length ?? 0} answers`);
-    return data;
+    // Client-side exclusion (not a query filter — user_id is nullable for
+    // guest answers, and PostgREST's `not user_id in (...)` treats a null
+    // column as unknown/excluded rather than kept, which would wrongly
+    // hide every guest answer) — same reasoning as getRecent below. Also
+    // covers Party voting, which reuses this same function.
+    const blockedIds = await users.getBlockedIds();
+    return blockedIds.size === 0 ? data : (data ?? []).filter((a: any) => !a.user_id || !blockedIds.has(a.user_id));
   },
 
   // 5 most recent answers for the daily question, excluding the answer the
@@ -398,7 +460,10 @@ export const answers = {
 
     const { data, error } = await query;
     if (error) throw error;
-    return data;
+    // See the matching comment in getForQuestion above — client-side, not
+    // a query filter, so guest (null user_id) answers are never dropped.
+    const blockedIds = await users.getBlockedIds();
+    return blockedIds.size === 0 ? data : (data ?? []).filter((a: any) => !a.user_id || !blockedIds.has(a.user_id));
   },
 
   // Last N public answers by a user, newest first, with the question text
@@ -1213,6 +1278,37 @@ export const pushTokens = {
   },
 };
 
+// ── ENGAGEMENT NOTIFICATIONS ─────────────────────────────────────
+// Fire-and-forget nudge to an answer's author — see
+// supabase/functions/notify-engagement/index.ts. components/
+// CommentSection.tsx and components/ReactionBar.tsx call this right after
+// their own action succeeds; it must never throw or these would start
+// failing/blocking the comment/reaction itself over a push hiccup.
+export const engagement = {
+  notify: async (answerId: string, type: "comment" | "reaction"): Promise<void> => {
+    try {
+      const session = await supabase.auth.getSession();
+      const token = session.data.session?.access_token;
+      // Both callers require auth already (post_comment/toggle_reaction),
+      // so this is never expected to be null — bail quietly if it somehow
+      // is, rather than sending an unauthenticated request that'll 401.
+      if (!token) return;
+      const url = `${SUPABASE_URL}/functions/v1/notify-engagement`;
+      await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        // user_id is informational only — the edge function derives the
+        // real actor from this same bearer token server-side and ignores
+        // this field for anything security-relevant (self-notification
+        // check, username lookup).
+        body: JSON.stringify({ answer_id: answerId, user_id: session.data.session?.user?.id ?? null, type }),
+      });
+    } catch (err) {
+      console.error("[engagement.notify] failed (non-fatal):", err);
+    }
+  },
+};
+
 // ── REACTIONS ────────────────────────────────────────────────
 // Fixed 5-emoji set, no free text — see supabase/sql/reactions.sql.
 // components/ReactionBar.tsx is the only UI that calls these.
@@ -1249,6 +1345,52 @@ export const reports = {
   submit: async (answerId: string, reason: ReportReason, note?: string): Promise<void> => {
     const { error } = await supabase.rpc("report_answer", {
       p_answer_id: answerId,
+      p_reason: reason,
+      p_note: note?.trim() || null,
+    });
+    if (error) throw error;
+  },
+};
+
+// ── COMMENTS ─────────────────────────────────────────────────────
+// Comment thread under an answer — components/CommentSection.tsx is the
+// only UI that calls these. See supabase/sql/comments.sql.
+export interface CommentRow {
+  id: string;
+  user_id: string | null;
+  guest_name: string | null;
+  username: string | null;
+  avatar_url: string | null;
+  text: string;
+  created_at: string;
+  is_own: boolean;
+}
+
+export const comments = {
+  // post_comment enforces the 300-char limit, the profanity filter, and
+  // rate limiting server-side (comments.sql) — this can throw for any of
+  // those, not just a network failure; the caller shows the error message.
+  post: async (answerId: string, text: string): Promise<{ id: string; created_at: string }> => {
+    const { data, error } = await supabase.rpc("post_comment", { p_answer_id: answerId, p_text: text });
+    if (error) throw error;
+    const row = (data as { id: string; created_at: string }[] | null)?.[0];
+    if (!row) throw new Error("post_comment returned no row");
+    return row;
+  },
+
+  // Already excludes flagged comments and anyone the caller has blocked —
+  // see get_comments_for_answer in comments.sql.
+  getForAnswer: async (answerId: string): Promise<CommentRow[]> => {
+    const { data, error } = await supabase.rpc("get_comments_for_answer", { p_answer_id: answerId });
+    if (error) throw error;
+    return (data ?? []) as CommentRow[];
+  },
+
+  // report_comment treats a repeat report from the same user on the same
+  // comment as a graceful no-op, same as reports.submit above.
+  reportComment: async (commentId: string, reason: ReportReason, note?: string): Promise<void> => {
+    const { error } = await supabase.rpc("report_comment", {
+      p_comment_id: commentId,
       p_reason: reason,
       p_note: note?.trim() || null,
     });

@@ -10,6 +10,7 @@ import { flexRow } from "../../lib/rtl";
 import { Avatar } from "../../components/Avatar";
 import { ReactionBar } from "../../components/ReactionBar";
 import { ReportModal } from "../../components/ReportModal";
+import { CommentSection } from "../../components/CommentSection";
 
 const STYLE_EMOJI: Record<StyleKey, string> = { funny: "😂", honest: "💙", brave: "🔥", empathy: "🤝" };
 
@@ -43,6 +44,12 @@ export default function FeedScreen() {
   // kicks in at report_count >= 3 — see supabase/sql/reports.sql).
   const [reportingId, setReportingId] = useState<string | null>(null);
   const [hiddenIds, setHiddenIds] = useState<Set<string>>(new Set());
+  // Blocking a comment's author (CommentSection's onBlocked) drops every
+  // entry by that user from this list immediately, not just their
+  // comments — social.getFeed already excludes them server-side on the
+  // NEXT fetch (see get_feed's redefinition in comments.sql), this is only
+  // for what's already rendered in the current session.
+  const [blockedUserIds, setBlockedUserIds] = useState<Set<string>>(new Set());
 
   useEffect(() => {
     let cancelled = false;
@@ -108,13 +115,13 @@ export default function FeedScreen() {
           </TouchableOpacity>
         </View>
 
-        {entries.filter((e) => !hiddenIds.has(e.id)).length === 0 ? (
+        {entries.filter((e) => !hiddenIds.has(e.id) && (!e.userId || !blockedUserIds.has(e.userId))).length === 0 ? (
           <View style={styles.emptyCard}>
             <Text style={styles.emptyIcon}>👥</Text>
             <Text style={[styles.emptyTxt, isRtl && styles.rtl]}>{t.feed.empty}</Text>
           </View>
         ) : (
-          entries.filter((e) => !hiddenIds.has(e.id)).map((entry) => {
+          entries.filter((e) => !hiddenIds.has(e.id) && (!e.userId || !blockedUserIds.has(e.userId))).map((entry) => {
             const meta = entry.style && (entry.style as StyleKey) in StyleColors
               ? { emoji: STYLE_EMOJI[entry.style as StyleKey], color: StyleColors[entry.style as StyleKey] }
               : { emoji: "💭", color: Colors.muted };
@@ -168,6 +175,11 @@ export default function FeedScreen() {
                 </View>
 
                 <ReactionBar answerId={entry.id} isRtl={isRtl} />
+                <CommentSection
+                  answerId={entry.id}
+                  isRtl={isRtl}
+                  onBlocked={(uid) => setBlockedUserIds((prev) => new Set(prev).add(uid))}
+                />
               </View>
             );
           })

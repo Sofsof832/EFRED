@@ -51,6 +51,11 @@ interface UserProfile {
   streak_days?:  number;
   total_answers?: number;
   total_wins?:   number;
+  // Defaults true server-side (supabase/sql/notify_engagement.sql) — the
+  // `?? true` at the read site below covers a profile row fetched before
+  // that column existed, same reasoning as the edge function's own
+  // fail-open check.
+  notify_on_engagement?: boolean;
 }
 
 // ── Component ──────────────────────────────────────────────────
@@ -101,6 +106,23 @@ export default function ProfileScreen() {
       console.error("[Profile] toggle daily reminder failed:", err);
     } finally {
       setReminderToggleBusy(false);
+    }
+  };
+
+  // ── Settings: comment/reaction push notifications toggle (default ON
+  // server-side — see supabase/sql/notify_engagement.sql) ──
+  const [engagementToggleBusy, setEngagementToggleBusy] = useState(false);
+  const handleToggleEngagementNotify = async (value: boolean) => {
+    const previous = profile?.notify_on_engagement ?? true;
+    setEngagementToggleBusy(true);
+    setProfile((prev) => (prev ? { ...prev, notify_on_engagement: value } : prev));
+    try {
+      await auth.setNotifyOnEngagement(value);
+    } catch (err) {
+      console.error("[Profile] toggle engagement notifications failed:", err);
+      setProfile((prev) => (prev ? { ...prev, notify_on_engagement: previous } : prev));
+    } finally {
+      setEngagementToggleBusy(false);
     }
   };
 
@@ -679,6 +701,25 @@ export default function ProfileScreen() {
               <Switch
                 value={dailyReminderEnabled}
                 onValueChange={handleToggleReminder}
+                trackColor={{ false: Colors.border, true: Colors.accent }}
+                thumbColor="#fff"
+              />
+            )}
+          </View>
+        </View>
+
+        <View style={styles.settingsCard}>
+          <View style={[styles.settingsRow, flexRow(isRtl)]}>
+            <View style={styles.settingsTextWrap}>
+              <Text style={[styles.settingsLabel, isRtl && styles.rtl]}>{t.notifications.engagementSettingsLabel}</Text>
+              <Text style={[styles.settingsHint, isRtl && styles.rtl]}>{t.notifications.engagementSettingsHint}</Text>
+            </View>
+            {engagementToggleBusy ? (
+              <ActivityIndicator size="small" color={Colors.accent} />
+            ) : (
+              <Switch
+                value={profile?.notify_on_engagement ?? true}
+                onValueChange={handleToggleEngagementNotify}
                 trackColor={{ false: Colors.border, true: Colors.accent }}
                 thumbColor="#fff"
               />
