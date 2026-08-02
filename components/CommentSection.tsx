@@ -53,9 +53,17 @@ interface CommentSectionProps {
   // player has to tap again themselves. Feed/Heute never pass this —
   // every thread there still starts collapsed, unchanged.
   startExpanded?: boolean;
+  // app/(tabs)/profile.tsx (own profile) passes true on every answer
+  // shown there — every one of them is the signed-in player's own, and
+  // commenting on your own answer isn't a supported action. Hides the
+  // input row + char counter, leaving the thread itself (and the
+  // report/block menu on other people's comments) untouched. Default
+  // false everywhere else, notably app/player/[id].tsx's public profile
+  // — that's the actual "leave a comment on someone else's answer" flow.
+  readOnly?: boolean;
 }
 
-export function CommentSection({ answerId, isRtl, onBlocked, startExpanded }: CommentSectionProps) {
+export function CommentSection({ answerId, isRtl, onBlocked, startExpanded, readOnly }: CommentSectionProps) {
   const { lang } = useLangStore();
   const t = translations[lang];
   const currentUser = useAuthStore((s) => s.user);
@@ -218,7 +226,7 @@ export function CommentSection({ answerId, isRtl, onBlocked, startExpanded }: Co
             })
           )}
 
-          {currentUser && (
+          {currentUser && !readOnly && (
             <View style={[styles.inputRow, flexRow(isRtl)]}>
               <TextInput
                 style={[styles.input, isRtl && styles.rtl]}
@@ -241,7 +249,7 @@ export function CommentSection({ answerId, isRtl, onBlocked, startExpanded }: Co
               </TouchableOpacity>
             </View>
           )}
-          {currentUser && (
+          {currentUser && !readOnly && (
             <Text style={styles.charCounter}>{t.comments.charCounter(input.length, MAX_LEN)}</Text>
           )}
         </View>

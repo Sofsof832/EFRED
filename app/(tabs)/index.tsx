@@ -1970,20 +1970,27 @@ export default function HomeScreen() {
             )}
 
             {/* ── Skip: style/answering only, subtle secondary style — not
-                as prominent as the submit button. Hidden (not just
-                disabled) once today's one skip is used. !!supaQuestion
+                as prominent as the submit button. Stays visible (disabled,
+                grayed) once today's one skip is used instead of
+                disappearing — otherwise Q2/Q3 look like skipping was
+                never an option at all, when it's really just a 1/day cap
+                already spent on an earlier question. !!supaQuestion
                 guards against the cold-start window where `phase` is
                 already its initial "style" but the daily question hasn't
                 resolved yet — without it, a tap there would record a skip
                 against effectiveQuestionId === "" and burn the day's only
                 skip on nothing. ── */}
-            {(phase === "style" || phase === "answering") && !!supaQuestion && canSkipToday() && (
+            {(phase === "style" || phase === "answering") && !!supaQuestion && (
               <TouchableOpacity
-                style={styles.skipDailyBtn}
+                style={[styles.skipDailyBtn, !canSkipToday() && styles.skipDailyBtnDisabled]}
                 onPress={handleSkipQuestion}
                 activeOpacity={0.7}
+                disabled={!canSkipToday()}
+                accessibilityLabel={canSkipToday() ? t.home.skipQuestionBtn : t.home.skipUsedHint}
               >
-                <Text style={styles.skipDailyTxt}>{t.home.skipQuestionBtn}</Text>
+                <Text style={styles.skipDailyTxt}>
+                  {canSkipToday() ? t.home.skipQuestionBtn : t.home.skipUsedHint}
+                </Text>
               </TouchableOpacity>
             )}
 
@@ -3011,6 +3018,7 @@ const styles = StyleSheet.create({
     paddingVertical: 7,
     marginTop: Spacing.sm,
   },
+  skipDailyBtnDisabled: { opacity: 0.4 },
   skipDailyTxt: { ...Typography.caption, color: Colors.muted, fontWeight: "600" },
 
   skipToastPosition: { position: "absolute", alignSelf: "center" },

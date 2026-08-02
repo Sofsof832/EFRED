@@ -939,7 +939,10 @@ export default function ProfileScreen() {
                     anyway for the same footer shape as feed.tsx/index.tsx's
                     answer cards. */}
                 <ReactionBar answerId={entry.id} isRtl={isRtl} isOwn />
-                <CommentSection answerId={entry.id} isRtl={isRtl} startExpanded={false} />
+                {/* Every answer on this screen is the signed-in player's
+                    own — readOnly hides the input, they can still read
+                    what others left. */}
+                <CommentSection answerId={entry.id} isRtl={isRtl} startExpanded={false} readOnly />
               </View>
             );
           })

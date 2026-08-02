@@ -57,6 +57,11 @@ export interface Translations {
     dailyDoneMsg: string;
     skipQuestionBtn: string;
     skippedToast: string;
+    // Shown on the skip button once today's one skip is already used —
+    // the button stays visible (disabled) rather than disappearing, so
+    // Q2/Q3 don't look like skipping was never an option. See
+    // handleSkipQuestion / canSkipToday in app/(tabs)/index.tsx.
+    skipUsedHint: string;
   };
   progress: {
     xpGained: (n: number) => string;
@@ -628,6 +633,7 @@ export const translations: Record<Lang, Translations> = {
       dailyDoneMsg: "Das war's für heute! 🌍 Komm morgen wieder für 3 neue Fragen.",
       skipQuestionBtn: "Überspringen ⏭️",
       skippedToast: "Übersprungen",
+      skipUsedHint: "Heute bereits übersprungen",
     },
     progress: {
       xpGained:                (n) => `+${n} XP`,
@@ -1195,6 +1201,7 @@ export const translations: Record<Lang, Translations> = {
       dailyDoneMsg: "هذا كل شيء لليوم! 🌍 عد غداً لـ 3 أسئلة جديدة.",
       skipQuestionBtn: "تخطي ⏭️",
       skippedToast: "تم التخطي",
+      skipUsedHint: "لقد استخدمت التخطي اليوم بالفعل",
     },
     progress: {
       xpGained:                (n) => `+${n} نقطة خبرة`,
@@ -1762,6 +1769,7 @@ export const translations: Record<Lang, Translations> = {
       dailyDoneMsg: "That's it for today! 🌍 Come back tomorrow for 3 new questions.",
       skipQuestionBtn: "Skip ⏭️",
       skippedToast: "Skipped",
+      skipUsedHint: "Already skipped today",
     },
     progress: {
       xpGained:                (n) => `+${n} XP`,

@@ -8,6 +8,7 @@ import { useLangStore, useAuthStore } from "../../store";
 import { translations } from "../../lib/i18n";
 import { flexRow } from "../../lib/rtl";
 import { Avatar } from "../../components/Avatar";
+import { CommentSection } from "../../components/CommentSection";
 import { Companion, CompanionEgg } from "../../components/Companion";
 import { companionForStyle, stageForStyleCount, dominantStyleFromCounts } from "../../lib/companions";
 import { rankForLevel } from "../../lib/ranks";
@@ -342,6 +343,11 @@ export default function PlayerProfileScreen() {
                     <Text style={styles.historyDate}>{dateLabel}</Text>
                   </View>
                 </View>
+
+                {/* Main use case for this screen: visiting someone else's
+                    profile and leaving a comment on their answer —
+                    readOnly stays false (the default) here. */}
+                <CommentSection answerId={entry.id} isRtl={isRtl} startExpanded={false} readOnly={false} />
               </View>
             );
           })
