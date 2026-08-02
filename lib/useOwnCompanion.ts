@@ -19,7 +19,7 @@
 // counts (a) for guests, who have no user.id to fetch against, and (b)
 // while the DB fetch is still in flight, so there's no egg-flash on every
 // mount for a player who already has local history.
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useAuthStore } from "../store";
 import { answers as answersApi } from "./supabase";
 import type { StyleKey } from "../constants/design";
@@ -35,9 +35,15 @@ export function useOwnCompanion(): {
   companion: CompanionDef | null;
   companionStage: CompanionStage;
   styleCounts: Partial<Record<StyleKey, number>>;
+  refetch: () => void;
 } {
   const userId = useAuthStore((s) => s.user?.id ?? null);
   const answerHistory = useAuthStore((s) => s.answerHistory);
+  // Bumped by refetch() to force the DB-counts effect below to re-run
+  // without changing userId — e.g. pull-to-refresh on a screen that
+  // already rendered this hook's data once.
+  const [refreshNonce, setRefreshNonce] = useState(0);
+  const refetch = useCallback(() => setRefreshNonce((n) => n + 1), []);
 
   const localCounts = useMemo(() => {
     const c: Partial<Record<StyleKey, number>> = {};
@@ -65,7 +71,7 @@ export function useOwnCompanion(): {
       }
     })();
     return () => { cancelled = true; };
-  }, [userId]);
+  }, [userId, refreshNonce]);
 
   // DB counts once loaded (they're the authoritative, all-time count) —
   // local counts only as a guest fallback or while the DB fetch is still
@@ -77,5 +83,5 @@ export function useOwnCompanion(): {
   const companion = dominantStyle ? companionForStyle(dominantStyle) : null;
   const companionStage = stageForStyleCount(dominantStyle ? counts[dominantStyle] ?? 0 : 0);
 
-  return { companion, companionStage, styleCounts: counts };
+  return { companion, companionStage, styleCounts: counts, refetch };
 }

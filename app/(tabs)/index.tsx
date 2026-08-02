@@ -11,6 +11,7 @@ import {
   KeyboardAvoidingView,
   Platform,
   ActivityIndicator,
+  RefreshControl,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
@@ -27,7 +28,9 @@ import { supabase, auth, questions as questionsApi, answers as answersApi, stats
 import { Avatar } from "../../components/Avatar";
 import { ComboBadge } from "../../components/ComboBadge";
 import { Companion, CompanionEgg, type CompanionHandle } from "../../components/Companion";
+import { CompanionShowcase } from "../../components/CompanionShowcase";
 import { useOwnCompanion } from "../../lib/useOwnCompanion";
+import { nextStyleCountThreshold } from "../../lib/companions";
 import ViewShot from "react-native-view-shot";
 import { ShareCard } from "../../components/ShareCard";
 import {
@@ -165,7 +168,20 @@ export default function HomeScreen() {
   // pendingWin/pendingEvolution flags) since the reaction moment below
   // needs its ref the instant the player submits, not on some later
   // profile visit. Also reused as the share card's corner mascot.
-  const { companion, companionStage } = useOwnCompanion();
+  const { companion, companionStage, styleCounts, refetch: refetchCompanion } = useOwnCompanion();
+  // For the bottom companion-progress row's summary line — same
+  // count/threshold pair components/CompanionShowcase.tsx uses for its own
+  // per-companion progress label.
+  const companionCount = companion ? styleCounts[companion.style] ?? 0 : 0;
+  const companionNextThreshold = nextStyleCountThreshold(companionCount);
+  const [showcaseVisible, setShowcaseVisible] = useState(false);
+
+  // ── Pull-to-refresh ──
+  const [refreshing, setRefreshing] = useState(false);
+  // Bumped on every pull-to-refresh to force-remount TimeCapsuleCard/
+  // JourneyCard below (each self-fetches via its own useFocusEffect keyed
+  // on user id, with no refetch prop of its own) — see handleRefresh.
+  const [refreshKey, setRefreshKey] = useState(0);
 
   // ── Post-answer reaction overlay: brief celebratory moment, ~2s total
   // (200ms in + 1500ms hold + 300ms out), then falls through to whatever
@@ -262,17 +278,19 @@ export default function HomeScreen() {
     question_text_en: string | null;
   } | null>(null);
 
+  const fetchAnswerOfTheDay = async (isCancelled: () => boolean = () => false) => {
+    try {
+      const row = await questionsApi.getAnswerOfTheDay();
+      if (!isCancelled()) setAnswerOfTheDay(row);
+    } catch (err) {
+      console.error("[Home] answer of the day fetch failed:", err);
+      if (!isCancelled()) setAnswerOfTheDay(null);
+    }
+  };
+
   useEffect(() => {
     let cancelled = false;
-    (async () => {
-      try {
-        const row = await questionsApi.getAnswerOfTheDay();
-        if (!cancelled) setAnswerOfTheDay(row);
-      } catch (err) {
-        console.error("[Home] answer of the day fetch failed:", err);
-        if (!cancelled) setAnswerOfTheDay(null);
-      }
-    })();
+    fetchAnswerOfTheDay(() => cancelled);
     return () => { cancelled = true; };
   }, []);
 
@@ -599,16 +617,18 @@ export default function HomeScreen() {
   }, []);
 
   // ── World Pulse Teaser count — today's total_answers, best-effort ──
+  const fetchTodayAnswerCount = async (isCancelled: () => boolean = () => false) => {
+    try {
+      const row = await statsApi.getToday();
+      if (!isCancelled()) setTodayAnswerCount(row?.total_answers ?? null);
+    } catch {
+      if (!isCancelled()) setTodayAnswerCount(null);
+    }
+  };
+
   useEffect(() => {
     let cancelled = false;
-    (async () => {
-      try {
-        const row = await statsApi.getToday();
-        if (!cancelled) setTodayAnswerCount(row?.total_answers ?? null);
-      } catch {
-        if (!cancelled) setTodayAnswerCount(null);
-      }
-    })();
+    fetchTodayAnswerCount(() => cancelled);
     return () => { cancelled = true; };
   }, []);
 
@@ -654,13 +674,10 @@ export default function HomeScreen() {
   // dailyNotConfigured) instead of ever substituting a random question.
   // Fetches once per mount (not per lang switch — pickQuestionText
   // re-derives the display text from the same row instead of re-fetching).
-  useEffect(() => {
-    let cancelled = false;
-    (async () => {
-      setQuestionLoading(true);
+  const fetchDailyQuestions = async (isCancelled: () => boolean = () => false) => {
       try {
         const dailyRows = await questionsApi.getDaily();
-        if (cancelled) return;
+        if (isCancelled()) return;
         if (dailyRows.length === 3) {
           // Resume at the first not-yet-answered slot (e.g. the player
           // answered question 1 earlier today, closed the app, and is
@@ -710,7 +727,7 @@ export default function HomeScreen() {
               if (i === startIndex || !answeredIds.includes(r.id)) return;
               answersApi.getOwnForQuestion(r.id, userId)
                 .then((row) => {
-                  if (cancelled || !row) return;
+                  if (isCancelled() || !row) return;
                   setDailyAnswers((prev) => (
                     prev[r.id] ? prev : { ...prev, [r.id]: { answerText: row.text, style: (row.style ?? "honest") as Style } }
                   ));
@@ -729,10 +746,16 @@ export default function HomeScreen() {
         }
       } catch (err) {
         console.error("[Home] daily questions fetch failed:", err);
-        if (!cancelled) { setDailyQuestions([]); setSupaQuestion(null); }
-      } finally {
-        if (!cancelled) setQuestionLoading(false);
+        if (!isCancelled()) { setDailyQuestions([]); setSupaQuestion(null); }
       }
+  };
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      setQuestionLoading(true);
+      await fetchDailyQuestions(() => cancelled);
+      if (!cancelled) setQuestionLoading(false);
     })();
     return () => { cancelled = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -863,6 +886,34 @@ export default function HomeScreen() {
       });
     } finally {
       setFollowBusyId(null);
+    }
+  };
+
+  // ── Pull-to-refresh: re-fetches "Antwort des Tages", the world-pulse
+  // teaser count, and this screen's companion — always safe regardless of
+  // phase. The daily-questions resume flow (fetchDailyQuestions) is only
+  // re-run outside style/answering: re-deriving it mid-answer could yank
+  // the question out from under a typed-but-unsubmitted answer and reset
+  // the timer. TimeCapsuleCard/JourneyCard self-fetch on focus and expose
+  // no refetch of their own, so refreshKey force-remounts them instead.
+  const handleRefresh = async () => {
+    setRefreshing(true);
+    try {
+      const tasks: Promise<unknown>[] = [fetchAnswerOfTheDay(), fetchTodayAnswerCount()];
+      // Today's 3 daily questions are fixed once the admin confirms them —
+      // the only thing a refresh can legitimately change is "not confirmed
+      // yet." Re-running fetchDailyQuestions once dailyQuestions is already
+      // populated would re-run its resume-index logic (setDailyIndex/
+      // setSupaQuestion/enterQuestion) and could teleport the player to a
+      // different daily question out from under whatever phase they're in.
+      if (dailyQuestions.length === 0) {
+        tasks.push(fetchDailyQuestions());
+      }
+      await Promise.all(tasks);
+      refetchCompanion();
+      setRefreshKey((k) => k + 1);
+    } finally {
+      setRefreshing(false);
     }
   };
 
@@ -1577,6 +1628,15 @@ export default function HomeScreen() {
           contentContainerStyle={[styles.content, { paddingTop: insets.top + 12 }]}
           showsVerticalScrollIndicator={false}
           keyboardShouldPersistTaps="handled"
+          refreshControl={
+            <RefreshControl
+              refreshing={refreshing}
+              onRefresh={handleRefresh}
+              tintColor={Colors.accent}
+              colors={[Colors.accent]}
+              progressBackgroundColor={Colors.surface}
+            />
+          }
         >
           {/* ── Top bar ─────────────────────────────────────── */}
           <View style={[styles.topBar, flexRow(isRtl)]}>
@@ -1629,43 +1689,6 @@ export default function HomeScreen() {
               {t.home.slogan}
             </Animated.Text>
             <Animated.View style={[styles.sloganDivider, { backgroundColor: accentColorHex, transform: [{ scaleX: dividerScale }] }]} />
-
-            {/* ── Antwort des Tages: yesterday's top-voted answer ── */}
-            {answerOfTheDay && (() => {
-              const aotdQuestionText = lang === "AR"
-                ? answerOfTheDay.question_text_ar
-                : lang === "EN"
-                ? (answerOfTheDay.question_text_en ?? answerOfTheDay.question_text_de)
-                : answerOfTheDay.question_text_de;
-              const m = STYLE_META.find((s) => s.key === answerOfTheDay.style);
-              return (
-                <View style={styles.aotdCard}>
-                  <Text style={[styles.aotdTitle, isRtl && styles.centerRtl]}>{t.answerOfTheDay.title}</Text>
-                  <Text style={[styles.aotdSubtitle, isRtl && styles.centerRtl]}>{t.answerOfTheDay.subtitle}</Text>
-                  <Text style={[styles.aotdQuestion, isRtl && styles.rtl]} numberOfLines={2}>{aotdQuestionText}</Text>
-
-                  {m && (
-                    <View style={[styles.styleBadge, { backgroundColor: m.color + "22", alignSelf: isRtl ? "flex-end" : "flex-start" }]}>
-                      <Text style={styles.styleBadgeEmoji}>{m.emoji}</Text>
-                      <Text style={[styles.styleBadgeTxt, { color: m.color }]}>{t.common.styles[m.key]}</Text>
-                    </View>
-                  )}
-                  <Text style={[styles.aotdAnswerTxt, isRtl && styles.rtl]}>{answerOfTheDay.answer_text}</Text>
-
-                  <View style={[styles.aotdAuthorRow, flexRow(isRtl)]}>
-                    <Avatar uri={answerOfTheDay.avatar_url} label={answerOfTheDay.username ?? t.party.guestLabel} size={22} />
-                    <Text style={styles.aotdAuthor} numberOfLines={1}>@{answerOfTheDay.username ?? t.party.guestLabel}</Text>
-                    <Text style={styles.aotdVotes}>❤️ {answerOfTheDay.vote_count}</Text>
-                  </View>
-
-                  <ReactionBar
-                    answerId={answerOfTheDay.answer_id}
-                    isRtl={isRtl}
-                    isOwn={answerOfTheDay.user_id != null && answerOfTheDay.user_id === currentUser?.id}
-                  />
-                </View>
-              );
-            })()}
 
             {dailyNotConfigured ? (
               <View style={styles.comingSoonCard}>
@@ -2260,11 +2283,83 @@ export default function HomeScreen() {
               </>
             )}
 
-            <TimeCapsuleCard lang={lang} />
+            {/* ── Mehr entdecken: Zeitkapsel / Reisen compact tiles ──── */}
+            <View style={styles.discoverSection}>
+              <Text style={[styles.sectionLabel, isRtl && styles.rtl]}>{t.home.discoverSectionTitle}</Text>
+              <View style={[styles.discoverTileRow, flexRow(isRtl)]}>
+                <TimeCapsuleCard lang={lang} key={`tc-${refreshKey}`} />
+                <JourneyCard lang={lang} key={`jc-${refreshKey}`} />
+              </View>
+            </View>
 
-            <JourneyCard lang={lang} />
+            {/* ── Community: yesterday's top-voted answer ──────────── */}
+            {answerOfTheDay && (() => {
+              const aotdQuestionText = lang === "AR"
+                ? answerOfTheDay.question_text_ar
+                : lang === "EN"
+                ? (answerOfTheDay.question_text_en ?? answerOfTheDay.question_text_de)
+                : answerOfTheDay.question_text_de;
+              const m = STYLE_META.find((s) => s.key === answerOfTheDay.style);
+              return (
+                <View style={styles.communitySection}>
+                  <Text style={[styles.sectionLabel, isRtl && styles.rtl]}>{t.home.communitySectionTitle}</Text>
+                  <View style={styles.aotdCard}>
+                    <Text style={[styles.aotdTitle, isRtl && styles.centerRtl]}>{t.answerOfTheDay.title}</Text>
+                    <Text style={[styles.aotdSubtitle, isRtl && styles.centerRtl]}>{t.answerOfTheDay.subtitle}</Text>
+                    <Text style={[styles.aotdQuestion, isRtl && styles.rtl]} numberOfLines={2}>{aotdQuestionText}</Text>
+
+                    {m && (
+                      <View style={[styles.styleBadge, { backgroundColor: m.color + "22", alignSelf: isRtl ? "flex-end" : "flex-start" }]}>
+                        <Text style={styles.styleBadgeEmoji}>{m.emoji}</Text>
+                        <Text style={[styles.styleBadgeTxt, { color: m.color }]}>{t.common.styles[m.key]}</Text>
+                      </View>
+                    )}
+                    <Text style={[styles.aotdAnswerTxt, isRtl && styles.rtl]}>{answerOfTheDay.answer_text}</Text>
+
+                    <View style={[styles.aotdAuthorRow, flexRow(isRtl)]}>
+                      <Avatar uri={answerOfTheDay.avatar_url} label={answerOfTheDay.username ?? t.party.guestLabel} size={22} />
+                      <Text style={styles.aotdAuthor} numberOfLines={1}>@{answerOfTheDay.username ?? t.party.guestLabel}</Text>
+                      <Text style={styles.aotdVotes}>❤️ {answerOfTheDay.vote_count}</Text>
+                    </View>
+
+                    <ReactionBar
+                      answerId={answerOfTheDay.answer_id}
+                      isRtl={isRtl}
+                      isOwn={answerOfTheDay.user_id != null && answerOfTheDay.user_id === currentUser?.id}
+                    />
+                  </View>
+                </View>
+              );
+            })()}
 
             <ProfileBanner lang={lang} />
+
+            {/* ── Companion progress: compact summary row ───────────── */}
+            <TouchableOpacity
+              style={[styles.companionRow, flexRow(isRtl)]}
+              onPress={() => setShowcaseVisible(true)}
+              activeOpacity={0.7}
+            >
+              {companion ? (
+                <Companion type={companion.id} stage={companionStage} size={32} />
+              ) : (
+                <CompanionEgg size={32} />
+              )}
+              <Text style={[styles.companionRowTxt, isRtl && styles.rtl]} numberOfLines={1}>
+                {companion
+                  ? (companionNextThreshold != null
+                    ? t.companion.progressLabel(companionCount, companionNextThreshold, companionStage + 1)
+                    : t.companion.maxStageLabel)
+                  : t.companion.eggHint}
+              </Text>
+              <Text style={styles.companionRowChevron}>{isRtl ? "‹" : "›"}</Text>
+            </TouchableOpacity>
+
+            <CompanionShowcase
+              visible={showcaseVisible}
+              onClose={() => setShowcaseVisible(false)}
+              lang={lang}
+            />
 
           </Animated.View>
         </ScrollView>
@@ -2911,6 +3006,30 @@ const styles = StyleSheet.create({
   // "opening outward," a fine stage-curtain substitute for a directional
   // wipe without needing transformOrigin.
   sloganDivider: { alignSelf: "center", width: 64, height: 2, borderRadius: 1, marginBottom: Spacing.lg },
+
+  // "Mehr entdecken" — compact Zeitkapsel/Reisen tiles side by side.
+  discoverSection: { marginBottom: Spacing.lg },
+  discoverTileRow: { gap: Spacing.sm },
+
+  // "Community" — wraps the "Antwort des Tages" card (moved here from
+  // just under the slogan, see the restructure note above).
+  communitySection: { marginBottom: Spacing.lg },
+
+  // Companion progress — compact single-line summary row at the very
+  // bottom of Heute, tappable to open the full CompanionShowcase.
+  companionRow: {
+    alignItems: "center",
+    gap: Spacing.sm,
+    backgroundColor: Colors.surface,
+    borderRadius: BorderRadius.lg,
+    borderWidth: 1,
+    borderColor: Colors.border,
+    paddingVertical: Spacing.sm,
+    paddingHorizontal: Spacing.md,
+    marginBottom: Spacing.lg,
+  },
+  companionRowTxt: { ...Typography.caption, color: Colors.sub, fontWeight: "600", flex: 1 },
+  companionRowChevron: { fontSize: 18, color: Colors.muted },
 
   // "Antwort des Tages" — yesterday's featured top-voted answer.
   aotdCard: {

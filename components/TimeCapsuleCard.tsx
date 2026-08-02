@@ -55,12 +55,7 @@ function formatDate(iso: string, lang: Lang): string {
   return new Date(iso).toLocaleDateString(locale, { day: "2-digit", month: "2-digit", year: "numeric" });
 }
 
-function daysLeft(iso: string): number {
-  const diffMs = new Date(iso).getTime() - Date.now();
-  return Math.max(1, Math.ceil(diffMs / 86_400_000));
-}
-
-// ── Root: fetches entries, picks which of the 3 card states to show ──
+// ── Root: fetches entries, picks which of the 3 tile states to show ──
 export function TimeCapsuleCard({ lang }: { lang: Lang }) {
   const t = translations[lang];
   const isRtl = lang === "AR";
@@ -143,26 +138,54 @@ export function TimeCapsuleCard({ lang }: { lang: Lang }) {
   const thisMonthEntry = readyEntry
     ? null
     : entries.find((e) => new Date(e.created_at) >= startOfMonth) ?? null;
-  const historyCount = entries.length;
 
   // This month's capsule already exists but is neither ready-to-reveal
   // nor still sealed — it was sealed AND fully revealed+reflected-on
   // earlier this same month. Nothing pending until next month; showing
-  // an empty card under the title would look broken, so hide the whole
+  // an empty tile under the label would look broken, so hide the whole
   // section instead.
   if (thisMonthEntry && !thisMonthEntry.is_sealed) return null;
 
-  return (
-    <View style={styles.wrap}>
-      <Text style={[styles.title, isRtl && styles.rtl]}>{t.timeCapsule.cardTitle}</Text>
+  // thisMonthEntry, if present here, is guaranteed sealed (the guard
+  // above already returned for the unsealed+non-ready case).
+  const isLocked = !!thisMonthEntry;
+  const statusText = readyEntry
+    ? t.timeCapsule.tileStatusReady
+    : isLocked
+    ? t.timeCapsule.tileStatusLocked
+    : t.timeCapsule.tileStatusWrite;
 
-      {readyEntry ? (
-        <ReadyCard lang={lang} glowAnim={glowAnim} onOpen={() => setRevealEntry(readyEntry)} />
-      ) : thisMonthEntry ? (
-        <LockedCard lang={lang} entry={thisMonthEntry} glowAnim={glowAnim} />
-      ) : (
-        <WritePromptCard lang={lang} historyCount={historyCount} onWrite={() => setWriteVisible(true)} />
-      )}
+  // Same priority as the old three-card layout: ready → open the reveal
+  // flow, free-this-month → open the write flow, locked → nothing to open
+  // yet (just the countdown-flavored status text).
+  const handlePress = () => {
+    if (readyEntry) setRevealEntry(readyEntry);
+    else if (!isLocked) setWriteVisible(true);
+  };
+
+  return (
+    <View style={styles.tileWrap}>
+      <TouchableOpacity
+        style={[styles.tile, isLocked && styles.tileLocked, !!readyEntry && styles.tileReady]}
+        onPress={handlePress}
+        activeOpacity={isLocked ? 1 : 0.85}
+      >
+        {(isLocked || readyEntry) && (
+          <Animated.View
+            pointerEvents="none"
+            style={[
+              styles.tileGlowBorder,
+              readyEntry ? styles.tileGlowBorderReady : styles.tileGlowBorderLocked,
+              { opacity: glowAnim },
+            ]}
+          />
+        )}
+        <Text style={styles.tileIcon}>⏳</Text>
+        <Text style={[styles.tileLabel, isRtl && styles.rtl]} numberOfLines={1}>{t.timeCapsule.tileLabel}</Text>
+        <Text style={[styles.tileStatus, !!readyEntry && styles.tileStatusReadyTxt, isRtl && styles.rtl]} numberOfLines={1}>
+          {statusText}
+        </Text>
+      </TouchableOpacity>
 
       <WriteModal
         visible={writeVisible}
@@ -178,56 +201,6 @@ export function TimeCapsuleCard({ lang }: { lang: Lang }) {
         onDone={() => { setRevealEntry(null); fetchEntries(); }}
       />
     </View>
-  );
-}
-
-// ── State 1: no pending capsule ──────────────────────────────────
-function WritePromptCard({ lang, historyCount, onWrite }: { lang: Lang; historyCount: number; onWrite: () => void }) {
-  const t = translations[lang];
-  const isRtl = lang === "AR";
-  return (
-    <View style={styles.promptCard}>
-      <Text style={styles.promptEmoji}>⏳</Text>
-      <Text style={[styles.promptMsg, isRtl && styles.rtl]}>{t.timeCapsule.writePromptMsg}</Text>
-      {historyCount > 0 && (
-        <Text style={[styles.historyMsg, isRtl && styles.rtl]}>{t.timeCapsule.historyCountMsg(historyCount)}</Text>
-      )}
-      <TouchableOpacity style={styles.writeBtn} onPress={onWrite} activeOpacity={0.85}>
-        <Text style={styles.writeBtnTxt}>{t.timeCapsule.writeBtn}</Text>
-      </TouchableOpacity>
-    </View>
-  );
-}
-
-// ── State 2: sealed, not yet ready ───────────────────────────────
-function LockedCard({ lang, entry, glowAnim }: { lang: Lang; entry: TimeCapsuleEntry; glowAnim: Animated.Value }) {
-  const t = translations[lang];
-  const isRtl = lang === "AR";
-  return (
-    <View style={styles.lockedCard}>
-      <Animated.View pointerEvents="none" style={[styles.lockedGlowBorder, { opacity: glowAnim }]} />
-      <View style={styles.lockedIconWrap}>
-        <Text style={styles.lockedEmoji}>🔒</Text>
-      </View>
-      <Text style={[styles.lockedTitle, isRtl && styles.rtl]}>{t.timeCapsule.lockedTitle(formatDate(entry.sealed_until, lang))}</Text>
-      <Text style={[styles.lockedDays, isRtl && styles.rtl]}>{t.timeCapsule.lockedDaysLeft(daysLeft(entry.sealed_until))}</Text>
-    </View>
-  );
-}
-
-// ── State 3: ready to reveal — the glowing card ──────────────────
-function ReadyCard({ lang, glowAnim, onOpen }: { lang: Lang; glowAnim: Animated.Value; onOpen: () => void }) {
-  const t = translations[lang];
-  const isRtl = lang === "AR";
-  return (
-    <TouchableOpacity style={styles.readyCard} onPress={onOpen} activeOpacity={0.88}>
-      <Animated.View pointerEvents="none" style={[styles.readyGlowBorder, { opacity: glowAnim }]} />
-      <Text style={styles.readyEmoji}>📬</Text>
-      <Text style={[styles.readyBadge, isRtl && styles.rtl]}>{t.timeCapsule.readyBadge}</Text>
-      <View style={styles.openBtn}>
-        <Text style={styles.openBtnTxt}>{t.timeCapsule.openBtn}</Text>
-      </View>
-    </TouchableOpacity>
   );
 }
 
@@ -536,91 +509,35 @@ function RevealModal({
 }
 
 const styles = StyleSheet.create({
-  wrap: { marginTop: Spacing.lg },
-  title: { ...Typography.h2, color: Colors.text, marginBottom: Spacing.sm },
   rtl: { textAlign: "right", writingDirection: "rtl" },
 
-  // ── Write prompt ──
-  promptCard: {
-    borderRadius: BorderRadius.xl,
+  // ── Compact "MEHR ENTDECKEN" tile — see app/(tabs)/index.tsx, which
+  // renders this side-by-side with JourneyCard's own tile. flex:1 so both
+  // share the row evenly. ──
+  tileWrap: { flex: 1 },
+  tile: {
+    flex: 1,
+    borderRadius: BorderRadius.lg,
     borderWidth: 1,
     borderColor: Colors.border,
     backgroundColor: Colors.surface,
-    padding: Spacing.lg,
-    alignItems: "center",
-    gap: Spacing.sm,
-  },
-  promptEmoji: { fontSize: 32 },
-  promptMsg: { ...Typography.body, color: Colors.sub, textAlign: "center" },
-  historyMsg: { ...Typography.caption, color: Colors.muted, textAlign: "center" },
-  writeBtn: {
-    marginTop: Spacing.xs,
-    backgroundColor: Colors.accent,
-    borderRadius: BorderRadius.lg,
-    paddingHorizontal: Spacing.lg,
-    paddingVertical: 12,
-  },
-  writeBtnTxt: { ...Typography.button, color: "#fff" },
-
-  // ── Locked / sealed (premium dark + amber) ──
-  lockedCard: {
-    borderRadius: BorderRadius.xl,
-    borderWidth: 1,
-    borderColor: "rgba(217,119,6,0.35)",
-    backgroundColor: "#181410",
-    padding: Spacing.lg,
+    paddingVertical: Spacing.md,
     alignItems: "center",
     gap: 4,
     overflow: "hidden",
   },
-  lockedGlowBorder: {
+  tileLocked: { borderColor: "rgba(217,119,6,0.35)", backgroundColor: "#181410" },
+  tileReady: { borderColor: Colors.amber, backgroundColor: "#221a0d" },
+  tileGlowBorder: {
     ...StyleSheet.absoluteFillObject,
-    borderRadius: BorderRadius.xl,
-    borderWidth: 1.5,
-    borderColor: Colors.amber,
-  },
-  lockedIconWrap: {
-    width: 48,
-    height: 48,
-    borderRadius: 24,
-    backgroundColor: Colors.amberDim,
-    borderWidth: 1,
-    borderColor: Colors.amber,
-    alignItems: "center",
-    justifyContent: "center",
-    marginBottom: 4,
-  },
-  lockedEmoji: { fontSize: 22 },
-  lockedTitle: { ...Typography.h3, color: Colors.text, textAlign: "center" },
-  lockedDays: { ...Typography.caption, color: Colors.amber, fontWeight: "700" },
-
-  // ── Ready to reveal (glowing) ──
-  readyCard: {
-    borderRadius: BorderRadius.xl,
-    borderWidth: 1,
-    borderColor: Colors.amber,
-    backgroundColor: "#221a0d",
-    padding: Spacing.lg,
-    alignItems: "center",
-    gap: 6,
-    overflow: "hidden",
-  },
-  readyGlowBorder: {
-    ...StyleSheet.absoluteFillObject,
-    borderRadius: BorderRadius.xl,
-    borderWidth: 2,
-    borderColor: Colors.amber,
-  },
-  readyEmoji: { fontSize: 32 },
-  readyBadge: { ...Typography.h3, color: Colors.text, textAlign: "center" },
-  openBtn: {
-    marginTop: Spacing.xs,
-    backgroundColor: Colors.amber,
     borderRadius: BorderRadius.lg,
-    paddingHorizontal: Spacing.lg,
-    paddingVertical: 10,
   },
-  openBtnTxt: { ...Typography.button, color: "#1A1305" },
+  tileGlowBorderLocked: { borderWidth: 1.5, borderColor: Colors.amber },
+  tileGlowBorderReady: { borderWidth: 2, borderColor: Colors.amber },
+  tileIcon: { fontSize: 22 },
+  tileLabel: { ...Typography.caption, color: Colors.sub, fontWeight: "700" },
+  tileStatus: { ...Typography.label, color: Colors.muted },
+  tileStatusReadyTxt: { color: Colors.amber, fontWeight: "700" },
 
   // ── Modals (shared) ──
   overlay: { flex: 1, backgroundColor: "rgba(0,0,0,0.75)", alignItems: "center", justifyContent: "center", padding: Spacing.lg },

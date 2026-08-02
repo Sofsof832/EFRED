@@ -6,28 +6,23 @@ import {
   TouchableOpacity,
   ScrollView,
   StyleSheet,
-  Animated,
   ActivityIndicator,
   KeyboardAvoidingView,
   Platform,
-  Alert,
-  Switch,
+  RefreshControl,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
 import * as ImagePicker from "expo-image-picker";
-import { Colors, Spacing, Typography, BorderRadius, type StyleKey } from "../../constants/design";
+import { Colors, Spacing, Typography, BorderRadius } from "../../constants/design";
 import { auth, supabase, social, answers as answersApi, journeys as journeysApi, type UserBadge } from "../../lib/supabase";
-import { useLangStore, useAuthStore, useProgressStore, useNotificationStore, useSoundStore, type User } from "../../store";
+import { useLangStore, useAuthStore, useProgressStore, type User } from "../../store";
 import { translations, LANGS, type Lang } from "../../lib/i18n";
 import { flexRow } from "../../lib/rtl";
-import { xpForLevel } from "../../lib/leveling";
 import { Avatar } from "../../components/Avatar";
-import { Companion, CompanionEgg, type CompanionHandle } from "../../components/Companion";
 import { CompanionShowcase } from "../../components/CompanionShowcase";
-import { useOwnCompanion } from "../../lib/useOwnCompanion";
+import { BadgesShowcase } from "../../components/BadgesShowcase";
 import { rankForLevel } from "../../lib/ranks";
-import { requestPermissionAndEnable, setDailyReminderEnabled } from "../../lib/notifications";
 import { showAlert } from "../../lib/alert";
 import { ReactionBar } from "../../components/ReactionBar";
 import { CommentSection } from "../../components/CommentSection";
@@ -83,70 +78,16 @@ export default function ProfileScreen() {
   const { lang, setLang } = useLangStore();
   const t = translations[lang];
   const isRtl = lang === "AR";
-  // Stats grid (Level, Streak, Antworten) and the XP bar all derive from
-  // useProgressStore — synced from users.xp/level/streak_days/total_answers
-  // (see setFromDB in store/index.ts) — so they can never disagree with the
-  // public profile's Supabase-backed numbers. answerHistory is kept only
-  // for the answer-list cards below (and for totalWins, which Supabase
-  // doesn't track per-round).
-  const answerHistory = useAuthStore((s) => s.answerHistory);
+  // Stats row (XP, Serie) derives from useProgressStore — synced from
+  // users.xp/level/streak_days (see setFromDB in store/index.ts) — so it
+  // can never disagree with the public profile's Supabase-backed numbers.
   const {
-    xp: totalScore, level, streakDays, totalAnswers,
+    xp: totalScore, level, streakDays,
     pendingEvolution, setPendingEvolution, pendingWin, setPendingWin,
   } = useProgressStore();
-  const totalWins     = answerHistory.filter((e) => e.won).length;
-  const nextLevelXp   = xpForLevel(level + 1);
 
-  // Both which companion and its stage now come from useOwnCompanion's own
-  // DB-backed get_style_counts fetch (with a local answerHistory fallback
-  // for guests / while that fetch is in flight) — the same RPC
-  // components/CompanionShowcase.tsx uses, so this headline always matches
-  // the showcase modal for the same companion.
-  const { companion, companionStage } = useOwnCompanion();
-  const langKey = lang.toLowerCase() as "de" | "ar" | "en";
-  const companionRef = useRef<CompanionHandle>(null);
   const [showcaseVisible, setShowcaseVisible] = useState(false);
-
-  // ── Settings: daily reminder toggle ──
-  const dailyReminderEnabled = useNotificationStore((s) => s.dailyReminderEnabled);
-  const [reminderToggleBusy, setReminderToggleBusy] = useState(false);
-
-  const handleToggleReminder = async (value: boolean) => {
-    setReminderToggleBusy(true);
-    try {
-      if (value) {
-        const granted = await requestPermissionAndEnable(lang);
-        if (!granted) showAlert("", t.notifications.permissionDeniedMsg);
-      } else {
-        await setDailyReminderEnabled(false, lang);
-      }
-    } catch (err) {
-      console.error("[Profile] toggle daily reminder failed:", err);
-    } finally {
-      setReminderToggleBusy(false);
-    }
-  };
-
-  // ── Settings: comment/reaction push notifications toggle (default ON
-  // server-side — see supabase/sql/notify_engagement.sql) ──
-  const [engagementToggleBusy, setEngagementToggleBusy] = useState(false);
-  const handleToggleEngagementNotify = async (value: boolean) => {
-    const previous = profile?.notify_on_engagement ?? true;
-    setEngagementToggleBusy(true);
-    setProfile((prev) => (prev ? { ...prev, notify_on_engagement: value } : prev));
-    try {
-      await auth.setNotifyOnEngagement(value);
-    } catch (err) {
-      console.error("[Profile] toggle engagement notifications failed:", err);
-      setProfile((prev) => (prev ? { ...prev, notify_on_engagement: previous } : prev));
-    } finally {
-      setEngagementToggleBusy(false);
-    }
-  };
-
-  // ── Settings: sound effects toggle ──
-  const soundEffectsEnabled = useSoundStore((s) => s.soundEffectsEnabled);
-  const setSoundEffectsEnabled = useSoundStore((s) => s.setSoundEffectsEnabled);
+  const [badgesVisible, setBadgesVisible] = useState(false);
 
   const [phase,    setPhase]    = useState<Phase>("loading");
   const [mode,     setMode]     = useState<AuthMode>("login");
@@ -154,7 +95,7 @@ export default function ProfileScreen() {
   const [followerCount, setFollowerCount]   = useState(0);
   const [followingCount, setFollowingCount] = useState(0);
   const [avatarUploading, setAvatarUploading] = useState(false);
-  const [deleting, setDeleting] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
 
   // ── Bio: free-text field, max 150 chars (see supabase/sql/profile_bio.sql)
   // — bioDraft is the live input value, savedBioRef the last value actually
@@ -171,32 +112,20 @@ export default function ProfileScreen() {
   const [busy,           setBusy]           = useState(false);
   const [confirmedEmail, setConfirmedEmail] = useState("");
 
-  const xpAnim = useRef(new Animated.Value(0)).current;
-
-  // 'evolve' reaction: fired once by app/_layout.tsx detecting a level
-  // increase since this device's last session (see pendingEvolution's
-  // definition in store/index.ts). Consumed here since this is where the
-  // mounted Companion instance actually lives.
+  // Profile no longer has a standalone companion display to animate a
+  // reaction on (see components/CompanionShowcase.tsx for the collection
+  // view instead) — these one-shot flags are still consumed here (their
+  // designated consumer, per store/index.ts) so they don't linger, but no
+  // longer trigger a visible reaction.
   useEffect(() => {
-    // Only consume the flag once the Companion is actually mounted (profile
-    // phase + a resolved companion) — otherwise the ref is still null and
-    // the reaction would be silently dropped instead of shown next visit.
-    if (!pendingEvolution || phase !== "profile" || !companion) return;
-    companionRef.current?.triggerReaction("evolve");
+    if (!pendingEvolution || phase !== "profile") return;
     setPendingEvolution(false);
-  }, [pendingEvolution, phase, companion, setPendingEvolution]);
+  }, [pendingEvolution, phase, setPendingEvolution]);
 
-  // 'win' reaction: fired by Home/Solo/Party the instant the local player's
-  // own answer is revealed as a winner — profile.tsx is usually *not*
-  // mounted at that moment (the player is on the play screen), so this
-  // reads the same durable pendingWin flag those screens set, exactly like
-  // pendingEvolution above, instead of watching answerHistory (which would
-  // only fire if Profile happened to already be mounted in the background).
   useEffect(() => {
-    if (!pendingWin || phase !== "profile" || !companion) return;
-    companionRef.current?.triggerReaction("win");
+    if (!pendingWin || phase !== "profile") return;
     setPendingWin(false);
-  }, [pendingWin, phase, companion, setPendingWin]);
+  }, [pendingWin, phase, setPendingWin]);
 
   // ── Auth state listener ────────────────────────────────────
   useEffect(() => {
@@ -253,22 +182,24 @@ export default function ProfileScreen() {
 
   // Follower/following counts — same source (social.*) as the public
   // profile screen, fetched once we know who's logged in.
+  const fetchFollowCounts = async (profileId: string, isCancelled: () => boolean = () => false) => {
+    try {
+      const [followers, following] = await Promise.all([
+        social.getFollowers(profileId),
+        social.getFollowing(profileId),
+      ]);
+      if (isCancelled()) return;
+      setFollowerCount(followers);
+      setFollowingCount(following);
+    } catch {
+      // Best-effort; counts just keep their previous values.
+    }
+  };
+
   useEffect(() => {
     let cancelled = false;
     if (!profile?.id) { setFollowerCount(0); setFollowingCount(0); return; }
-    (async () => {
-      try {
-        const [followers, following] = await Promise.all([
-          social.getFollowers(profile.id),
-          social.getFollowing(profile.id),
-        ]);
-        if (cancelled) return;
-        setFollowerCount(followers);
-        setFollowingCount(following);
-      } catch {
-        // Best-effort; counts just keep their previous values.
-      }
-    })();
+    fetchFollowCounts(profile.id, () => cancelled);
     return () => { cancelled = true; };
   }, [profile?.id]);
 
@@ -277,72 +208,80 @@ export default function ProfileScreen() {
   // trigger as followers/following above), which also covers coming back
   // here right after completing a journey elsewhere in the same session.
   const [badges, setBadges] = useState<UserBadge[]>([]);
+  const fetchBadges = async (isCancelled: () => boolean = () => false) => {
+    try {
+      const rows = await journeysApi.getBadges();
+      if (!isCancelled()) setBadges(rows);
+    } catch (err) {
+      console.error("[Profile] getBadges failed:", err);
+      if (!isCancelled()) setBadges([]);
+    }
+  };
   useEffect(() => {
     let cancelled = false;
     if (!profile?.id) { setBadges([]); return; }
-    journeysApi.getBadges()
-      .then((rows) => { if (!cancelled) setBadges(rows); })
-      .catch((err) => {
-        console.error("[Profile] getBadges failed:", err);
-        if (!cancelled) setBadges([]);
-      });
+    fetchBadges(() => cancelled);
     return () => { cancelled = true; };
   }, [profile?.id]);
 
-  // Answer history list — real backend rows (see OwnAnswer above), not the
-  // local answerHistory store, so each card has a real answers.id to give
-  // CommentSection/ReactionBar. Everything else on this screen (streak,
-  // totalWins, the XP bar effect below) still reads answerHistory
-  // unchanged; only this list's rendering swaps source.
+  // Answer history list — real backend rows (see OwnAnswer above), so each
+  // card has a real answers.id to give CommentSection/ReactionBar.
   const [ownAnswers, setOwnAnswers] = useState<OwnAnswer[]>([]);
   const [ownAnswersLoading, setOwnAnswersLoading] = useState(true);
+  const fetchOwnAnswers = async (isCancelled: () => boolean = () => false) => {
+    try {
+      const rows = await answersApi.getOwnHistory(20);
+      if (isCancelled()) return;
+      setOwnAnswers(
+        (rows ?? []).map((row: any) => {
+          const q = Array.isArray(row.questions) ? row.questions[0] : row.questions;
+          return {
+            id: row.id,
+            text: row.text,
+            style: row.style,
+            vote_count: row.vote_count,
+            is_winner: row.is_winner,
+            created_at: row.created_at,
+            // Same 3-lang pick as app/answer/[id].tsx: AR prefers its own
+            // text (falling back to DE), DE/EN prefer text_en (falling
+            // back to DE) — text_en isn't populated on every row.
+            question: lang === "AR" ? (q?.text_ar ?? q?.text_de) : (q?.text_en ?? q?.text_de),
+          };
+        })
+      );
+    } catch {
+      if (!isCancelled()) setOwnAnswers([]);
+    }
+  };
   useEffect(() => {
     let cancelled = false;
     if (!profile?.id) { setOwnAnswers([]); setOwnAnswersLoading(false); return; }
     (async () => {
       setOwnAnswersLoading(true);
-      try {
-        const rows = await answersApi.getOwnHistory(20);
-        if (cancelled) return;
-        setOwnAnswers(
-          (rows ?? []).map((row: any) => {
-            const q = Array.isArray(row.questions) ? row.questions[0] : row.questions;
-            return {
-              id: row.id,
-              text: row.text,
-              style: row.style,
-              vote_count: row.vote_count,
-              is_winner: row.is_winner,
-              created_at: row.created_at,
-              // Same 3-lang pick as app/answer/[id].tsx: AR prefers its own
-              // text (falling back to DE), DE/EN prefer text_en (falling
-              // back to DE) — text_en isn't populated on every row.
-              question: lang === "AR" ? (q?.text_ar ?? q?.text_de) : (q?.text_en ?? q?.text_de),
-            };
-          })
-        );
-      } catch {
-        if (!cancelled) setOwnAnswers([]);
-      } finally {
-        if (!cancelled) setOwnAnswersLoading(false);
-      }
+      await fetchOwnAnswers(() => cancelled);
+      if (!cancelled) setOwnAnswersLoading(false);
     })();
     return () => { cancelled = true; };
   }, [profile?.id, lang]);
 
-  // Bar fill tracks the local totalScore/level (not Supabase) — re-animates
-  // whenever answerHistory changes, e.g. right after a new answer is added.
-  useEffect(() => {
-    if (phase !== "profile") return;
-    const fill = nextLevelXp > 0 ? Math.min(totalScore / nextLevelXp, 1) : 1;
-    xpAnim.setValue(0);
-    Animated.timing(xpAnim, {
-      toValue: fill,
-      duration: 900,
-      delay: 200,
-      useNativeDriver: false,
-    }).start();
-  }, [phase, level, totalScore, nextLevelXp]);
+  const handleRefresh = async () => {
+    if (!profile?.id) return;
+    // loadProfile() overwrites bioDraft with the server value — preserve an
+    // in-progress, not-yet-saved edit instead of silently discarding it.
+    const dirtyBio = bioDraft !== savedBioRef.current ? bioDraft : null;
+    setRefreshing(true);
+    try {
+      await Promise.all([
+        loadProfile(),
+        fetchFollowCounts(profile.id),
+        fetchBadges(),
+        fetchOwnAnswers(),
+      ]);
+      if (dirtyBio !== null) setBioDraft(dirtyBio);
+    } finally {
+      setRefreshing(false);
+    }
+  };
 
   // ── Auth actions ────────────────────────────────────────────
   const handleLogin = async () => {
@@ -381,24 +320,6 @@ export default function ProfileScreen() {
     setPhase("auth");
   };
 
-  const handleLogout = async () => {
-    await auth.signOut();
-    useAuthStore.getState().resetAuth();
-    // Drive phase/profile back to the login screen directly, in the same
-    // tick as resetAuth() above — don't wait on the SIGNED_OUT event from
-    // supabase.auth.onAuthStateChange (below) to do it. That listener still
-    // fires and is harmless (setProfile(null) again, setPhase("auth")
-    // again), but it's a separate async callback with no ordering guarantee
-    // relative to this handler, and this is the actual sign-out action —
-    // it shouldn't depend on an echo of itself to reach a consistent state.
-    setProfile(null);
-    setPhase("auth");
-    setEmail("");
-    setPassword("");
-    setUsername("");
-    setMode("login");
-  };
-
   // ── Avatar upload ────────────────────────────────────────────
   const handlePickAvatar = async () => {
     if (!profile?.id || avatarUploading) return;
@@ -423,7 +344,7 @@ export default function ProfileScreen() {
       const current = useAuthStore.getState().user;
       if (current) useAuthStore.getState().setUser({ ...current, avatar_url: url });
     } catch {
-      Alert.alert(t.profile.avatarUploadFailedMsg);
+      showAlert(t.profile.avatarUploadFailedMsg);
     } finally {
       setAvatarUploading(false);
     }
@@ -444,34 +365,6 @@ export default function ProfileScreen() {
     } finally {
       setBioSaving(false);
     }
-  };
-
-  // ── Delete account ───────────────────────────────────────────
-  const handleDeleteAccount = () => {
-    Alert.alert(
-      t.profile.deleteAccountConfirmTitle,
-      t.profile.deleteAccountConfirmMsg,
-      [
-        { text: t.profile.deleteAccountCancelBtn, style: "cancel" },
-        {
-          text: t.profile.deleteAccountConfirmBtn,
-          style: "destructive",
-          onPress: async () => {
-            setDeleting(true);
-            try {
-              await auth.deleteAccount();
-              await auth.signOut();
-              useAuthStore.getState().resetAuth();
-              router.replace("/onboarding");
-            } catch {
-              Alert.alert(t.profile.deleteAccountConfirmTitle, t.profile.deleteAccountFailedMsg);
-            } finally {
-              setDeleting(false);
-            }
-          },
-        },
-      ]
-    );
   };
 
   const switchMode = (m: AuthMode) => {
@@ -656,22 +549,25 @@ export default function ProfileScreen() {
   // (e.g. mid-logout) must not crash on a null profile. One blank frame
   // beats "cannot read property 'avatar_url' of null".
   if (!profile) return null;
-  // Identity (name/handle/avatar) still comes from Supabase (`p`); every
-  // stat below comes from the local answerHistory computed above.
+  // Identity (name/handle/avatar) still comes from Supabase (`p`).
   const p = profile;
-
-  const xpWidth = xpAnim.interpolate({
-    inputRange:  [0, 1],
-    outputRange: ["0%", "100%"],
-  });
 
   return (
     <ScrollView
       style={styles.root}
       contentContainerStyle={[styles.profileContent, { paddingTop: insets.top + 16 }]}
       showsVerticalScrollIndicator={false}
+      refreshControl={
+        <RefreshControl
+          refreshing={refreshing}
+          onRefresh={handleRefresh}
+          tintColor={Colors.accent}
+          colors={[Colors.accent]}
+          progressBackgroundColor={Colors.surface}
+        />
+      }
     >
-      {/* ── Avatar + identity ─────────────────────────────── */}
+      {/* ── Header: avatar, identity, rank, bio, follow counts ── */}
       <View style={styles.avatarSection}>
         <TouchableOpacity style={styles.avatarRing} onPress={handlePickAvatar} activeOpacity={0.8} disabled={avatarUploading}>
           <View style={styles.avatarCircle}>
@@ -688,9 +584,25 @@ export default function ProfileScreen() {
         </TouchableOpacity>
         <Text style={styles.displayName}>{p.display_name ?? p.username}</Text>
         <Text style={styles.handle}>@{p.username}</Text>
-        <Text style={[styles.followCounts, isRtl && styles.rtl]}>
-          {followerCount} {t.player.followersLabel} · {followingCount} {t.player.followingLabel}
+        <Text style={[styles.rankLine, isRtl && styles.rtl]}>
+          {t.ranks.titles[rankForLevel(level)]} · {t.player.levelLabel} {level}
         </Text>
+
+        <View style={[styles.followCountsRow, flexRow(isRtl)]}>
+          <TouchableOpacity
+            onPress={() => router.push({ pathname: "/followers", params: { userId: p.id, type: "followers", username: p.username } })}
+            activeOpacity={0.7}
+          >
+            <Text style={[styles.followCounts, isRtl && styles.rtl]}>{followerCount} {t.player.followersLabel}</Text>
+          </TouchableOpacity>
+          <Text style={styles.followCountsDot}>·</Text>
+          <TouchableOpacity
+            onPress={() => router.push({ pathname: "/followers", params: { userId: p.id, type: "following", username: p.username } })}
+            activeOpacity={0.7}
+          >
+            <Text style={[styles.followCounts, isRtl && styles.rtl]}>{followingCount} {t.player.followingLabel}</Text>
+          </TouchableOpacity>
+        </View>
 
         <View style={styles.bioSection}>
           <View style={[styles.bioHeaderRow, flexRow(isRtl)]}>
@@ -722,177 +634,52 @@ export default function ProfileScreen() {
         </View>
       </View>
 
-      {/* ── Level + XP bar ───────────────────────────────── */}
-      <View style={styles.xpCard}>
-        <View style={[styles.xpHeader, flexRow(isRtl)]}>
-          <View style={[styles.levelRow, flexRow(isRtl)]}>
-            <View style={[styles.levelBadge, flexRow(isRtl)]}>
-              <Text style={styles.levelIcon}>⚡</Text>
-              <Text style={styles.levelTxt}>Level {level}</Text>
-            </View>
-            <View style={[styles.scoreBadge, flexRow(isRtl)]}>
-              <Text style={styles.scoreIcon}>🏆</Text>
-              <Text style={styles.scoreTxt}>{totalScore.toLocaleString()}</Text>
-              <Text style={styles.scoreLbl}>{t.profile.totalScore}</Text>
-            </View>
-          </View>
-          <Text style={styles.xpNumbers}>
-            {totalScore.toLocaleString()} / {nextLevelXp.toLocaleString()} XP
-          </Text>
-        </View>
-        <View style={styles.xpTrack}>
-          <Animated.View style={[styles.xpFill, { width: xpWidth }]} />
-        </View>
-        <Text style={[styles.xpHint, isRtl && styles.rtl]}>
-          {t.profile.xpHint(nextLevelXp - totalScore, level + 1)}
-        </Text>
-      </View>
+      <View style={styles.divider} />
 
-      {/* ── Soul companion ───────────────────────────────── */}
-      <View style={styles.companionSection}>
-        {companion ? (
-          <>
-            <Companion ref={companionRef} type={companion.id} stage={companionStage} size={140} />
-            <Text style={[styles.companionName, isRtl && styles.rtl]}>
-              {t.companion.stageLine(companion.stageNames[langKey][companionStage - 1], companionStage)}
-            </Text>
-          </>
-        ) : (
-          <>
-            <CompanionEgg size={140} />
-            <Text style={[styles.companionName, isRtl && styles.rtl]}>{t.companion.eggHint}</Text>
-          </>
-        )}
-      </View>
-
-      {/* ── Stats grid ───────────────────────────────────── */}
-      <View style={styles.statsGrid}>
-        <View style={[styles.statCard, styles.statCardAccent]}>
-          <Text style={styles.statIcon}>🏆</Text>
-          <Text style={styles.statVal}>{level}</Text>
-          <Text style={styles.statLbl}>Level</Text>
-          <Text style={styles.rankTitle}>{t.ranks.titles[rankForLevel(level)]}</Text>
+      {/* ── Stats row: XP, Serie ─────────────────────────────── */}
+      <View style={[styles.statsRow, flexRow(isRtl)]}>
+        <View style={styles.statCard}>
+          <Text style={styles.statVal}>{totalScore.toLocaleString()}</Text>
+          <Text style={styles.statLbl}>{t.profile.totalScore}</Text>
         </View>
-
-        <View style={[styles.statCard, streakDays > 0 && styles.statCardAmber]}>
-          <Text style={styles.statIcon}>🔥</Text>
-          <Text style={[styles.statVal, streakDays > 0 && styles.statValAmber]}>{streakDays}</Text>
+        <View style={styles.statCard}>
+          <Text style={styles.statVal}>{streakDays}</Text>
           <Text style={styles.statLbl}>
             {streakDays === 1 ? t.profile.streakSingular : t.profile.streakPlural}
           </Text>
         </View>
-
-        <View style={styles.statCard}>
-          <Text style={styles.statIcon}>💬</Text>
-          <Text style={styles.statVal}>{totalAnswers}</Text>
-          <Text style={styles.statLbl}>{t.profile.answersLabel}</Text>
-        </View>
-
-        <View style={styles.statCard}>
-          <Text style={styles.statIcon}>⭐</Text>
-          <Text style={styles.statVal}>{totalWins}</Text>
-          <Text style={styles.statLbl}>{t.profile.winsLabel}</Text>
-        </View>
       </View>
 
-      {/* ── Companion showcase entry point ──────────────────── */}
-      <TouchableOpacity
-        style={styles.showcaseBtn}
-        onPress={() => setShowcaseVisible(true)}
-        activeOpacity={0.85}
-      >
-        <View style={[styles.showcaseBtnRow, flexRow(isRtl)]}>
-          <Text style={styles.showcaseBtnIcon}>✨</Text>
-          <Text style={styles.showcaseBtnTxt}>{t.companion.showcaseBtn}</Text>
+      {/* ── Sammlung: Begleiter / Abzeichen / Rangliste ─────────── */}
+      <View style={styles.sammlungSection}>
+        <Text style={[styles.sectionTitle, isRtl && styles.rtl]}>{t.profile.sammlungSectionTitle}</Text>
+        <View style={[styles.tileRow, flexRow(isRtl)]}>
+          <TouchableOpacity style={styles.tile} onPress={() => setShowcaseVisible(true)} activeOpacity={0.85}>
+            <Text style={styles.tileIcon}>✨</Text>
+            <Text style={styles.tileLabel} numberOfLines={1}>{t.companion.tileLabel}</Text>
+          </TouchableOpacity>
+          <TouchableOpacity style={styles.tile} onPress={() => setBadgesVisible(true)} activeOpacity={0.85}>
+            <Text style={styles.tileIcon}>🏅</Text>
+            <Text style={styles.tileLabel} numberOfLines={1}>{t.badges.tileLabel}</Text>
+          </TouchableOpacity>
+          <TouchableOpacity style={styles.tile} onPress={() => router.push("/leaderboard")} activeOpacity={0.85}>
+            <Text style={styles.tileIcon}>🏆</Text>
+            <Text style={styles.tileLabel} numberOfLines={1}>{t.leaderboard.tileLabel}</Text>
+          </TouchableOpacity>
         </View>
-      </TouchableOpacity>
+      </View>
 
       <CompanionShowcase
         visible={showcaseVisible}
         onClose={() => setShowcaseVisible(false)}
         lang={lang}
       />
-
-      {/* ── Badges: earned journey badges (components/JourneyCard.tsx) ── */}
-      <View style={styles.badgesSection}>
-        <Text style={[styles.sectionTitle, isRtl && styles.rtl]}>{t.badges.sectionTitle}</Text>
-        {badges.length === 0 ? (
-          <Text style={[styles.badgesEmptyTxt, isRtl && styles.rtl]}>{t.badges.emptyMsg}</Text>
-        ) : (
-          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={[styles.badgesRow, flexRow(isRtl)]}>
-            {badges.map((b) => (
-              <View key={b.badge_type} style={styles.badgeChip}>
-                <Text style={styles.badgeIcon}>{b.icon}</Text>
-                <Text style={[styles.badgeTitle, isRtl && styles.rtl]} numberOfLines={2}>
-                  {lang === "DE" ? b.title_de : lang === "AR" ? b.title_ar : b.title_en ?? b.title_de}
-                </Text>
-              </View>
-            ))}
-          </ScrollView>
-        )}
-      </View>
-
-      {/* ── Einstellungen: sound + daily reminder ──────────── */}
-      {/* Grouped under one clearly-titled section and placed above the
-          (up to 20-card-long) answer history — previously these two
-          toggles sat at the very bottom of the scroll, past history,
-          leaderboard, and submit-question, effectively undiscoverable. */}
-      <View style={styles.settingsSection}>
-        <Text style={[styles.sectionTitle, isRtl && styles.rtl]}>{t.profile.settingsSectionTitle}</Text>
-
-        <View style={styles.settingsCard}>
-          <View style={[styles.settingsRow, flexRow(isRtl)]}>
-            <View style={styles.settingsTextWrap}>
-              <Text style={[styles.settingsLabel, isRtl && styles.rtl]}>{t.notifications.settingsLabel}</Text>
-              <Text style={[styles.settingsHint, isRtl && styles.rtl]}>{t.notifications.settingsHint}</Text>
-            </View>
-            {reminderToggleBusy ? (
-              <ActivityIndicator size="small" color={Colors.accent} />
-            ) : (
-              <Switch
-                value={dailyReminderEnabled}
-                onValueChange={handleToggleReminder}
-                trackColor={{ false: Colors.border, true: Colors.accent }}
-                thumbColor="#fff"
-              />
-            )}
-          </View>
-        </View>
-
-        <View style={styles.settingsCard}>
-          <View style={[styles.settingsRow, flexRow(isRtl)]}>
-            <View style={styles.settingsTextWrap}>
-              <Text style={[styles.settingsLabel, isRtl && styles.rtl]}>{t.notifications.engagementSettingsLabel}</Text>
-              <Text style={[styles.settingsHint, isRtl && styles.rtl]}>{t.notifications.engagementSettingsHint}</Text>
-            </View>
-            {engagementToggleBusy ? (
-              <ActivityIndicator size="small" color={Colors.accent} />
-            ) : (
-              <Switch
-                value={profile?.notify_on_engagement ?? true}
-                onValueChange={handleToggleEngagementNotify}
-                trackColor={{ false: Colors.border, true: Colors.accent }}
-                thumbColor="#fff"
-              />
-            )}
-          </View>
-        </View>
-
-        <View style={styles.settingsCard}>
-          <View style={[styles.settingsRow, flexRow(isRtl)]}>
-            <View style={styles.settingsTextWrap}>
-              <Text style={[styles.settingsLabel, isRtl && styles.rtl]}>{t.sound.settingsLabel}</Text>
-              <Text style={[styles.settingsHint, isRtl && styles.rtl]}>{t.sound.settingsHint}</Text>
-            </View>
-            <Switch
-              value={soundEffectsEnabled}
-              onValueChange={setSoundEffectsEnabled}
-              trackColor={{ false: Colors.border, true: Colors.accent }}
-              thumbColor="#fff"
-            />
-          </View>
-        </View>
-      </View>
+      <BadgesShowcase
+        visible={badgesVisible}
+        onClose={() => setBadgesVisible(false)}
+        lang={lang}
+        badges={badges}
+      />
 
       {/* ── Answer history ───────────────────────────────── */}
       <View style={styles.historySection}>
@@ -949,42 +736,16 @@ export default function ProfileScreen() {
         )}
       </View>
 
-      {/* ── Friends leaderboard entry point ─────────────────── */}
+      {/* ── Einstellungen entry point ────────────────────────── */}
       <TouchableOpacity
-        style={styles.leaderboardBtn}
-        onPress={() => router.push("/leaderboard")}
-        activeOpacity={0.85}
-      >
-        <Text style={styles.leaderboardBtnTxt}>{t.leaderboard.entryPoint}</Text>
-      </TouchableOpacity>
-
-      {/* ── Community question submission entry point ───────── */}
-      <TouchableOpacity
-        style={styles.showcaseBtn}
-        onPress={() => router.push("/submit-question")}
-        activeOpacity={0.85}
-      >
-        <View style={[styles.showcaseBtnRow, flexRow(isRtl)]}>
-          <Text style={styles.showcaseBtnTxt}>{t.profile.submitQuestionBtn}</Text>
-        </View>
-      </TouchableOpacity>
-
-      {/* ── Logout ───────────────────────────────────────── */}
-      <TouchableOpacity style={styles.logoutBtn} onPress={handleLogout} activeOpacity={0.8}>
-        <Text style={styles.logoutTxt}>{t.profile.logout}</Text>
-      </TouchableOpacity>
-
-      {/* ── Delete account ──────────────────────────────────── */}
-      <TouchableOpacity
-        style={styles.deleteBtn}
-        onPress={handleDeleteAccount}
+        style={styles.settingsRow}
+        onPress={() => router.push("/settings")}
         activeOpacity={0.7}
-        disabled={deleting}
       >
-        {deleting
-          ? <ActivityIndicator size="small" color={Colors.red} />
-          : <Text style={styles.deleteBtnTxt}>{t.profile.deleteAccountBtn}</Text>
-        }
+        <View style={[styles.settingsRowInner, flexRow(isRtl)]}>
+          <Text style={[styles.settingsRowLabel, isRtl && styles.rtl]}>{t.profile.settingsSectionTitle}</Text>
+          <Text style={styles.settingsRowChevron}>{isRtl ? "‹" : "›"}</Text>
+        </View>
       </TouchableOpacity>
     </ScrollView>
   );
@@ -1048,7 +809,9 @@ const styles = StyleSheet.create({
   avatarEditIcon:  { fontSize: 12 },
   displayName:   { fontSize: 24, fontWeight: "800", color: Colors.text, letterSpacing: -0.5 },
   handle:        { ...Typography.body, color: Colors.muted },
-  followCounts:  { ...Typography.body, color: Colors.sub, fontWeight: "600", marginTop: 2 },
+  followCountsRow: { alignItems: "center", gap: 6, marginTop: 2 },
+  followCounts:  { ...Typography.body, color: Colors.sub, fontWeight: "600" },
+  followCountsDot: { ...Typography.body, color: Colors.muted },
 
   bioSection:    { width: "100%", gap: 6, marginTop: Spacing.sm },
   bioHeaderRow:  { alignItems: "center", justifyContent: "space-between" },
@@ -1076,37 +839,33 @@ const styles = StyleSheet.create({
   },
   bioSaveBtnTxt: { ...Typography.button, color: "#fff" },
 
-  xpCard:    { backgroundColor: Colors.surface, borderRadius: BorderRadius.xl, padding: Spacing.lg, borderWidth: 1, borderColor: Colors.border, gap: Spacing.sm },
-  xpHeader:  { flexDirection: "row", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 6 },
-  levelRow:  { flexDirection: "row", alignItems: "center", gap: 8, flexWrap: "wrap" },
-  levelBadge:{ flexDirection: "row", alignItems: "center", gap: 6, backgroundColor: Colors.accentDim, borderRadius: BorderRadius.full, paddingHorizontal: 12, paddingVertical: 5, borderWidth: 1, borderColor: Colors.accent + "55" },
-  levelIcon: { fontSize: 14 },
-  levelTxt:  { fontSize: 14, fontWeight: "800", color: Colors.accent },
-  scoreBadge:{ flexDirection: "row", alignItems: "center", gap: 5, backgroundColor: Colors.amberDim, borderRadius: BorderRadius.full, paddingHorizontal: 12, paddingVertical: 5, borderWidth: 1, borderColor: Colors.amber + "55" },
-  scoreIcon: { fontSize: 13 },
-  scoreTxt:  { fontSize: 14, fontWeight: "800", color: Colors.amber },
-  scoreLbl:  { fontSize: 11, fontWeight: "600", color: Colors.amber, opacity: 0.85 },
-  xpNumbers: { ...Typography.caption, color: Colors.muted, fontWeight: "600" },
-  xpTrack:   { height: 8, backgroundColor: Colors.surfaceHigh, borderRadius: BorderRadius.full, overflow: "hidden" },
-  xpFill:    { height: "100%", backgroundColor: Colors.accent, borderRadius: BorderRadius.full, shadowColor: Colors.accent, shadowOffset: { width: 0, height: 0 }, shadowOpacity: 0.6, shadowRadius: 6 },
-  xpHint:    { ...Typography.caption, color: Colors.muted },
+  rankLine: { ...Typography.label, color: Colors.accent, fontWeight: "800", marginTop: 2 },
 
-  companionSection: { alignItems: "center", gap: Spacing.xs, paddingVertical: Spacing.sm },
-  companionName: { ...Typography.body, color: Colors.sub, fontWeight: "700" },
+  divider: { height: 1, backgroundColor: Colors.border, marginVertical: Spacing.md },
 
-  statsGrid: { flexDirection: "row", flexWrap: "wrap", gap: Spacing.sm },
-  statCard:  { flex: 1, minWidth: "45%", backgroundColor: Colors.surface, borderRadius: BorderRadius.lg, padding: Spacing.md, alignItems: "center", gap: 4, borderWidth: 1, borderColor: Colors.border },
-  statCardAccent:{ borderColor: Colors.accent + "55", backgroundColor: Colors.accentDim },
-  statCardAmber: { borderColor: Colors.amber + "55", backgroundColor: Colors.amberDim },
-  statIcon:  { fontSize: 22 },
-  statVal:   { fontSize: 28, fontWeight: "900", color: Colors.text, letterSpacing: -1 },
-  statValAmber:{ color: Colors.amber },
+  statsRow: { flexDirection: "row", gap: Spacing.sm },
+  statCard:  { flex: 1, backgroundColor: Colors.surface, borderRadius: BorderRadius.lg, paddingVertical: Spacing.md, alignItems: "center", gap: 2, borderWidth: 1, borderColor: Colors.border },
+  statVal:   { fontSize: 26, fontWeight: "900", color: Colors.text, letterSpacing: -1 },
   statLbl:   { ...Typography.caption, color: Colors.muted, textAlign: "center" },
-  rankTitle: { ...Typography.label, color: Colors.accent, fontWeight: "800", textAlign: "center", marginTop: 2 },
 
-  sectionTitle:      { ...Typography.label, color: Colors.muted, textTransform: "uppercase", letterSpacing: 1.2, marginBottom: Spacing.sm },
-  settingsSection:   {},
-  historySection:    {},
+  sectionTitle: { ...Typography.label, color: Colors.muted, textTransform: "uppercase", letterSpacing: 1.2, marginBottom: Spacing.sm },
+
+  sammlungSection: { marginTop: Spacing.lg },
+  tileRow: { gap: Spacing.sm },
+  tile: {
+    flex: 1,
+    backgroundColor: Colors.surface,
+    borderRadius: BorderRadius.lg,
+    borderWidth: 1,
+    borderColor: Colors.border,
+    paddingVertical: Spacing.md,
+    alignItems: "center",
+    gap: 4,
+  },
+  tileIcon: { fontSize: 22 },
+  tileLabel: { ...Typography.caption, color: Colors.sub, fontWeight: "700" },
+
+  historySection:    { marginTop: Spacing.lg },
   historyEmptyCard:  { backgroundColor: Colors.surface, borderRadius: BorderRadius.xl, borderWidth: 1, borderColor: Colors.border, padding: Spacing.lg, alignItems: "center" },
   historyEmptyTxt:   { ...Typography.body, color: Colors.muted, textAlign: "center" },
   historyCard:       { backgroundColor: Colors.surface, borderRadius: BorderRadius.lg, borderWidth: 1, borderColor: Colors.border, padding: Spacing.md, marginBottom: Spacing.sm, gap: 6 },
@@ -1120,55 +879,16 @@ const styles = StyleSheet.create({
   historyDate:       { ...Typography.caption, color: Colors.muted },
   historyTrophy:     { fontSize: 14 },
 
-  leaderboardBtn: {
-    backgroundColor: Colors.accentDim,
+  settingsRow: {
+    backgroundColor: Colors.surface,
     borderRadius: BorderRadius.lg,
     borderWidth: 1,
-    borderColor: Colors.accent + "55",
-    paddingVertical: 14,
-    alignItems: "center",
+    borderColor: Colors.border,
+    paddingVertical: Spacing.md,
+    paddingHorizontal: Spacing.md,
     marginTop: Spacing.lg,
   },
-  leaderboardBtnTxt: { ...Typography.button, color: Colors.accent, fontWeight: "800" },
-
-  showcaseBtn: {
-    backgroundColor: Colors.surface,
-    borderRadius: BorderRadius.lg,
-    borderWidth: 1,
-    borderColor: Colors.border,
-    paddingVertical: 14,
-    marginTop: Spacing.md,
-  },
-  showcaseBtnRow: { alignItems: "center", justifyContent: "center", gap: Spacing.sm },
-  showcaseBtnIcon: { fontSize: 18 },
-  showcaseBtnTxt: { ...Typography.button, color: Colors.text, fontWeight: "800" },
-
-  badgesSection: { marginTop: Spacing.lg },
-  badgesEmptyTxt: { ...Typography.caption, color: Colors.muted },
-  badgesRow: { gap: Spacing.sm, paddingVertical: 2 },
-  badgeChip: {
-    width: 84,
-    backgroundColor: Colors.surface,
-    borderRadius: BorderRadius.lg,
-    borderWidth: 1,
-    borderColor: Colors.border,
-    paddingVertical: Spacing.sm,
-    paddingHorizontal: Spacing.xs,
-    alignItems: "center",
-    gap: 4,
-  },
-  badgeIcon: { fontSize: 26 },
-  badgeTitle: { ...Typography.label, color: Colors.sub, textAlign: "center" },
-
-  settingsCard: { backgroundColor: Colors.surface, borderRadius: BorderRadius.lg, borderWidth: 1, borderColor: Colors.border, padding: Spacing.md, marginTop: Spacing.md },
-  settingsRow: { alignItems: "center", justifyContent: "space-between", gap: Spacing.md },
-  settingsTextWrap: { flex: 1, gap: 2 },
-  settingsLabel: { ...Typography.body, color: Colors.text, fontWeight: "700" },
-  settingsHint: { ...Typography.caption, color: Colors.muted },
-
-  logoutBtn: { backgroundColor: Colors.redDim, borderRadius: BorderRadius.lg, paddingVertical: 14, alignItems: "center", borderWidth: 1, borderColor: Colors.red + "44", marginTop: Spacing.sm },
-  logoutTxt: { ...Typography.button, color: Colors.red },
-
-  deleteBtn:    { paddingVertical: 14, alignItems: "center", marginTop: Spacing.xs },
-  deleteBtnTxt: { ...Typography.caption, color: Colors.red, opacity: 0.7, fontWeight: "600" },
+  settingsRowInner: { alignItems: "center", justifyContent: "space-between" },
+  settingsRowLabel: { ...Typography.body, color: Colors.text, fontWeight: "700" },
+  settingsRowChevron: { fontSize: 20, color: Colors.muted },
 });

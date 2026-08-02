@@ -68,6 +68,11 @@ export function JourneyCard({ lang }: { lang: Lang }) {
   const [list, setList] = useState<Journey[] | null>(null);
   const [loading, setLoading] = useState(true);
   const [selected, setSelected] = useState<Journey | null>(null);
+  // Compact "MEHR ENTDECKEN" tile (see app/(tabs)/index.tsx) opens this
+  // list-picker modal first — the underlying per-journey answer flow
+  // (JourneyRow → JourneyModal below) is unchanged, just moved one tap
+  // deeper instead of sitting inline on Heute.
+  const [listVisible, setListVisible] = useState(false);
 
   const fetchList = async () => {
     try {
@@ -104,15 +109,45 @@ export function JourneyCard({ lang }: { lang: Lang }) {
   if (!currentUser) return null;
   if (loading || list === null || list.length === 0) return null;
 
-  return (
-    <View style={styles.wrap}>
-      <Text style={[styles.title, isRtl && styles.rtl]}>{t.journeys.sectionTitle}</Text>
+  // "Aktiv" = a journey the player has actually started (and not yet
+  // finished) — not just any journey admin currently offers (every
+  // journey in `list` counts as "active" server-side, see
+  // get_active_journeys in category_journeys.sql). Zero of those means
+  // nothing started yet, so the tile invites discovery instead.
+  const activeCount = list.filter((j) => j.current_question_index > 0 && !j.is_completed).length;
 
-      <View style={styles.list}>
-        {list.map((j) => (
-          <JourneyRow key={j.id} lang={lang} journey={j} onPress={() => setSelected(j)} />
-        ))}
-      </View>
+  return (
+    <View style={styles.tileWrap}>
+      <TouchableOpacity style={styles.tile} onPress={() => setListVisible(true)} activeOpacity={0.85}>
+        <Text style={styles.tileIcon}>🗺️</Text>
+        <Text style={[styles.tileLabel, isRtl && styles.rtl]} numberOfLines={1}>{t.journeys.tileLabel}</Text>
+        <Text style={[styles.tileStatus, isRtl && styles.rtl]} numberOfLines={1}>
+          {activeCount > 0 ? t.journeys.tileActiveStatus(activeCount) : t.journeys.tileDiscoverStatus}
+        </Text>
+      </TouchableOpacity>
+
+      <Modal visible={listVisible} transparent animationType="fade" onRequestClose={() => setListVisible(false)}>
+        <View style={styles.overlay}>
+          <View style={styles.listModalCard}>
+            <TouchableOpacity
+              style={[styles.closeBtn, isRtl ? styles.closeBtnLeft : styles.closeBtnRight]}
+              onPress={() => setListVisible(false)}
+              activeOpacity={0.7}
+              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+            >
+              <Text style={styles.closeBtnTxt}>✕</Text>
+            </TouchableOpacity>
+            <Text style={[styles.title, isRtl && styles.rtl]}>{t.journeys.sectionTitle}</Text>
+            <ScrollView style={styles.listScroll}>
+              <View style={styles.list}>
+                {list.map((j) => (
+                  <JourneyRow key={j.id} lang={lang} journey={j} onPress={() => setSelected(j)} />
+                ))}
+              </View>
+            </ScrollView>
+          </View>
+        </View>
+      </Modal>
 
       <JourneyModal
         journey={selected}
@@ -341,9 +376,40 @@ function JourneyModal({
 }
 
 const styles = StyleSheet.create({
-  wrap: { marginTop: Spacing.lg },
   title: { ...Typography.h2, color: Colors.text, marginBottom: Spacing.sm },
   rtl: { textAlign: "right", writingDirection: "rtl" },
+
+  // ── Compact "MEHR ENTDECKEN" tile — see app/(tabs)/index.tsx, which
+  // renders this side-by-side with TimeCapsuleCard's own tile. flex:1 so
+  // both share the row evenly. ──
+  tileWrap: { flex: 1 },
+  tile: {
+    flex: 1,
+    borderRadius: BorderRadius.lg,
+    borderWidth: 1,
+    borderColor: Colors.border,
+    backgroundColor: Colors.surface,
+    paddingVertical: Spacing.md,
+    alignItems: "center",
+    gap: 4,
+  },
+  tileIcon: { fontSize: 22 },
+  tileLabel: { ...Typography.caption, color: Colors.sub, fontWeight: "700" },
+  tileStatus: { ...Typography.label, color: Colors.muted },
+
+  // ── List-picker modal, opened from the tile ──
+  listModalCard: {
+    width: "100%",
+    maxWidth: 400,
+    backgroundColor: Colors.bg,
+    borderRadius: BorderRadius.xl,
+    borderWidth: 1,
+    borderColor: Colors.border,
+    padding: Spacing.lg,
+    gap: Spacing.sm,
+    maxHeight: "80%",
+  },
+  listScroll: { flexGrow: 0 },
 
   list: { gap: Spacing.sm },
   row: {

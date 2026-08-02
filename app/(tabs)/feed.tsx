@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { View, Text, ScrollView, TouchableOpacity, ActivityIndicator, StyleSheet, Animated } from "react-native";
+import { View, Text, ScrollView, TouchableOpacity, ActivityIndicator, StyleSheet, Animated, RefreshControl } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
 import { useFocusEffect } from "@react-navigation/native";
@@ -35,6 +35,7 @@ export default function FeedScreen() {
   const user = useAuthStore((s) => s.user);
 
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
   const [entries, setEntries] = useState<FeedEntry[]>([]);
   const [unreadCount, setUnreadCount] = useState(0);
 
@@ -53,30 +54,41 @@ export default function FeedScreen() {
   // for what's already rendered in the current session.
   const [blockedUserIds, setBlockedUserIds] = useState<Set<string>>(new Set());
 
+  const fetchFeed = useCallback(async (isCancelled: () => boolean = () => false) => {
+    if (!user) { setEntries([]); return; }
+    const rows = await social.getFeed(user.id);
+    if (isCancelled()) return;
+    setEntries(
+      (rows ?? []).map((row: any) => {
+        const q = Array.isArray(row.questions) ? row.questions[0] : row.questions;
+        const u = Array.isArray(row.users) ? row.users[0] : row.users;
+        return {
+          id: row.id,
+          text: row.text,
+          style: row.style,
+          created_at: row.created_at,
+          userId: row.user_id ?? null,
+          username: u?.username ?? null,
+          avatarUrl: u?.avatar_url ?? null,
+          question: q?.text_de ?? q?.text_ar ?? null,
+        };
+      })
+    );
+  }, [user?.id]);
+
+  const fetchUnread = useCallback(async (isCancelled: () => boolean = () => false) => {
+    if (!user) { setUnreadCount(0); return; }
+    const n = await notificationsApi.getUnreadCount();
+    if (!isCancelled()) setUnreadCount(n);
+  }, [user?.id]);
+
   useEffect(() => {
     let cancelled = false;
     if (!user) { setEntries([]); setLoading(false); return; }
     (async () => {
       setLoading(true);
       try {
-        const rows = await social.getFeed(user.id);
-        if (cancelled) return;
-        setEntries(
-          (rows ?? []).map((row: any) => {
-            const q = Array.isArray(row.questions) ? row.questions[0] : row.questions;
-            const u = Array.isArray(row.users) ? row.users[0] : row.users;
-            return {
-              id: row.id,
-              text: row.text,
-              style: row.style,
-              created_at: row.created_at,
-              userId: row.user_id ?? null,
-              username: u?.username ?? null,
-              avatarUrl: u?.avatar_url ?? null,
-              question: q?.text_de ?? q?.text_ar ?? null,
-            };
-          })
-        );
+        await fetchFeed(() => cancelled);
       } catch {
         if (!cancelled) setEntries([]);
       } finally {
@@ -85,6 +97,17 @@ export default function FeedScreen() {
     })();
     return () => { cancelled = true; };
   }, [user?.id]);
+
+  const handleRefresh = useCallback(async () => {
+    setRefreshing(true);
+    try {
+      await Promise.all([fetchFeed(), fetchUnread()]);
+    } catch {
+      // keep whatever was already on screen
+    } finally {
+      setRefreshing(false);
+    }
+  }, [fetchFeed, fetchUnread]);
 
   // Bell badge count — polled on mount AND every time this tab regains
   // focus (useFocusEffect covers both: it fires on initial mount, same as
@@ -95,13 +118,10 @@ export default function FeedScreen() {
   // is enough for a count that only changes on someone else's action.
   useFocusEffect(
     useCallback(() => {
-      if (!user) { setUnreadCount(0); return; }
       let cancelled = false;
-      notificationsApi.getUnreadCount()
-        .then((n) => { if (!cancelled) setUnreadCount(n); })
-        .catch(() => { if (!cancelled) setUnreadCount(0); });
+      fetchUnread(() => cancelled).catch(() => { if (!cancelled) setUnreadCount(0); });
       return () => { cancelled = true; };
-    }, [user?.id])
+    }, [fetchUnread])
   );
 
   const showToast = () => {
@@ -127,6 +147,15 @@ export default function FeedScreen() {
       <ScrollView
         contentContainerStyle={[styles.content, { paddingTop: insets.top + 16, paddingBottom: insets.bottom + 40 }]}
         showsVerticalScrollIndicator={false}
+        refreshControl={
+          <RefreshControl
+            refreshing={refreshing}
+            onRefresh={handleRefresh}
+            tintColor={Colors.accent}
+            colors={[Colors.accent]}
+            progressBackgroundColor={Colors.surface}
+          />
+        }
       >
         <View style={[styles.header, flexRow(isRtl)]}>
           <Text style={[styles.title, isRtl && styles.rtl]}>{t.tabs.feed}</Text>

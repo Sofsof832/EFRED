@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { View, Text, ScrollView, TouchableOpacity, ActivityIndicator, StyleSheet } from "react-native";
+import { View, Text, ScrollView, TouchableOpacity, ActivityIndicator, StyleSheet, RefreshControl } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { Colors, Spacing, Typography, BorderRadius, StyleColors, type StyleKey } from "../../constants/design";
@@ -69,6 +69,7 @@ export default function PlayerProfileScreen() {
   const isOwnProfile = !!currentUser && currentUser.id === id;
 
   const [loading, setLoading]   = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
   const [profile, setProfile]   = useState<PublicProfile | null>(null);
   const [stylePct, setStylePct] = useState<Record<StyleKey, number>>({ funny: 0, honest: 0, brave: 0, empathy: 0 });
   const [styleCounts, setStyleCounts] = useState<Record<StyleKey, number>>({ funny: 0, honest: 0, brave: 0, empathy: 0 });
@@ -79,66 +80,86 @@ export default function PlayerProfileScreen() {
   const [isFollowingUser, setIsFollowingUser] = useState(false);
   const [followBusy, setFollowBusy] = useState(false);
 
+  const fetchProfileAndHistory = async (isCancelled: () => boolean = () => false, clearOnError = false) => {
+    if (!id) return;
+    try {
+      const [profileRow, styleRows, historyRows] = await Promise.all([
+        auth.getPublicProfile(id),
+        answersApi.getStyleCounts(id),
+        answersApi.getPublicForUser(id, 10),
+      ]);
+      if (isCancelled()) return;
+      setProfile(profileRow as PublicProfile | null);
+      const counts = sumStyleCounts((styleRows ?? []) as { style: string | null; count: number }[]);
+      setStyleCounts(counts);
+      setStylePct(percentsFromCounts(counts));
+      setHistory(
+        ((historyRows ?? []) as any[]).map((row) => {
+          const q = Array.isArray(row.questions) ? row.questions[0] : row.questions;
+          return {
+            id: row.id,
+            text: row.text,
+            style: row.style,
+            vote_count: row.vote_count,
+            is_winner: row.is_winner,
+            created_at: row.created_at,
+            question: q?.text_de ?? q?.text_ar ?? null,
+          };
+        })
+      );
+    } catch {
+      // A refresh-triggered failure should never blank out an already-
+      // loaded profile the user is currently reading — only the initial
+      // mount fetch (clearOnError) falls through to the "not found" state.
+      if (!isCancelled() && clearOnError) setProfile(null);
+    }
+  };
+
   useEffect(() => {
     let cancelled = false;
     if (!id) { setLoading(false); return; }
     (async () => {
-      try {
-        const [profileRow, styleRows, historyRows] = await Promise.all([
-          auth.getPublicProfile(id),
-          answersApi.getStyleCounts(id),
-          answersApi.getPublicForUser(id, 10),
-        ]);
-        if (cancelled) return;
-        setProfile(profileRow as PublicProfile | null);
-        const counts = sumStyleCounts((styleRows ?? []) as { style: string | null; count: number }[]);
-        setStyleCounts(counts);
-        setStylePct(percentsFromCounts(counts));
-        setHistory(
-          ((historyRows ?? []) as any[]).map((row) => {
-            const q = Array.isArray(row.questions) ? row.questions[0] : row.questions;
-            return {
-              id: row.id,
-              text: row.text,
-              style: row.style,
-              vote_count: row.vote_count,
-              is_winner: row.is_winner,
-              created_at: row.created_at,
-              question: q?.text_de ?? q?.text_ar ?? null,
-            };
-          })
-        );
-      } catch {
-        if (!cancelled) setProfile(null);
-      } finally {
-        if (!cancelled) setLoading(false);
-      }
+      setLoading(true);
+      await fetchProfileAndHistory(() => cancelled, true);
+      if (!cancelled) setLoading(false);
     })();
     return () => { cancelled = true; };
   }, [id]);
 
   // Separate from the profile/history load above so switching auth state
   // (e.g. logging in while viewing this screen) doesn't re-fetch everything.
+  const fetchFollowState = async (isCancelled: () => boolean = () => false) => {
+    if (!id) return;
+    try {
+      const [followers, following, followingFlag] = await Promise.all([
+        social.getFollowers(id),
+        social.getFollowing(id),
+        currentUser && currentUser.id !== id ? social.isFollowing(id) : Promise.resolve(false),
+      ]);
+      if (isCancelled()) return;
+      setFollowerCount(followers);
+      setFollowingCount(following);
+      setIsFollowingUser(followingFlag);
+    } catch {
+      // Best-effort; counts/button just keep their previous values.
+    }
+  };
+
   useEffect(() => {
     let cancelled = false;
     if (!id) return;
-    (async () => {
-      try {
-        const [followers, following, followingFlag] = await Promise.all([
-          social.getFollowers(id),
-          social.getFollowing(id),
-          currentUser && currentUser.id !== id ? social.isFollowing(id) : Promise.resolve(false),
-        ]);
-        if (cancelled) return;
-        setFollowerCount(followers);
-        setFollowingCount(following);
-        setIsFollowingUser(followingFlag);
-      } catch {
-        // Best-effort; counts/button just keep their previous values.
-      }
-    })();
+    fetchFollowState(() => cancelled);
     return () => { cancelled = true; };
   }, [id, currentUser?.id]);
+
+  const handleRefresh = async () => {
+    setRefreshing(true);
+    try {
+      await Promise.all([fetchProfileAndHistory(), fetchFollowState()]);
+    } finally {
+      setRefreshing(false);
+    }
+  };
 
   const handleToggleFollow = async () => {
     if (!id || followBusy) return;
@@ -194,6 +215,15 @@ export default function PlayerProfileScreen() {
       style={styles.root}
       contentContainerStyle={[styles.content, { paddingTop: insets.top + 8, paddingBottom: insets.bottom + 40 }]}
       showsVerticalScrollIndicator={false}
+      refreshControl={
+        <RefreshControl
+          refreshing={refreshing}
+          onRefresh={handleRefresh}
+          tintColor={Colors.accent}
+          colors={[Colors.accent]}
+          progressBackgroundColor={Colors.surface}
+        />
+      }
     >
       <TouchableOpacity
         style={[styles.backBtnInline, { alignSelf: isRtl ? "flex-end" : "flex-start" }]}
@@ -217,9 +247,21 @@ export default function PlayerProfileScreen() {
           <Text style={[styles.bioTxt, isRtl && styles.rtl]}>{profile.bio}</Text>
         )}
 
-        <Text style={[styles.followCounts, isRtl && styles.rtl]}>
-          {followerCount} {t.player.followersLabel} · {followingCount} {t.player.followingLabel}
-        </Text>
+        <View style={[styles.followCountsRow, flexRow(isRtl)]}>
+          <TouchableOpacity
+            onPress={() => router.push({ pathname: "/followers", params: { userId: profile.id, type: "followers", username: profile.username } })}
+            activeOpacity={0.7}
+          >
+            <Text style={[styles.followCounts, isRtl && styles.rtl]}>{followerCount} {t.player.followersLabel}</Text>
+          </TouchableOpacity>
+          <Text style={styles.followCountsDot}>·</Text>
+          <TouchableOpacity
+            onPress={() => router.push({ pathname: "/followers", params: { userId: profile.id, type: "following", username: profile.username } })}
+            activeOpacity={0.7}
+          >
+            <Text style={[styles.followCounts, isRtl && styles.rtl]}>{followingCount} {t.player.followingLabel}</Text>
+          </TouchableOpacity>
+        </View>
 
         {!isOwnProfile && (
           <TouchableOpacity
@@ -376,7 +418,9 @@ const styles = StyleSheet.create({
   handle:        { ...Typography.body, color: Colors.muted },
   bioTxt:        { ...Typography.body, color: Colors.text, textAlign: "center", paddingHorizontal: Spacing.lg, marginTop: 2 },
 
-  followCounts: { ...Typography.body, color: Colors.sub, fontWeight: "600", marginTop: 2 },
+  followCountsRow: { alignItems: "center", gap: 6, marginTop: 2 },
+  followCounts: { ...Typography.body, color: Colors.sub, fontWeight: "600" },
+  followCountsDot: { ...Typography.body, color: Colors.muted },
 
   followBtn: {
     marginTop: Spacing.xs,

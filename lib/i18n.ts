@@ -62,6 +62,12 @@ export interface Translations {
     // Q2/Q3 don't look like skipping was never an option. See
     // handleSkipQuestion / canSkipToday in app/(tabs)/index.tsx.
     skipUsedHint: string;
+    // Small-caps section labels on the restructured Heute layout — see
+    // components/TimeCapsuleCard.tsx / components/JourneyCard.tsx (tiles
+    // under discoverSectionTitle) and the moved answerOfTheDay card (under
+    // communitySectionTitle).
+    discoverSectionTitle: string;
+    communitySectionTitle: string;
   };
   progress: {
     xpGained: (n: number) => string;
@@ -213,6 +219,7 @@ export interface Translations {
     deleteAccountFailedMsg: string;
     submitQuestionBtn: string;
     settingsSectionTitle: string;
+    sammlungSectionTitle: string;
   };
   player: {
     levelLabel: string;
@@ -242,6 +249,10 @@ export interface Translations {
     reactions: Record<CompanionType, string>;
     showcaseBtn: string;
     showcaseTitle: string;
+    // Plain (no emoji) short label for the SAMMLUNG tile row on
+    // app/(tabs)/profile.tsx — the tile itself renders its own big emoji
+    // icon above this text, so this string stays icon-free.
+    tileLabel: string;
     answersCount: (n: number) => string;
     locked: string;
     progressLabel: (count: number, threshold: number, nextStage: number) => string;
@@ -296,6 +307,14 @@ export interface Translations {
     settingsLabel: string;
     settingsHint: string;
   };
+  // app/settings.tsx — dedicated settings screen reached from profile.tsx's
+  // "Einstellungen" row; the individual toggles/buttons it hosts keep their
+  // copy in `notifications`/`sound`/`profile` above, this section only holds
+  // strings that belong to the screen itself (title, language row label).
+  settings: {
+    screenTitle: string;
+    languageLabel: string;
+  };
   ranks: {
     titles: [string, string, string, string, string];
   };
@@ -313,6 +332,9 @@ export interface Translations {
     // Shown as a separate card at the bottom of the global tab when the
     // caller doesn't appear in the top 100 — see get_my_global_rank.
     myRankLabel: (rank: number) => string;
+    // Plain (no emoji) short label for the SAMMLUNG tile row on
+    // app/(tabs)/profile.tsx — see companion.tileLabel above.
+    tileLabel: string;
   };
   answerOfTheDay: {
     title: string;
@@ -322,6 +344,14 @@ export interface Translations {
     placeholder: string;
     prompt: string;
     noResults: string;
+  };
+  // Follower/following list screen (app/followers.tsx) — reached by tapping
+  // the follower/following count on profile.tsx or player/[id].tsx.
+  followList: {
+    followersTitle: string;
+    followingTitle: string;
+    followersEmpty: string;
+    followingEmpty: string;
   };
   couple: {
     cardTitle: string;
@@ -530,19 +560,12 @@ export interface Translations {
   // app/(tabs)/index.tsx's Zeitkapsel card — solo mode, seal an answer for
   // 6 months, reveal it alongside a fresh one. See components/TimeCapsuleCard.tsx.
   timeCapsule: {
-    cardTitle: string;
-    writePromptMsg: string;
-    writeBtn: string;
     modalPlaceholder: string;
     charCounter: (used: number, max: number) => string;
     sealBtn: string;
     sealedConfirmTitle: string;
     sealedConfirmMsg: (date: string) => string;
     sealedConfirmDoneBtn: string;
-    lockedTitle: (date: string) => string;
-    lockedDaysLeft: (n: number) => string;
-    readyBadge: string;
-    openBtn: string;
     pastAnswerLabel: string;
     reflectPrompt: string;
     reflectPlaceholder: string;
@@ -556,12 +579,17 @@ export interface Translations {
     noQuestionMsg: string;
     // submit_time_capsule_entry's MONTHLY_LIMIT_REACHED — one new capsule
     // per calendar month (supabase/sql/time_capsule.sql). Realistically
-    // only a race (e.g. same account on two devices), since the
-    // write-prompt card already hides itself once this month's slot is used.
+    // only a race (e.g. same account on two devices), since the write
+    // flow already isn't reachable once this month's slot is used.
     monthlyLimitMsg: string;
-    // Shown under the write-prompt card once the player has ever sealed
-    // at least one capsule (see TimeCapsuleCard's historyCount).
-    historyCountMsg: (n: number) => string;
+    // Plain (no emoji) short label + one-word status line for the compact
+    // "MEHR ENTDECKEN" tile on app/(tabs)/index.tsx — the tile renders its
+    // own icon above these, so tileLabel stays icon-free (see
+    // profile.tsx's companion.tileLabel for the same pattern).
+    tileLabel: string;
+    tileStatusReady: string;
+    tileStatusLocked: string;
+    tileStatusWrite: string;
   };
   // app/(tabs)/index.tsx's "Kategorie-Reisen" section (components/JourneyCard.tsx)
   // and the profile badges section (app/(tabs)/profile.tsx).
@@ -581,9 +609,16 @@ export interface Translations {
     completionDoneBtn: string;
     loadFailedMsg: string;
     submitFailedMsg: string;
+    // Plain (no emoji) short label + status for the compact "MEHR
+    // ENTDECKEN" tile on app/(tabs)/index.tsx — see timeCapsule.tileLabel
+    // above for the same pattern.
+    tileLabel: string;
+    tileActiveStatus: (n: number) => string;
+    tileDiscoverStatus: string;
   };
   badges: {
     sectionTitle: string;
+    tileLabel: string;
     emptyMsg: string;
   };
 }
@@ -641,6 +676,8 @@ export const translations: Record<Lang, Translations> = {
       skipQuestionBtn: "Überspringen ⏭️",
       skippedToast: "Übersprungen",
       skipUsedHint: "Heute bereits übersprungen",
+      discoverSectionTitle: "Mehr entdecken",
+      communitySectionTitle: "Community",
     },
     progress: {
       xpGained:                (n) => `+${n} XP`,
@@ -784,6 +821,7 @@ export const translations: Record<Lang, Translations> = {
       deleteAccountFailedMsg:    "Konto konnte nicht gelöscht werden. Bitte versuch es erneut.",
       submitQuestionBtn:         "💡 Frage vorschlagen",
       settingsSectionTitle:      "⚙️ Einstellungen",
+      sammlungSectionTitle:      "Sammlung",
     },
     player: {
       levelLabel:    "Level",
@@ -818,6 +856,7 @@ export const translations: Record<Lang, Translations> = {
       },
       showcaseBtn:   "Meine Begleiter",
       showcaseTitle: "Begleiter-Sammlung",
+      tileLabel:     "Begleiter",
       answersCount:  (n) => `${n} Antwort${n === 1 ? "" : "en"}`,
       locked:        "Gesperrt",
       progressLabel: (count, threshold, nextStage) => `${count}/${threshold} Antworten bis Stufe ${nextStage}`,
@@ -866,6 +905,10 @@ export const translations: Record<Lang, Translations> = {
       settingsLabel: "Soundeffekte",
       settingsHint:  "Kurze Sounds bei Antworten, Votes, Siegen und Levelaufstiegen.",
     },
+    settings: {
+      screenTitle:   "Einstellungen",
+      languageLabel: "Sprache",
+    },
     ranks: {
       titles: ["Neuling", "Denker", "Visionär", "Meister", "Legende"],
     },
@@ -879,6 +922,7 @@ export const translations: Record<Lang, Translations> = {
       globalTab:     "🌍 Global",
       friendsTab:    "👥 Freunde",
       myRankLabel:   (rank) => `Dein Rang: #${rank}`,
+      tileLabel:     "Rangliste",
     },
     answerOfTheDay: {
       title:    "🏆 Antwort des Tages",
@@ -888,6 +932,12 @@ export const translations: Record<Lang, Translations> = {
       placeholder: "Nach Nutzername suchen…",
       prompt:      "Suche nach anderen Spielern",
       noResults:   "Keine Spieler gefunden",
+    },
+    followList: {
+      followersTitle: "Follower",
+      followingTitle: "Gefolgt",
+      followersEmpty: "Noch keine Follower.",
+      followingEmpty: "Folgt noch niemandem.",
     },
     couple: {
       cardTitle:            "💜 Zu zweit",
@@ -1110,19 +1160,12 @@ export const translations: Record<Lang, Translations> = {
       by: (username) => `💡 von @${username}`,
     },
     timeCapsule: {
-      cardTitle:          "⏳ Zeitkapsel",
-      writePromptMsg:     "Versiegele eine Antwort für dein zukünftiges Ich",
-      writeBtn:           "Jetzt schreiben",
       modalPlaceholder:   "Deine Antwort… (max. 500 Zeichen)",
       charCounter:        (used, max) => `${used}/${max}`,
       sealBtn:             "Versiegeln 🔒",
       sealedConfirmTitle:  "Versiegelt 🔒",
       sealedConfirmMsg:    (date) => `Wird am ${date} geöffnet`,
       sealedConfirmDoneBtn:"Fertig",
-      lockedTitle:         (date) => `Wird geöffnet am ${date}`,
-      lockedDaysLeft:      (n) => `Noch ${n} Tag${n === 1 ? "" : "e"}`,
-      readyBadge:          "📬 Du hast eine Nachricht von dir selbst!",
-      openBtn:             "Öffnen",
       pastAnswerLabel:     "Deine Antwort von damals",
       reflectPrompt:       "Wie würdest du heute antworten?",
       reflectPlaceholder:  "Deine Antwort… (max. 500 Zeichen)",
@@ -1135,7 +1178,10 @@ export const translations: Record<Lang, Translations> = {
       revealFailedMsg:     "Öffnen fehlgeschlagen. Bitte versuch es erneut.",
       noQuestionMsg:       "Du hast bereits alle Zeitkapsel-Fragen versiegelt.",
       monthlyLimitMsg:     "Du hast diesen Monat bereits eine Zeitkapsel versiegelt",
-      historyCountMsg:     (n) => `Du hast bereits ${n} Kapsel${n === 1 ? "" : "n"} versiegelt`,
+      tileLabel:           "Zeitkapsel",
+      tileStatusReady:     "bereit!",
+      tileStatusLocked:    "versiegelt",
+      tileStatusWrite:     "schreiben",
     },
     journeys: {
       sectionTitle:        "🗺️ Kategorie-Reisen",
@@ -1153,9 +1199,13 @@ export const translations: Record<Lang, Translations> = {
       completionDoneBtn:   "Fertig",
       loadFailedMsg:       "Reisen konnten nicht geladen werden.",
       submitFailedMsg:     "Antwort konnte nicht gesendet werden. Bitte versuch es erneut.",
+      tileLabel:           "Reisen",
+      tileActiveStatus:    (n) => `${n} aktiv`,
+      tileDiscoverStatus:  "Neu entdecken",
     },
     badges: {
       sectionTitle: "🏅 Abzeichen",
+      tileLabel:    "Abzeichen",
       emptyMsg:     "Noch keine Abzeichen — schließe eine Reise ab, um dein erstes freizuschalten.",
     },
   },
@@ -1212,6 +1262,8 @@ export const translations: Record<Lang, Translations> = {
       skipQuestionBtn: "تخطي ⏭️",
       skippedToast: "تم التخطي",
       skipUsedHint: "لقد استخدمت التخطي اليوم بالفعل",
+      discoverSectionTitle: "اكتشف المزيد",
+      communitySectionTitle: "المجتمع",
     },
     progress: {
       xpGained:                (n) => `+${n} نقطة خبرة`,
@@ -1355,6 +1407,7 @@ export const translations: Record<Lang, Translations> = {
       deleteAccountFailedMsg:    "تعذر حذف الحساب. حاول مرة أخرى.",
       submitQuestionBtn:         "💡 اقترح سؤالاً",
       settingsSectionTitle:      "⚙️ الإعدادات",
+      sammlungSectionTitle:      "المقتنيات",
     },
     player: {
       levelLabel:    "المستوى",
@@ -1389,6 +1442,7 @@ export const translations: Record<Lang, Translations> = {
       },
       showcaseBtn:   "رفقائي",
       showcaseTitle: "مجموعة الرفقاء",
+      tileLabel:     "الرفقاء",
       answersCount:  (n) => `${n} إجابة`,
       locked:        "مقفل",
       progressLabel: (count, threshold, nextStage) => `${count}/${threshold} إجابة حتى المستوى ${nextStage}`,
@@ -1437,6 +1491,10 @@ export const translations: Record<Lang, Translations> = {
       settingsLabel: "المؤثرات الصوتية",
       settingsHint:  "أصوات قصيرة عند الإجابة والتصويت والفوز والترقية للمستوى التالي.",
     },
+    settings: {
+      screenTitle:   "الإعدادات",
+      languageLabel: "اللغة",
+    },
     ranks: {
       titles: ["مبتدئ", "مفكر", "صاحب رؤية", "أستاذ", "أسطورة"],
     },
@@ -1450,6 +1508,7 @@ export const translations: Record<Lang, Translations> = {
       globalTab:     "🌍 عالمي",
       friendsTab:    "👥 الأصدقاء",
       myRankLabel:   (rank) => `ترتيبك: #${rank}`,
+      tileLabel:     "لوحة المتصدرين",
     },
     answerOfTheDay: {
       title:    "🏆 إجابة اليوم",
@@ -1459,6 +1518,12 @@ export const translations: Record<Lang, Translations> = {
       placeholder: "ابحث عن اسم مستخدم…",
       prompt:      "ابحث عن لاعبين آخرين",
       noResults:   "لا يوجد لاعبون",
+    },
+    followList: {
+      followersTitle: "المتابعون",
+      followingTitle: "يتابع",
+      followersEmpty: "لا يوجد متابعون بعد.",
+      followingEmpty: "لا يتابع أحداً بعد.",
     },
     couple: {
       cardTitle:            "💜 مع بعض",
@@ -1681,19 +1746,12 @@ export const translations: Record<Lang, Translations> = {
       by: (username) => `💡 من @${username}`,
     },
     timeCapsule: {
-      cardTitle:          "⏳ كبسولة الزمن",
-      writePromptMsg:     "احفظ إجابة لنفسك في المستقبل",
-      writeBtn:           "اكتب الآن",
       modalPlaceholder:   "إجابتك… (٥٠٠ حرف كحد أقصى)",
       charCounter:        (used, max) => `${used}/${max}`,
       sealBtn:             "إغلاق 🔒",
       sealedConfirmTitle:  "تم الإغلاق 🔒",
       sealedConfirmMsg:    (date) => `ستُفتح في ${date}`,
       sealedConfirmDoneBtn:"تم",
-      lockedTitle:         (date) => `ستُفتح في ${date}`,
-      lockedDaysLeft:      (n) => `باقي ${n} يوم`,
-      readyBadge:          "📬 لديك رسالة من نفسك!",
-      openBtn:             "فتح",
       pastAnswerLabel:     "إجابتك من ذلك الوقت",
       reflectPrompt:       "كيف ستجيب اليوم؟",
       reflectPlaceholder:  "إجابتك… (٥٠٠ حرف كحد أقصى)",
@@ -1706,7 +1764,10 @@ export const translations: Record<Lang, Translations> = {
       revealFailedMsg:     "فشل الفتح. حاول مرة أخرى.",
       noQuestionMsg:       "لقد أغلقت جميع أسئلة كبسولة الزمن بالفعل.",
       monthlyLimitMsg:     "لقد أرسلت كبسولة هذا الشهر",
-      historyCountMsg:     (n) => `لقد أغلقت ${n} كبسولة بالفعل`,
+      tileLabel:           "كبسولة الزمن",
+      tileStatusReady:     "جاهزة!",
+      tileStatusLocked:    "مغلقة",
+      tileStatusWrite:     "اكتب",
     },
     journeys: {
       sectionTitle:        "🗺️ رحلات الفئات",
@@ -1724,9 +1785,13 @@ export const translations: Record<Lang, Translations> = {
       completionDoneBtn:   "تم",
       loadFailedMsg:       "تعذر تحميل الرحلات.",
       submitFailedMsg:     "تعذر إرسال الإجابة. حاول مرة أخرى.",
+      tileLabel:           "رحلات",
+      tileActiveStatus:    (n) => `${n} نشطة`,
+      tileDiscoverStatus:  "اكتشف جديد",
     },
     badges: {
       sectionTitle: "🏅 الأوسمة",
+      tileLabel:    "الأوسمة",
       emptyMsg:     "لا توجد أوسمة بعد — أكمل رحلة لفتح أول وسام لك.",
     },
   },
@@ -1783,6 +1848,8 @@ export const translations: Record<Lang, Translations> = {
       skipQuestionBtn: "Skip ⏭️",
       skippedToast: "Skipped",
       skipUsedHint: "Already skipped today",
+      discoverSectionTitle: "Discover more",
+      communitySectionTitle: "Community",
     },
     progress: {
       xpGained:                (n) => `+${n} XP`,
@@ -1926,6 +1993,7 @@ export const translations: Record<Lang, Translations> = {
       deleteAccountFailedMsg:    "Failed to delete account. Please try again.",
       submitQuestionBtn:         "💡 Suggest a question",
       settingsSectionTitle:      "⚙️ Settings",
+      sammlungSectionTitle:      "Collection",
     },
     player: {
       levelLabel:    "Level",
@@ -1960,6 +2028,7 @@ export const translations: Record<Lang, Translations> = {
       },
       showcaseBtn:   "My Companions",
       showcaseTitle: "Companion Collection",
+      tileLabel:     "Companions",
       answersCount:  (n) => `${n} answer${n === 1 ? "" : "s"}`,
       locked:        "Locked",
       progressLabel: (count, threshold, nextStage) => `${count}/${threshold} answers to stage ${nextStage}`,
@@ -2008,6 +2077,10 @@ export const translations: Record<Lang, Translations> = {
       settingsLabel: "Sound Effects",
       settingsHint:  "Short sounds for answers, votes, wins, and level ups.",
     },
+    settings: {
+      screenTitle:   "Settings",
+      languageLabel: "Language",
+    },
     ranks: {
       titles: ["Newcomer", "Thinker", "Visionary", "Master", "Legend"],
     },
@@ -2021,6 +2094,7 @@ export const translations: Record<Lang, Translations> = {
       globalTab:     "🌍 Global",
       friendsTab:    "👥 Friends",
       myRankLabel:   (rank) => `Your rank: #${rank}`,
+      tileLabel:     "Leaderboard",
     },
     answerOfTheDay: {
       title:    "🏆 Answer of the Day",
@@ -2030,6 +2104,12 @@ export const translations: Record<Lang, Translations> = {
       placeholder: "Search by username…",
       prompt:      "Search for other players",
       noResults:   "No players found",
+    },
+    followList: {
+      followersTitle: "Followers",
+      followingTitle: "Following",
+      followersEmpty: "No followers yet.",
+      followingEmpty: "Not following anyone yet.",
     },
     couple: {
       cardTitle:            "💜 Together",
@@ -2252,19 +2332,12 @@ export const translations: Record<Lang, Translations> = {
       by: (username) => `💡 by @${username}`,
     },
     timeCapsule: {
-      cardTitle:          "⏳ Time Capsule",
-      writePromptMsg:     "Seal an answer for your future self",
-      writeBtn:           "Write now",
       modalPlaceholder:   "Your answer… (max. 500 characters)",
       charCounter:        (used, max) => `${used}/${max}`,
       sealBtn:             "Seal 🔒",
       sealedConfirmTitle:  "Sealed 🔒",
       sealedConfirmMsg:    (date) => `Opens on ${date}`,
       sealedConfirmDoneBtn:"Done",
-      lockedTitle:         (date) => `Opens on ${date}`,
-      lockedDaysLeft:      (n) => `${n} day${n === 1 ? "" : "s"} left`,
-      readyBadge:          "📬 You have a message from yourself!",
-      openBtn:             "Open",
       pastAnswerLabel:     "Your answer from back then",
       reflectPrompt:       "How would you answer today?",
       reflectPlaceholder:  "Your answer… (max. 500 characters)",
@@ -2277,7 +2350,10 @@ export const translations: Record<Lang, Translations> = {
       revealFailedMsg:     "Opening failed. Please try again.",
       noQuestionMsg:       "You've already sealed every time capsule question.",
       monthlyLimitMsg:     "You already sealed a capsule this month",
-      historyCountMsg:     (n) => `You've already sealed ${n} capsule${n === 1 ? "" : "s"}`,
+      tileLabel:           "Time Capsule",
+      tileStatusReady:     "ready!",
+      tileStatusLocked:    "sealed",
+      tileStatusWrite:     "write",
     },
     journeys: {
       sectionTitle:        "🗺️ Category Journeys",
@@ -2295,9 +2371,13 @@ export const translations: Record<Lang, Translations> = {
       completionDoneBtn:   "Done",
       loadFailedMsg:       "Couldn't load your journeys.",
       submitFailedMsg:     "Couldn't send your answer. Please try again.",
+      tileLabel:           "Journeys",
+      tileActiveStatus:    (n) => `${n} active`,
+      tileDiscoverStatus:  "Discover new",
     },
     badges: {
       sectionTitle: "🏅 Badges",
+      tileLabel:    "Badges",
       emptyMsg:     "No badges yet — complete a journey to unlock your first.",
     },
   },

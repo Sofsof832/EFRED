@@ -8,7 +8,7 @@
 // Reached from the "🏆 Rangliste" button on app/(tabs)/profile.tsx.
 
 import React, { useEffect, useState } from "react";
-import { View, Text, ScrollView, TouchableOpacity, ActivityIndicator, StyleSheet } from "react-native";
+import { View, Text, ScrollView, TouchableOpacity, ActivityIndicator, StyleSheet, RefreshControl } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
 import { Colors, Spacing, Typography, BorderRadius, type StyleKey } from "../constants/design";
@@ -58,40 +58,58 @@ export default function LeaderboardScreen() {
 
   const [tab, setTab] = useState<Tab>("global");
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
   const [rows, setRows] = useState<LeaderboardRow[]>([]);
   const [myRank, setMyRank] = useState<{ rank: number; total_xp: number } | null>(null);
   const [loadFailed, setLoadFailed] = useState(false);
+
+  // clearOnError: true for the initial-mount/tab-switch fetch (a failure
+  // there means the list on screen belongs to the WRONG tab and must not
+  // be left up), false for a pull-to-refresh (a failure there should leave
+  // the already-loaded list exactly as it was, not blank it out).
+  const fetchLeaderboard = async (isCancelled: () => boolean = () => false, clearOnError = false) => {
+    if (!currentUser) return;
+    setLoadFailed(false);
+    try {
+      if (tab === "global") {
+        const [globalRows, rank] = await Promise.all([
+          social.getGlobalLeaderboard(100),
+          social.getMyGlobalRank(),
+        ]);
+        if (isCancelled()) return;
+        setRows(globalRows);
+        setMyRank(rank);
+      } else {
+        const data = await social.getFriendsLeaderboard(currentUser.id);
+        if (isCancelled()) return;
+        setRows(data);
+      }
+    } catch (err) {
+      console.error("[Leaderboard] load failed:", err);
+      if (isCancelled()) return;
+      if (clearOnError) { setRows([]); setLoadFailed(true); }
+    }
+  };
 
   useEffect(() => {
     let cancelled = false;
     if (!currentUser) { setLoading(false); return; }
     (async () => {
       setLoading(true);
-      setLoadFailed(false);
-      setMyRank(null);
-      try {
-        if (tab === "global") {
-          const [globalRows, rank] = await Promise.all([
-            social.getGlobalLeaderboard(100),
-            social.getMyGlobalRank(),
-          ]);
-          if (cancelled) return;
-          setRows(globalRows);
-          setMyRank(rank);
-        } else {
-          const data = await social.getFriendsLeaderboard(currentUser.id);
-          if (cancelled) return;
-          setRows(data);
-        }
-      } catch (err) {
-        console.error("[Leaderboard] load failed:", err);
-        if (!cancelled) setLoadFailed(true);
-      } finally {
-        if (!cancelled) setLoading(false);
-      }
+      await fetchLeaderboard(() => cancelled, true);
+      if (!cancelled) setLoading(false);
     })();
     return () => { cancelled = true; };
   }, [currentUser?.id, tab]);
+
+  const handleRefresh = async () => {
+    setRefreshing(true);
+    try {
+      await fetchLeaderboard();
+    } finally {
+      setRefreshing(false);
+    }
+  };
 
   // Friends: get_friends_leaderboard always includes the caller — a lone
   // row means they follow nobody yet, which is exactly what emptyMsg
@@ -111,6 +129,15 @@ export default function LeaderboardScreen() {
       style={styles.root}
       contentContainerStyle={[styles.content, { paddingTop: insets.top + 8, paddingBottom: insets.bottom + 40 }]}
       showsVerticalScrollIndicator={false}
+      refreshControl={
+        <RefreshControl
+          refreshing={refreshing}
+          onRefresh={handleRefresh}
+          tintColor={Colors.accent}
+          colors={[Colors.accent]}
+          progressBackgroundColor={Colors.surface}
+        />
+      }
     >
       <TouchableOpacity
         style={[styles.backBtn, { alignSelf: isRtl ? "flex-end" : "flex-start" }]}
