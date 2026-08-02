@@ -25,7 +25,6 @@ import {
   Easing,
   KeyboardAvoidingView,
   Platform,
-  Alert,
   ActivityIndicator,
   Share,
 } from "react-native";
@@ -480,7 +479,7 @@ export default function CoupleScreen() {
 
   const handleCreate = async () => {
     if (!currentUser) {
-      Alert.alert(t.couple.notLoggedInTitle, t.couple.notLoggedInMsg);
+      showAlert(t.couple.notLoggedInTitle, t.couple.notLoggedInMsg);
       return;
     }
     if (busy) return;
@@ -496,7 +495,7 @@ export default function CoupleScreen() {
       });
       enterRoom(roomRow as Room, true);
     } catch {
-      Alert.alert(t.couple.createFailedTitle, t.couple.createFailedMsg);
+      showAlert(t.couple.createFailedTitle, t.couple.createFailedMsg);
     } finally {
       setBusy(false);
     }
@@ -506,7 +505,7 @@ export default function CoupleScreen() {
     const code = joinInput.trim().toUpperCase();
     const trimmedGuestName = guestName.trim();
     if (code.length < 6) {
-      Alert.alert(t.couple.invalidCodeTitle, t.couple.invalidCodeMsg);
+      showAlert(t.couple.invalidCodeTitle, t.couple.invalidCodeMsg);
       return;
     }
     if (!currentUser && !trimmedGuestName) return;
@@ -532,7 +531,7 @@ export default function CoupleScreen() {
         showAlert("", t.couple.wrongModeNotCoupleMsg);
         return;
       }
-      Alert.alert(t.couple.invalidCodeTitle, t.couple.invalidCodeMsg);
+      showAlert(t.couple.invalidCodeTitle, t.couple.invalidCodeMsg);
     } finally {
       setBusy(false);
     }
@@ -588,7 +587,7 @@ export default function CoupleScreen() {
       setSubmitted(true);
       await refetchAnswers();
     } catch {
-      Alert.alert(t.couple.createFailedTitle, t.couple.createFailedMsg);
+      showAlert(t.couple.createFailedTitle, t.couple.createFailedMsg);
     } finally {
       setBusy(false);
     }

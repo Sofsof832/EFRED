@@ -7,7 +7,6 @@ import {
   ScrollView,
   StyleSheet,
   ActivityIndicator,
-  Alert,
   KeyboardAvoidingView,
   Platform,
   Modal,
@@ -175,13 +174,13 @@ export default function AdminScreen() {
     try {
       const candidateId = await admin.getRandomNonDailyQuestionId();
       if (!candidateId) {
-        Alert.alert("", t.admin.noCandidateQuestions);
+        showAlert("", t.admin.noCandidateQuestions);
         return;
       }
       await admin.setDailySlot(slot, candidateId);
       await loadDailyQuestions();
     } catch {
-      Alert.alert("", t.admin.setDailyQuestionFailed);
+      showAlert("", t.admin.setDailyQuestionFailed);
     } finally {
       setPickingSlot(null);
     }
@@ -356,7 +355,7 @@ export default function AdminScreen() {
       await loadDailyQuestions();
       closePicker();
     } catch {
-      Alert.alert("", t.admin.pickerSettingFailedMsg);
+      showAlert("", t.admin.pickerSettingFailedMsg);
     } finally {
       setSettingPickedQuestion(false);
     }
@@ -623,7 +622,7 @@ export default function AdminScreen() {
       setEditingQuestionId(null);
       setEditForm(null);
     } catch {
-      Alert.alert("", t.admin.updateQuestionFailed);
+      showAlert("", t.admin.updateQuestionFailed);
     } finally {
       setSavingQuestion(false);
     }
@@ -892,7 +891,7 @@ export default function AdminScreen() {
     setClearLocalBusy(true);
     clearAnsweredQuestionIds();
     setClearLocalBusy(false);
-    Alert.alert("", t.admin.deleteDone);
+    showAlert("", t.admin.deleteDone);
   };
 
   const handleDeleteDb = (u: UserStats) => {
