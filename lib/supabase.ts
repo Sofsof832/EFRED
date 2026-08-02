@@ -521,6 +521,14 @@ export const answers = {
 
   // Last N public answers by a user, newest first, with the question text
   // for context — powers the answer cards on a public profile.
+  // room_id is null excludes Party/Couple room answers — the only three
+  // places that ever insert into `answers` are Heute (no room_id at
+  // all), Party, and Couple (both always pass room_id: currentRoom.id),
+  // so this is equivalent to "answered via the Heute screen" in this
+  // schema, same reasoning as get_feed's own room_id filter (see
+  // comments.sql). Journey answers live in the separate journey_answers
+  // table entirely, never in `answers`, so nothing extra is needed to
+  // keep those out of a public profile's history.
   getPublicForUser: async (userId: string, limit = 10) => {
     const { data, error } = await supabase
       .from("answers")
@@ -530,6 +538,7 @@ export const answers = {
       `)
       .eq("user_id", userId)
       .eq("is_flagged", false)
+      .is("room_id", null)
       .order("created_at", { ascending: false })
       .limit(limit);
     if (error) throw error;
@@ -546,6 +555,9 @@ export const answers = {
   // answer from yourself. Also selects text_en (getPublicForUser doesn't),
   // so the question can be shown in whichever of the 3 langs the caller
   // is currently using rather than always falling back to German/Arabic.
+  // room_id is null excludes Party/Couple room answers — see
+  // getPublicForUser's comment above for why that's equivalent to
+  // "answered via the Heute screen" in this schema.
   getOwnHistory: async (limit = 20) => {
     const { data: { user } } = await supabase.auth.getUser();
     if (!user) return [];
@@ -556,6 +568,7 @@ export const answers = {
         questions ( text_de, text_ar, text_en )
       `)
       .eq("user_id", user.id)
+      .is("room_id", null)
       .order("created_at", { ascending: false })
       .limit(limit);
     if (error) throw error;
