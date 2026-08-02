@@ -551,6 +551,29 @@ export interface Translations {
     // at least one capsule (see TimeCapsuleCard's historyCount).
     historyCountMsg: (n: number) => string;
   };
+  // app/(tabs)/index.tsx's "Kategorie-Reisen" section (components/JourneyCard.tsx)
+  // and the profile badges section (app/(tabs)/profile.tsx).
+  journeys: {
+    sectionTitle: string;
+    progressLabel: (current: number, total: number) => string;
+    completedLabel: string;
+    startBtn: string;
+    continueBtn: string;
+    questionCounter: (current: number, total: number) => string;
+    placeholder: string;
+    charCounter: (used: number, max: number) => string;
+    submitBtn: string;
+    completionTitle: string;
+    completionXpMsg: (n: number) => string;
+    completionBadgeMsg: string;
+    completionDoneBtn: string;
+    loadFailedMsg: string;
+    submitFailedMsg: string;
+  };
+  badges: {
+    sectionTitle: string;
+    emptyMsg: string;
+  };
 }
 
 export const translations: Record<Lang, Translations> = {
@@ -1098,6 +1121,27 @@ export const translations: Record<Lang, Translations> = {
       monthlyLimitMsg:     "Du hast diesen Monat bereits eine Zeitkapsel versiegelt",
       historyCountMsg:     (n) => `Du hast bereits ${n} Kapsel${n === 1 ? "" : "n"} versiegelt`,
     },
+    journeys: {
+      sectionTitle:        "🗺️ Kategorie-Reisen",
+      progressLabel:       (current, total) => `${current}/${total} Fragen beantwortet`,
+      completedLabel:      "Abgeschlossen ✓",
+      startBtn:            "Starten",
+      continueBtn:         "Weiter",
+      questionCounter:     (current, total) => `Frage ${current} von ${total}`,
+      placeholder:         "Deine Antwort… (max. 500 Zeichen)",
+      charCounter:         (used, max) => `${used}/${max}`,
+      submitBtn:           "Antworten",
+      completionTitle:     "🎉 Reise abgeschlossen!",
+      completionXpMsg:     (n) => `+${n} XP`,
+      completionBadgeMsg:  "Abzeichen freigeschaltet! 🏅",
+      completionDoneBtn:   "Fertig",
+      loadFailedMsg:       "Reisen konnten nicht geladen werden.",
+      submitFailedMsg:     "Antwort konnte nicht gesendet werden. Bitte versuch es erneut.",
+    },
+    badges: {
+      sectionTitle: "🏅 Abzeichen",
+      emptyMsg:     "Noch keine Abzeichen — schließe eine Reise ab, um dein erstes freizuschalten.",
+    },
   },
 
   AR: {
@@ -1644,6 +1688,27 @@ export const translations: Record<Lang, Translations> = {
       monthlyLimitMsg:     "لقد أرسلت كبسولة هذا الشهر",
       historyCountMsg:     (n) => `لقد أغلقت ${n} كبسولة بالفعل`,
     },
+    journeys: {
+      sectionTitle:        "🗺️ رحلات الفئات",
+      progressLabel:       (current, total) => `${current}/${total} أسئلة تمت الإجابة عنها`,
+      completedLabel:      "مكتملة ✓",
+      startBtn:            "ابدأ",
+      continueBtn:         "متابعة",
+      questionCounter:     (current, total) => `السؤال ${current} من ${total}`,
+      placeholder:         "إجابتك… (٥٠٠ حرف كحد أقصى)",
+      charCounter:         (used, max) => `${used}/${max}`,
+      submitBtn:           "إرسال",
+      completionTitle:     "🎉 اكتملت الرحلة!",
+      completionXpMsg:     (n) => `+${n} نقطة خبرة`,
+      completionBadgeMsg:  "تم فتح وسام جديد! 🏅",
+      completionDoneBtn:   "تم",
+      loadFailedMsg:       "تعذر تحميل الرحلات.",
+      submitFailedMsg:     "تعذر إرسال الإجابة. حاول مرة أخرى.",
+    },
+    badges: {
+      sectionTitle: "🏅 الأوسمة",
+      emptyMsg:     "لا توجد أوسمة بعد — أكمل رحلة لفتح أول وسام لك.",
+    },
   },
 
   EN: {
@@ -2189,6 +2254,27 @@ export const translations: Record<Lang, Translations> = {
       noQuestionMsg:       "You've already sealed every time capsule question.",
       monthlyLimitMsg:     "You already sealed a capsule this month",
       historyCountMsg:     (n) => `You've already sealed ${n} capsule${n === 1 ? "" : "s"}`,
+    },
+    journeys: {
+      sectionTitle:        "🗺️ Category Journeys",
+      progressLabel:       (current, total) => `${current}/${total} questions answered`,
+      completedLabel:      "Completed ✓",
+      startBtn:            "Start",
+      continueBtn:         "Continue",
+      questionCounter:     (current, total) => `Question ${current} of ${total}`,
+      placeholder:         "Your answer… (max. 500 characters)",
+      charCounter:         (used, max) => `${used}/${max}`,
+      submitBtn:           "Submit",
+      completionTitle:     "🎉 Journey complete!",
+      completionXpMsg:     (n) => `+${n} XP`,
+      completionBadgeMsg:  "Badge unlocked! 🏅",
+      completionDoneBtn:   "Done",
+      loadFailedMsg:       "Couldn't load your journeys.",
+      submitFailedMsg:     "Couldn't send your answer. Please try again.",
+    },
+    badges: {
+      sectionTitle: "🏅 Badges",
+      emptyMsg:     "No badges yet — complete a journey to unlock your first.",
     },
   },
 };

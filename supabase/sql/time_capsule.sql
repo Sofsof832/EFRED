@@ -220,7 +220,13 @@ begin
   if char_length(p_answer_text) > 500 then
     raise exception 'Answer too long';
   end if;
-  if not exists (select 1 from public.time_capsule_questions where id = p_question_id and is_active = true) then
+  -- Table alias + qualified column required, not just style: this
+  -- function's RETURNS TABLE (id uuid, …) implicitly declares `id` as a
+  -- PL/pgSQL OUT-parameter variable for the whole function body, so a
+  -- bare `id` here is ambiguous between that variable and
+  -- time_capsule_questions' own id column (42702) — same bug class as
+  -- category_journeys.sql's submit_journey_answer.
+  if not exists (select 1 from public.time_capsule_questions tcq where tcq.id = p_question_id and tcq.is_active = true) then
     raise exception 'Unknown or inactive question';
   end if;
   -- One new capsule per calendar month — the client's write-prompt card

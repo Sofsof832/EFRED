@@ -1756,3 +1756,93 @@ export const timeCapsule = {
     if (error) throw error;
   },
 };
+
+// ── CATEGORY JOURNEYS (Kategorie-Reisen) ────────────────────────
+// Thematic series of 8 curated, personal questions a player works
+// through at their own pace. See supabase/sql/category_journeys.sql.
+export interface Journey {
+  id: string;
+  title_de: string;
+  title_ar: string;
+  title_en: string | null;
+  description_de: string;
+  description_ar: string;
+  description_en: string | null;
+  icon: string;
+  color: string;
+  total_questions: number;
+  order_index: number;
+  current_question_index: number;
+  is_completed: boolean;
+}
+
+export interface JourneyQuestion {
+  id: string;
+  question_de: string;
+  question_ar: string;
+  question_en: string | null;
+  order_index: number;
+}
+
+export interface JourneyAnswer {
+  question_index: number;
+  answer_text: string;
+  created_at: string;
+}
+
+export interface UserBadge {
+  badge_type: string;
+  journey_id: string;
+  icon: string;
+  title_de: string;
+  title_ar: string;
+  title_en: string | null;
+  earned_at: string;
+}
+
+export const journeys = {
+  getActive: async (): Promise<Journey[]> => {
+    const { data, error } = await supabase.rpc("get_active_journeys");
+    if (error) throw error;
+    return (data ?? []) as Journey[];
+  },
+
+  getQuestions: async (journeyId: string): Promise<JourneyQuestion[]> => {
+    const { data, error } = await supabase.rpc("get_journey_questions", { p_journey_id: journeyId });
+    if (error) throw error;
+    return (data ?? []) as JourneyQuestion[];
+  },
+
+  // Returns the RPC's own bookkeeping (new_index / is_completed / whether
+  // THIS call is what tipped it into xp_awarded/badge_awarded — both are
+  // only ever true here on the one call that actually completes the
+  // journey, never on a later resubmit attempt) so the modal can show
+  // the completion screen immediately, no extra fetch.
+  submitAnswer: async (
+    journeyId: string,
+    questionIndex: number,
+    answerText: string
+  ): Promise<{ new_index: number; is_completed: boolean; xp_awarded: boolean; badge_awarded: boolean }> => {
+    const { data, error } = await supabase.rpc("submit_journey_answer", {
+      p_journey_id: journeyId,
+      p_question_index: questionIndex,
+      p_answer_text: answerText,
+    });
+    if (error) throw error;
+    const row = (data as { new_index: number; is_completed: boolean; xp_awarded: boolean; badge_awarded: boolean }[] | null)?.[0];
+    if (!row) throw new Error("submit_journey_answer returned no row");
+    return row;
+  },
+
+  getAnswers: async (journeyId: string): Promise<JourneyAnswer[]> => {
+    const { data, error } = await supabase.rpc("get_journey_answers", { p_journey_id: journeyId });
+    if (error) throw error;
+    return (data ?? []) as JourneyAnswer[];
+  },
+
+  getBadges: async (): Promise<UserBadge[]> => {
+    const { data, error } = await supabase.rpc("get_user_badges");
+    if (error) throw error;
+    return (data ?? []) as UserBadge[];
+  },
+};

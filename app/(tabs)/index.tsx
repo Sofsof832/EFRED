@@ -43,6 +43,7 @@ import { ReactionBar } from "../../components/ReactionBar";
 import { ReportModal } from "../../components/ReportModal";
 import { CommentSection } from "../../components/CommentSection";
 import { TimeCapsuleCard } from "../../components/TimeCapsuleCard";
+import { JourneyCard } from "../../components/JourneyCard";
 
 // Wrap once at module level
 const AnimatedTouchable = Animated.createAnimatedComponent(TouchableOpacity);
@@ -2253,6 +2254,8 @@ export default function HomeScreen() {
             )}
 
             <TimeCapsuleCard lang={lang} />
+
+            <JourneyCard lang={lang} />
 
             <ProfileBanner lang={lang} />
 

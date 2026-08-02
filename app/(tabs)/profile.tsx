@@ -17,7 +17,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
 import * as ImagePicker from "expo-image-picker";
 import { Colors, Spacing, Typography, BorderRadius, type StyleKey } from "../../constants/design";
-import { auth, supabase, social, answers as answersApi } from "../../lib/supabase";
+import { auth, supabase, social, answers as answersApi, journeys as journeysApi, type UserBadge } from "../../lib/supabase";
 import { useLangStore, useAuthStore, useProgressStore, useNotificationStore, useSoundStore, type User } from "../../store";
 import { translations, LANGS, type Lang } from "../../lib/i18n";
 import { flexRow } from "../../lib/rtl";
@@ -269,6 +269,23 @@ export default function ProfileScreen() {
         // Best-effort; counts just keep their previous values.
       }
     })();
+    return () => { cancelled = true; };
+  }, [profile?.id]);
+
+  // Journey badges — see components/JourneyCard.tsx / supabase/sql/
+  // category_journeys.sql. Refetched whenever profile?.id changes (same
+  // trigger as followers/following above), which also covers coming back
+  // here right after completing a journey elsewhere in the same session.
+  const [badges, setBadges] = useState<UserBadge[]>([]);
+  useEffect(() => {
+    let cancelled = false;
+    if (!profile?.id) { setBadges([]); return; }
+    journeysApi.getBadges()
+      .then((rows) => { if (!cancelled) setBadges(rows); })
+      .catch((err) => {
+        console.error("[Profile] getBadges failed:", err);
+        if (!cancelled) setBadges([]);
+      });
     return () => { cancelled = true; };
   }, [profile?.id]);
 
@@ -796,6 +813,25 @@ export default function ProfileScreen() {
         lang={lang}
       />
 
+      {/* ── Badges: earned journey badges (components/JourneyCard.tsx) ── */}
+      <View style={styles.badgesSection}>
+        <Text style={[styles.sectionTitle, isRtl && styles.rtl]}>{t.badges.sectionTitle}</Text>
+        {badges.length === 0 ? (
+          <Text style={[styles.badgesEmptyTxt, isRtl && styles.rtl]}>{t.badges.emptyMsg}</Text>
+        ) : (
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={[styles.badgesRow, flexRow(isRtl)]}>
+            {badges.map((b) => (
+              <View key={b.badge_type} style={styles.badgeChip}>
+                <Text style={styles.badgeIcon}>{b.icon}</Text>
+                <Text style={[styles.badgeTitle, isRtl && styles.rtl]} numberOfLines={2}>
+                  {lang === "DE" ? b.title_de : lang === "AR" ? b.title_ar : b.title_en ?? b.title_de}
+                </Text>
+              </View>
+            ))}
+          </ScrollView>
+        )}
+      </View>
+
       {/* ── Einstellungen: sound + daily reminder ──────────── */}
       {/* Grouped under one clearly-titled section and placed above the
           (up to 20-card-long) answer history — previously these two
@@ -1103,6 +1139,23 @@ const styles = StyleSheet.create({
   showcaseBtnRow: { alignItems: "center", justifyContent: "center", gap: Spacing.sm },
   showcaseBtnIcon: { fontSize: 18 },
   showcaseBtnTxt: { ...Typography.button, color: Colors.text, fontWeight: "800" },
+
+  badgesSection: { marginTop: Spacing.lg },
+  badgesEmptyTxt: { ...Typography.caption, color: Colors.muted },
+  badgesRow: { gap: Spacing.sm, paddingVertical: 2 },
+  badgeChip: {
+    width: 84,
+    backgroundColor: Colors.surface,
+    borderRadius: BorderRadius.lg,
+    borderWidth: 1,
+    borderColor: Colors.border,
+    paddingVertical: Spacing.sm,
+    paddingHorizontal: Spacing.xs,
+    alignItems: "center",
+    gap: 4,
+  },
+  badgeIcon: { fontSize: 26 },
+  badgeTitle: { ...Typography.label, color: Colors.sub, textAlign: "center" },
 
   settingsCard: { backgroundColor: Colors.surface, borderRadius: BorderRadius.lg, borderWidth: 1, borderColor: Colors.border, padding: Spacing.md, marginTop: Spacing.md },
   settingsRow: { alignItems: "center", justifyContent: "space-between", gap: Spacing.md },
