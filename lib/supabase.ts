@@ -4,7 +4,7 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { decode } from "base64-arraybuffer";
-import type { Database } from "./database.types";
+import type { Database, Enums } from "./database.types";
 
 const SUPABASE_URL = process.env.EXPO_PUBLIC_SUPABASE_URL!;
 const SUPABASE_ANON_KEY = process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY!;
@@ -320,7 +320,7 @@ export const questions = {
     }[];
   },
 
-  getByTier: async (tier: string, limit = 5) => {
+  getByTier: async (tier: Enums<"question_tier">, limit = 5) => {
     const { data, error } = await supabase
       .from("questions")
       .select("*")
@@ -1088,6 +1088,42 @@ export const social = {
     return count ?? 0;
   },
 
+  // Full follower/following lists (not just counts) — powers app/followers.tsx,
+  // reached by tapping the follower/following count on profile.tsx or
+  // player/[id].tsx. follower_id/following_id both FK to users.id, so the
+  // embed's FK column name (not just the target table) disambiguates which
+  // of the two relationships to follow — same shape as answers'
+  // `users:user_id (...)` embed elsewhere in this file.
+  getFollowersList: async (userId: string, limit = 100) => {
+    const { data, error } = await supabase
+      .from("follows")
+      .select("created_at, follower:follower_id ( id, username, display_name, avatar_url, level )")
+      .eq("following_id", userId)
+      .order("created_at", { ascending: false })
+      .limit(limit);
+    if (error) throw error;
+    return (data ?? [])
+      .map((row: any) => row.follower)
+      .filter((u: any) => !!u) as {
+        id: string; username: string; display_name: string | null; avatar_url: string | null; level: number | null;
+      }[];
+  },
+
+  getFollowingList: async (userId: string, limit = 100) => {
+    const { data, error } = await supabase
+      .from("follows")
+      .select("created_at, following:following_id ( id, username, display_name, avatar_url, level )")
+      .eq("follower_id", userId)
+      .order("created_at", { ascending: false })
+      .limit(limit);
+    if (error) throw error;
+    return (data ?? [])
+      .map((row: any) => row.following)
+      .filter((u: any) => !!u) as {
+        id: string; username: string; display_name: string | null; avatar_url: string | null; level: number | null;
+      }[];
+  },
+
   // Which of `ids` the given user already follows, as a single query —
   // used to pre-check Follow/Unfollow state for a batch (search results)
   // instead of one isFollowing() round trip per row.
@@ -1276,7 +1312,7 @@ export const admin = {
   // "no English translation yet".
   updateQuestion: async (
     questionId: string,
-    fields: { text_de: string; text_ar: string; text_en: string | null; category: string; tier: string }
+    fields: { text_de: string; text_ar: string; text_en: string | null; category: string; tier: Enums<"question_tier"> }
   ) => {
     const { error } = await supabase.rpc("admin_update_question", {
       question_id: questionId,
