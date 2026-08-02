@@ -1,0 +1,177 @@
+// app/notifications.tsx
+// In-app notification center — reached via the bell in the Feed header
+// (app/(tabs)/feed.tsx). Lists follow/comment/reaction events (see
+// supabase/sql/notifications.sql for how rows are created — entirely by
+// DB triggers, never a client insert). Marks everything read the moment
+// this screen mounts (spec: "mark all as read when the notification list
+// is opened"), but keeps rendering the is_read snapshot from the initial
+// fetch for this viewing session, so a notification that WAS unread when
+// the screen opened still shows highlighted for however long the player
+// is looking at it — it doesn't visually flip to "read" out from under
+// them mid-scroll.
+
+import React, { useEffect, useState } from "react";
+import { View, Text, TouchableOpacity, FlatList, ActivityIndicator, StyleSheet } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { useRouter } from "expo-router";
+import { Colors, Spacing, Typography, BorderRadius } from "../constants/design";
+import { notifications as notificationsApi, type NotificationRow } from "../lib/supabase";
+import { useLangStore } from "../store";
+import { translations, type Translations } from "../lib/i18n";
+import { flexRow } from "../lib/rtl";
+import { Avatar } from "../components/Avatar";
+
+// < 1 min -> "just now"; < 1h -> minutes; < 24h -> hours; else days. No
+// week/month tiers — this list is capped at the 30 most recent
+// notifications (get_notifications' p_limit default), so anything old
+// enough to need those is already off the bottom of the list anyway.
+function formatRelativeTime(dateStr: string, tc: Translations["notificationCenter"]): string {
+  const minutes = Math.floor((Date.now() - new Date(dateStr).getTime()) / 60000);
+  if (minutes < 1) return tc.justNowLabel;
+  if (minutes < 60) return tc.minutesAgoLabel(minutes);
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return tc.hoursAgoLabel(hours);
+  return tc.daysAgoLabel(Math.floor(hours / 24));
+}
+
+const TYPE_ICON: Record<NotificationRow["type"], string> = {
+  follow: "👤",
+  comment: "💬",
+  reaction: "🔥",
+};
+
+export default function NotificationsScreen() {
+  const insets = useSafeAreaInsets();
+  const router = useRouter();
+  const { lang } = useLangStore();
+  const t = translations[lang];
+  const isRtl = lang === "AR";
+
+  const [loading, setLoading] = useState(true);
+  const [list, setList] = useState<NotificationRow[]>([]);
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      setLoading(true);
+      try {
+        const rows = await notificationsApi.getAll();
+        if (!cancelled) setList(rows);
+      } catch {
+        if (!cancelled) setList([]);
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    })();
+    // Best-effort, not awaited — a failed mark-read shouldn't block or
+    // delay the list itself; worst case the bell badge is still showing
+    // a stale count next time the Feed screen polls it.
+    notificationsApi.markAllRead().catch(() => {});
+    return () => { cancelled = true; };
+  }, []);
+
+  const handlePress = (item: NotificationRow) => {
+    if (item.type === "follow") {
+      router.push(`/player/${item.actor_user_id}`);
+    } else if (item.answer_id) {
+      router.push(`/answer/${item.answer_id}`);
+    }
+  };
+
+  return (
+    <View style={[styles.root, { paddingTop: insets.top }]}>
+      <View style={[styles.topBar, flexRow(isRtl)]}>
+        <TouchableOpacity style={styles.backBtn} onPress={() => router.back()} activeOpacity={0.7}>
+          <Text style={styles.backIcon}>{isRtl ? "→" : "←"}</Text>
+        </TouchableOpacity>
+        <Text style={[styles.title, isRtl && styles.rtl]}>{t.notificationCenter.title}</Text>
+        <View style={styles.backBtn} />
+      </View>
+
+      {loading ? (
+        <View style={styles.center}>
+          <ActivityIndicator size="large" color={Colors.accent} />
+        </View>
+      ) : list.length === 0 ? (
+        <View style={styles.center}>
+          <Text style={styles.emptyIcon}>🔔</Text>
+          <Text style={[styles.emptyTxt, isRtl && styles.rtl]}>{t.notificationCenter.emptyMsg}</Text>
+        </View>
+      ) : (
+        <FlatList
+          data={list}
+          keyExtractor={(item) => item.id}
+          contentContainerStyle={[styles.list, { paddingBottom: insets.bottom + 40 }]}
+          showsVerticalScrollIndicator={false}
+          renderItem={({ item }) => {
+            const name = item.actor_username ?? "?";
+            const actionText =
+              item.type === "follow" ? t.notificationCenter.followText(name)
+              : item.type === "comment" ? t.notificationCenter.commentText(name)
+              : t.notificationCenter.reactionText(name);
+            const preview = item.type === "comment" ? item.comment_preview : item.answer_preview;
+
+            return (
+              <TouchableOpacity
+                style={[styles.row, flexRow(isRtl), !item.is_read && styles.rowUnread]}
+                onPress={() => handlePress(item)}
+                activeOpacity={0.7}
+              >
+                {!item.is_read && <View style={[styles.unreadDot, isRtl ? { right: 10 } : { left: 10 }]} />}
+                <Avatar uri={item.actor_avatar_url} label={name} size={40} />
+                <View style={styles.rowBody}>
+                  <View style={[styles.actionRow, flexRow(isRtl)]}>
+                    <Text style={styles.typeIcon}>{TYPE_ICON[item.type]}</Text>
+                    <Text style={[styles.actionTxt, isRtl && styles.rtl]}>{actionText}</Text>
+                  </View>
+                  {!!preview && (
+                    <Text style={[styles.preview, isRtl && styles.rtl]} numberOfLines={2}>
+                      {preview}
+                    </Text>
+                  )}
+                  <Text style={[styles.time, isRtl && styles.rtl]}>{formatRelativeTime(item.created_at, t.notificationCenter)}</Text>
+                </View>
+              </TouchableOpacity>
+            );
+          }}
+        />
+      )}
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  root: { flex: 1, backgroundColor: Colors.bg },
+
+  topBar: { alignItems: "center", justifyContent: "space-between", gap: Spacing.sm, paddingHorizontal: Spacing.md, paddingBottom: Spacing.md },
+  backBtn: { width: 36, height: 36, borderRadius: 18, backgroundColor: Colors.surface, borderWidth: 1, borderColor: Colors.border, justifyContent: "center", alignItems: "center" },
+  backIcon: { fontSize: 16, color: Colors.text, fontWeight: "700" },
+  title: { ...Typography.body, fontSize: 18, fontWeight: "800", color: Colors.text },
+
+  center: { flex: 1, justifyContent: "center", alignItems: "center", gap: Spacing.sm, paddingHorizontal: Spacing.xl },
+  emptyIcon: { fontSize: 36 },
+  emptyTxt: { ...Typography.body, color: Colors.muted, textAlign: "center" },
+
+  list: { paddingHorizontal: Spacing.md, gap: Spacing.sm },
+  row: {
+    alignItems: "center",
+    gap: Spacing.sm,
+    backgroundColor: Colors.surface,
+    borderRadius: BorderRadius.lg,
+    borderWidth: 1,
+    borderColor: Colors.border,
+    padding: Spacing.md,
+    marginBottom: Spacing.sm,
+  },
+  rowUnread: { backgroundColor: Colors.accentDim, borderColor: Colors.accent + "55" },
+  unreadDot: { position: "absolute", top: 10, width: 8, height: 8, borderRadius: 4, backgroundColor: Colors.accent },
+
+  rowBody: { flex: 1, gap: 3 },
+  actionRow: { alignItems: "center", gap: 6 },
+  typeIcon: { fontSize: 13 },
+  actionTxt: { ...Typography.body, fontWeight: "700", color: Colors.text, flexShrink: 1 },
+  preview: { ...Typography.caption, color: Colors.muted },
+  time: { ...Typography.caption, color: Colors.muted, fontSize: 11 },
+
+  rtl: { textAlign: "right", writingDirection: "rtl" },
+});

@@ -211,7 +211,7 @@ serve(async (req: Request) => {
   // other action (sudden_death, couple_reveal, etc.) is unaffected and
   // still requires a real user, exactly as before.
   const isGuestDuelCreate = action === "create_room" && payload?.mode === "party" && payload?.max_players === 2;
-  const GUEST_HOST_ACTIONS = ["join_room", "start_game", "close_round", "resolve_tie_continue"];
+  const GUEST_HOST_ACTIONS = ["join_room", "start_game", "close_round", "resolve_tie_continue", "advance_round", "skip_question"];
   const jwt = req.headers.get("Authorization")?.replace("Bearer ", "");
   const { data: { user } } = await supabase.auth.getUser(jwt!);
   if (!user && !isGuestDuelCreate && !GUEST_HOST_ACTIONS.includes(action)) {
@@ -233,6 +233,8 @@ serve(async (req: Request) => {
     start_game: { max: 10, windowSeconds: 3600 },
     close_round: { max: 50, windowSeconds: 3600 },
     resolve_tie_continue: { max: 50, windowSeconds: 3600 },
+    advance_round: { max: 50, windowSeconds: 3600 },
+    skip_question: { max: 30, windowSeconds: 3600 },
     sudden_death: { max: 50, windowSeconds: 3600 },
     couple_reveal: { max: 200, windowSeconds: 3600 },
   };
@@ -582,6 +584,142 @@ serve(async (req: Request) => {
       const { data: updated, error } = await supabase
         .from("rooms")
         .update({ phase: "playing" })
+        .eq("id", room_id)
+        .select()
+        .single();
+
+      if (error) {
+        return new Response(JSON.stringify({ error }), {
+          status: 500,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+
+      return new Response(JSON.stringify({ room: updated }), {
+        headers: { ...corsHeaders, "Content-Type": "application/json" },
+      });
+    }
+
+    // ── ADVANCE ROUND (host only) — leave the scoreboard ───
+    // round_number/question_id/phase already moved on to the next round
+    // back when close_round ran; this doesn't touch any of that. It only
+    // exists so every OTHER client has a real `rooms` UPDATE to react to
+    // when the host taps "Continue" — see supabase/sql/
+    // party_round_advance_sync.sql and party.tsx's handleNewRound for the
+    // "stuck on the scoreboard" bug this replaces (an ephemeral Realtime
+    // broadcast with no DB row behind it, so a client whose socket was
+    // briefly disconnected at send time lost the signal permanently).
+    case "advance_round": {
+      const { room_id, host_token } = payload;
+
+      const { data: room } = await supabase
+        .from("rooms")
+        .select("host_id")
+        .eq("id", room_id)
+        .single();
+
+      if (!room || !(await isRoomHost(supabase, room_id, room.host_id, user, host_token))) {
+        return new Response("Forbidden", { status: 403, headers: corsHeaders });
+      }
+
+      const { error } = await supabase
+        .from("rooms")
+        .update({ round_advanced_at: new Date().toISOString() })
+        .eq("id", room_id);
+
+      if (error) {
+        return new Response(JSON.stringify({ error }), {
+          status: 500,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+
+      return new Response(JSON.stringify({ ok: true }), {
+        headers: { ...corsHeaders, "Content-Type": "application/json" },
+      });
+    }
+
+    // ── SKIP QUESTION (host only) — style/answering phase only ──
+    // Swaps the current round's question for a different random one from
+    // the same pool (same category/couple sub-level, still excluding
+    // everything this room has already used) WITHOUT touching
+    // round_number — unlike advanceRoomRound, this stays on the same
+    // round. Capped at 1/round via question_skipped_round (see
+    // supabase/sql/party_skip_question.sql): a room whose stored value
+    // already equals its current round_number has used this round's skip.
+    // Every client picks up the new question the same way they already
+    // pick up any other question_id change — the `rooms` UPDATE Realtime
+    // subscription in lib/supabase.ts's subscribeToRoom, which party.tsx's
+    // [room?.question_id] effect re-fetches off of — no separate broadcast
+    // needed.
+    case "skip_question": {
+      const { room_id, host_token } = payload;
+
+      const { data: room } = await supabase
+        .from("rooms")
+        .select("host_id, question_id, round_number, phase, mode, category, used_question_ids, question_skipped_round")
+        .eq("id", room_id)
+        .single();
+
+      if (!room || !(await isRoomHost(supabase, room_id, room.host_id, user, host_token))) {
+        return new Response("Forbidden", { status: 403, headers: corsHeaders });
+      }
+      if (room.phase !== "playing") {
+        return new Response(JSON.stringify({ error: "Round not in progress" }), {
+          status: 409,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+      if (room.question_skipped_round === room.round_number) {
+        return new Response(JSON.stringify({ error: "Already skipped this round" }), {
+          status: 409,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+      // room.phase alone can't tell style/answering apart from voting —
+      // it stays 'playing' for the whole round on the server; pacing
+      // through style -> answering -> voting is purely client-local, each
+      // player at their own speed. Whether ANYONE has already submitted
+      // an answer for the current question is the real signal: if they
+      // have, swapping question_id out from under them would orphan that
+      // answer (voting fetches by room_id + question_id — see
+      // answersApi.getForQuestion in lib/supabase.ts) and could silently
+      // empty the voting screen for whoever already submitted.
+      const { count: answerCount } = await supabase
+        .from("answers")
+        .select("id", { count: "exact", head: true })
+        .eq("room_id", room_id)
+        .eq("question_id", room.question_id);
+      if ((answerCount ?? 0) > 0) {
+        return new Response(JSON.stringify({ error: "Someone already answered this question" }), {
+          status: 409,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+
+      const usedIds: string[] = room.used_question_ids ?? [];
+      const rpcParams: { exclude_ids: string[]; p_category?: string; p_sub_level?: number } = { exclude_ids: usedIds };
+      if (room.mode === "couple") {
+        rpcParams.p_category = coupleCategoryForRound(room.round_number);
+        rpcParams.p_sub_level = coupleSubLevelForRound(room.round_number);
+      } else if (room.category) rpcParams.p_category = room.category;
+
+      const altQuestions = await fetchRandomQuestion(supabase, rpcParams);
+      const altQ = altQuestions?.[0] ?? null;
+      if (!altQ) {
+        return new Response(JSON.stringify({ error: "No alternate question available" }), {
+          status: 409,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+
+      const { data: updated, error } = await supabase
+        .from("rooms")
+        .update({
+          question_id: altQ.id,
+          used_question_ids: [...usedIds, altQ.id],
+          question_skipped_round: room.round_number,
+        })
         .eq("id", room_id)
         .select()
         .single();

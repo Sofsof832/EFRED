@@ -247,6 +247,24 @@ export default function PartyScreen() {
 
   const myAnswerId = useRef<string | null>(null);
   const lastRoundNumberRef = useRef<number | null>(null);
+  // Self-contained "did the question just get swapped mid-round" detector
+  // for the skip-question effect below — deliberately its own ref pair,
+  // not reusing lastRoundNumberRef (that one is mutated by the round-
+  // advance effect further down; sharing it would make this depend on
+  // effect declaration order for which value it sees mid-commit).
+  const skipDetectRef = useRef<{ questionId: string | null; roundNumber: number } | null>(null);
+  // Mirrors room.round_advanced_at — set on join (enterRoom) and updated
+  // whenever the round-advance effect below reacts to a change, so a
+  // client that reconnects mid-scoreboard (or whose socket briefly
+  // dropped right when the host tapped "Continue") still catches up: this
+  // is a real DB column, delivered over the same `rooms` UPDATE realtime
+  // subscription round-end (round_number/phase) already relies on —
+  // unlike the ephemeral broadcast this replaced, a missed update here
+  // just means the NEXT `rooms` fetch (postgres_changes redelivers on
+  // reconnect) still carries the current value. undefined means "not yet
+  // initialized" (distinct from null, meaning "host hasn't advanced a
+  // round in this room yet") so the effect's first run never misfires.
+  const lastRoundAdvancedAtRef = useRef<string | null | undefined>(undefined);
   // close_round advances rooms.question_id to the *next* round's question
   // in the same write that advances round_number/phase, and the realtime
   // onRoomUpdate delivers both at once — so by the time a round-end is
@@ -365,6 +383,33 @@ export default function PartyScreen() {
     return () => { cancelled = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [room?.question_id, lang]);
+
+  // ── Host's "⏭️ Frage überspringen" swaps question_id without touching
+  // round_number — every OTHER question_id change (a real round advance)
+  // moves round_number too, and is already fully handled by the round-
+  // advance effects (applyRoundEnd/applyNewRound). This is the one case
+  // those don't cover: same round, different question, for every client
+  // (host included) — the question card above already re-renders with the
+  // new text via the effect right above this one, but a player who was
+  // already mid-"answering" for the old question would otherwise be left
+  // staring at their old typed input under a now-unrelated question. Safe
+  // to unconditionally drop back to "style": skip_question is rejected
+  // server-side the moment anyone has actually submitted an answer (see
+  // room-actions/index.ts), so nobody in the room can be past "answering"
+  // yet when this fires.
+  useEffect(() => {
+    if (!room) return;
+    const prev = skipDetectRef.current;
+    skipDetectRef.current = { questionId: room.question_id, roundNumber: room.round_number };
+    if (!prev) return;
+    const questionChanged = room.question_id !== prev.questionId;
+    const sameRound = room.round_number === prev.roundNumber;
+    if (!questionChanged || !sameRound) return;
+    stopTimer();
+    setStyle(null);
+    setInput("");
+    setPhase("style");
+  }, [room?.question_id, room?.round_number]);
 
   // ── Lobby -> playing, driven by the room row (host and joiners alike) ──
   useEffect(() => {
@@ -510,6 +555,30 @@ export default function PartyScreen() {
     applyRoundEnd(null, null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [room?.round_number, room?.phase, isHost]);
+
+  // ── Non-host: leave the scoreboard once the host's "Continue" tap lands
+  // — see room.round_advanced_at (Room type) and signalRoundAdvance above
+  // for why this is a real DB column, not a bare broadcast. The host
+  // already applied this locally the instant it tapped (handleNewRound),
+  // so it's excluded here — reacting to its own write would just replay
+  // applyNewRound needlessly (harmless, since that's idempotent, but
+  // pointless). Guarded to phase 'scoreboard' so a stray/duplicate update
+  // (e.g. two realtime deliveries of the same value after a reconnect)
+  // can never yank a player who has already moved on back into
+  // applyNewRound's resets.
+  useEffect(() => {
+    if (!room) return;
+    const value = room.round_advanced_at ?? null;
+    if (lastRoundAdvancedAtRef.current === undefined) {
+      lastRoundAdvancedAtRef.current = value;
+      return;
+    }
+    if (value === lastRoundAdvancedAtRef.current) return;
+    lastRoundAdvancedAtRef.current = value;
+    if (isHost || phase !== "scoreboard") return;
+    applyNewRound();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [room?.round_advanced_at, phase, isHost]);
 
   // ── Host only: once every participant has voted, close the round
   // automatically instead of relying solely on a manual tap. Votes aren't
@@ -814,6 +883,7 @@ export default function PartyScreen() {
     setRoom(roomRow);
     setIsHost(host);
     lastRoundNumberRef.current = roomRow.round_number;
+    lastRoundAdvancedAtRef.current = roomRow.round_advanced_at ?? null;
     activeQuestionIdRef.current = roomRow.question_id ?? null;
     refetchParticipants();
 
@@ -825,7 +895,6 @@ export default function PartyScreen() {
       onRoomUpdate: (payload: any) => {
         useRoomStore.getState().setRoom(payload.new as Room);
       },
-      onAdvanceRound: applyNewRound,
     });
     setChannel(channel);
 
@@ -1130,11 +1199,12 @@ export default function PartyScreen() {
     }
   };
 
-  // ── Leave the scoreboard for the next round — applied locally on
-  // every client, either by the host directly tapping "Neue Runde" or by
-  // everyone else receiving that tap's realtime broadcast (onAdvanceRound
-  // below). round_number/question_id already moved server-side when
-  // close_round ran; this only resets local round UI state.
+  // ── Leave the scoreboard for the next round — applied locally on every
+  // client, either by the host directly tapping "Neue Runde" or by
+  // everyone else reacting to room.round_advanced_at changing (see the
+  // round-advance effect below). round_number/question_id already moved
+  // server-side when close_round ran; this only resets local round UI
+  // state.
   const applyNewRound = () => {
     stopReveal();
     setRevealStage("done");
@@ -1151,33 +1221,31 @@ export default function PartyScreen() {
     setPhase("style");
   };
 
-  // Sends the "move on from the scoreboard" signal to every other client —
-  // there's no `rooms` column for this (see subscribeToRoom's comment), so
-  // it's a broadcast, not a postgres_changes-backed update, and broadcast
-  // delivery isn't guaranteed the way a DB write is. lib/supabase.ts now
-  // creates this channel with `broadcast: { ack: true }`, so `.send()`
-  // actually waits for the Realtime server's ack instead of resolving "ok"
-  // the instant the message is handed to the local socket — without that,
-  // a dropped send (e.g. tapped a beat before the channel finished joining)
-  // looked exactly like a joiner-side bug: the host still advanced locally
-  // (applyNewRound already ran before this is even called), nothing ever
-  // threw, and every other client just silently never got the signal. One
-  // retry on anything other than "ok" — cheap, and onAdvanceRound
-  // (applyNewRound) is safe to run twice since it only ever moves local UI
-  // state forward from whatever it currently is.
-  const broadcastAdvanceRound = async () => {
-    const send = () => useRoomStore.getState().channel?.send({ type: "broadcast", event: "advance_round", payload: {} });
+  // Signals every other client to leave the scoreboard for the next round
+  // — a real `rooms.round_advanced_at` write (room-actions/index.ts's
+  // advance_round), not a bare Realtime broadcast. A broadcast only ever
+  // confirms the Realtime *server* received it, never that a given
+  // client's socket was actually listening at that exact instant (e.g.
+  // briefly reconnecting) — that gap was silently stranding non-host
+  // players on the previous round's scoreboard forever, with no way to
+  // recover (the "Continue" button only ever renders for the host). This
+  // DB write instead rides the same `rooms` UPDATE subscription round-end
+  // (round_number/phase) already relies on, so a client that missed it
+  // still picks it up on its next reconnect. One retry on failure — cheap,
+  // and advance_round is safe to call twice (it only ever bumps a
+  // timestamp).
+  const signalRoundAdvance = async () => {
+    const currentRoom = useRoomStore.getState().room;
+    if (!currentRoom) return;
     try {
-      const result = await send();
-      if (result !== "ok") {
-        console.error("[Party] advance_round broadcast not acked, retrying:", result);
-        const retryResult = await send();
-        if (retryResult !== "ok") {
-          console.error("[Party] advance_round broadcast retry also failed:", retryResult);
-        }
-      }
+      await roomsApi.advanceRound(currentRoom.id, hostToken ?? undefined);
     } catch (err) {
-      console.error("[Party] advance_round broadcast threw:", err);
+      console.error("[Party] advance_round signal failed, retrying:", err);
+      try {
+        await roomsApi.advanceRound(currentRoom.id, hostToken ?? undefined);
+      } catch (retryErr) {
+        console.error("[Party] advance_round signal retry also failed:", retryErr);
+      }
     }
   };
 
@@ -1210,7 +1278,30 @@ export default function PartyScreen() {
       setBusy(false);
     }
     applyNewRound();
-    broadcastAdvanceRound();
+    signalRoundAdvance();
+  };
+
+  // ── Host only: swaps the current round's question for a different
+  // random one from the same pool, without advancing round_number — see
+  // supabase/functions/room-actions/index.ts's skip_question. Server-
+  // capped at 1/round (409 once room.question_skipped_round already
+  // equals room.round_number); the button itself is hidden past that
+  // point too (see the style/answering render below), so reaching the
+  // 409 at all means a race (e.g. a double-tap before the first response
+  // lands) — best-effort like every other host action here, no error UI.
+  // Applies the returned room directly for instant feedback rather than
+  // waiting on the realtime echo, same as handleNewRound's resolveTie call.
+  const handleSkipQuestion = async () => {
+    if (!isHost || !room || busy) return;
+    setBusy(true);
+    try {
+      const updated = await roomsApi.skipQuestion(room.id, hostToken ?? undefined);
+      if (updated) useRoomStore.getState().setRoom(updated);
+    } catch {
+      // Best-effort — the room stays on its current question; host can retry.
+    } finally {
+      setBusy(false);
+    }
   };
 
   // ── Host only: starts the 15s Sudden Death blitz on the same question ──
@@ -1627,6 +1718,19 @@ export default function PartyScreen() {
                 </TouchableOpacity>
               )}
             </View>
+          )}
+
+          {/* Skip (host only) — style/answering only, hidden (not just
+              disabled) once this round's one skip is used. */}
+          {isHost && (phase === "style" || phase === "answering") && room?.question_skipped_round !== room?.round_number && (
+            <TouchableOpacity
+              style={styles.skipQuestionBtn}
+              onPress={handleSkipQuestion}
+              activeOpacity={0.7}
+              disabled={busy}
+            >
+              <Text style={styles.skipQuestionTxt}>{t.party.skipQuestionBtn}</Text>
+            </TouchableOpacity>
           )}
 
           {phase === "style" && (
@@ -2265,6 +2369,19 @@ const styles = StyleSheet.create({
   startBtn:       { backgroundColor: Colors.accent, borderRadius: BorderRadius.lg, paddingVertical: 16, alignItems: "center", marginBottom: Spacing.sm, shadowColor: Colors.accent, shadowOffset: { width: 0, height: 8 }, shadowOpacity: 0.4, shadowRadius: 16, elevation: 8 },
   startBtnTxt:    { ...Typography.button, color: "#fff", fontSize: 17 },
   hint:           { ...Typography.caption, color: Colors.muted, textAlign: "center" },
+
+  // Deliberately small/quiet — a secondary host control, never as
+  // prominent as the style picker or submit button it sits above.
+  skipQuestionBtn: {
+    alignSelf: "center",
+    borderRadius: BorderRadius.full,
+    borderWidth: 1,
+    borderColor: Colors.border,
+    paddingHorizontal: Spacing.md,
+    paddingVertical: 7,
+    marginBottom: Spacing.sm,
+  },
+  skipQuestionTxt: { ...Typography.caption, color: Colors.muted, fontWeight: "600" },
 
   questionCard: { backgroundColor: Colors.surface, borderRadius: BorderRadius.xl, padding: Spacing.lg, marginBottom: Spacing.lg, borderWidth: 1, borderColor: Colors.border, overflow: "hidden" },
   accentBar:    { position: "absolute", top: 0, left: 0, right: 0, height: 3, backgroundColor: Colors.accent },

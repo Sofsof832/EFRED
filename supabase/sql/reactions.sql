@@ -103,12 +103,24 @@ begin
   where answer_id = p_answer_id and user_id = p_user_id;
 
   if existing_emoji is null then
+    -- Defense in depth — the client already hides the reaction bar
+    -- entirely on your own answer (ReactionBar's `isOwn` prop), this is
+    -- the server-side backstop a buggy or malicious client can't route
+    -- around. Only guards adding/switching (below), never plain removal
+    -- — a stray self-reaction from before this check existed must still
+    -- be clearable.
+    if exists (select 1 from public.answers where id = p_answer_id and user_id = p_user_id) then
+      raise exception 'Cannot react to your own answer';
+    end if;
     insert into public.reactions (answer_id, user_id, emoji) values (p_answer_id, p_user_id, p_emoji);
     return true;
   elsif existing_emoji = p_emoji then
     delete from public.reactions where answer_id = p_answer_id and user_id = p_user_id;
     return false;
   else
+    if exists (select 1 from public.answers where id = p_answer_id and user_id = p_user_id) then
+      raise exception 'Cannot react to your own answer';
+    end if;
     update public.reactions set emoji = p_emoji
     where answer_id = p_answer_id and user_id = p_user_id;
     return true;
@@ -153,12 +165,19 @@ grant execute on function public.get_answer_reactions(uuid) to anon;
 -- (answers.user_id is nullable) — the client falls back to a generic
 -- label, same as party.tsx already does for guest winners.
 -- ============================================================
+-- Re-running with a changed column list (user_id inserted here, added so
+-- the client can tell its own featured answer apart and hide the
+-- reaction bar on it — see components/ReactionBar.tsx's `isOwn` prop)
+-- requires a drop first: CREATE OR REPLACE FUNCTION cannot change a
+-- RETURNS TABLE column list in place.
+drop function if exists public.get_answer_of_the_day();
 create or replace function public.get_answer_of_the_day()
 returns table (
   answer_id        uuid,
   answer_text      text,
   style            public.answer_style,
   vote_count       integer,
+  user_id          uuid,
   username         text,
   avatar_url       text,
   question_text_de text,
@@ -173,6 +192,7 @@ as $$
     a.text,
     a.style,
     a.vote_count,
+    a.user_id,
     u.username,
     u.avatar_url,
     q.text_de,

@@ -90,6 +90,19 @@ export interface Room {
   // Only set while phase === 'sudden_death' — the tied players' user ids,
   // the only ones allowed to submit a winning blitz answer.
   sudden_death_eligible_user_ids?: string[] | null;
+  // Bumped to now() by the host's "Continue" tap leaving the scoreboard
+  // (room-actions/index.ts's advance_round, called from party.tsx's
+  // handleNewRound) — a real column, not a bare Realtime broadcast, so a
+  // client whose socket briefly dropped still catches up via the same
+  // `rooms` UPDATE subscription round-end (round_number/phase) already
+  // relies on, instead of being stuck on the scoreboard forever.
+  round_advanced_at?: string | null;
+  // Round number the host last used their "⏭️ Frage überspringen" skip on
+  // (see room-actions/index.ts's skip_question) — capped at 1/round by
+  // comparing this to round_number: still equal means this round's skip
+  // is used, a mismatch (new round) means a fresh skip is available again.
+  // null/undefined means never skipped at all this game.
+  question_skipped_round?: number | null;
 }
 
 export interface Participant {
@@ -390,6 +403,12 @@ interface ProgressState {
   // lockstep with users.win_streak (the server is authoritative there,
   // same reasoning as xp/level/streakDays elsewhere in this store).
   winStreak: number;
+  // Local calendar date (todayStr()) of the last daily-question skip, or
+  // null — caps skipping a daily question at 1/day (see Heute's
+  // "Überspringen" button in app/(tabs)/index.tsx). Device-local only,
+  // same as streakLastDate: there's no server-side skip record, a skip
+  // never touches the `answers` table at all.
+  lastSkipDate: string | null;
 
   addXP: (amount: number) => AddXPResult;
   recordAnswerSubmitted: () => { days: number; changed: boolean };
@@ -399,6 +418,12 @@ interface ProgressState {
   // callers can immediately compute this round's XP multiplier without a
   // second read (state updates aren't visible synchronously via get()).
   recordRoundResult: (won: boolean) => { streak: number };
+  // True until the player has already used today's one daily-question
+  // skip (lastSkipDate === todayStr()).
+  canSkipToday: () => boolean;
+  // Marks today's skip as used — call once, when the player actually
+  // taps "Überspringen", not just when the button renders.
+  recordSkip: () => void;
   // Supabase is the single source of truth for xp/level/streak/total
   // answers — called on login and after every XP-awarding action so this
   // device's copy can never drift from users.xp / users.streak_days /
@@ -441,6 +466,7 @@ export const useProgressStore = create<ProgressState>()(
       pendingEvolution: false,
       pendingWin: false,
       winStreak: 0,
+      lastSkipDate: null,
 
       addXP: (amount) => {
         const prevLevel = get().level;
@@ -479,6 +505,9 @@ export const useProgressStore = create<ProgressState>()(
         return { streak };
       },
 
+      canSkipToday: () => get().lastSkipDate !== todayStr(),
+      recordSkip: () => set({ lastSkipDate: todayStr() }),
+
       setFromDB: (xp, level, streakDays, totalAnswers, streakLastDate, winStreak) =>
         set((state) => ({
           xp,
@@ -489,7 +518,7 @@ export const useProgressStore = create<ProgressState>()(
           winStreak: winStreak !== undefined ? winStreak : state.winStreak,
         })),
 
-      reset: () => set({ xp: 0, level: 1, streakDays: 0, streakLastDate: null, totalAnswers: 0, winStreak: 0 }),
+      reset: () => set({ xp: 0, level: 1, streakDays: 0, streakLastDate: null, totalAnswers: 0, winStreak: 0, lastSkipDate: null }),
       setPendingEvolution: (pendingEvolution) => set({ pendingEvolution }),
       setPendingWin: (pendingWin) => set({ pendingWin }),
     }),
@@ -503,6 +532,7 @@ export const useProgressStore = create<ProgressState>()(
         streakLastDate: state.streakLastDate,
         totalAnswers: state.totalAnswers,
         winStreak: state.winStreak,
+        lastSkipDate: state.lastSkipDate,
       }),
     }
   )

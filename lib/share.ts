@@ -12,8 +12,25 @@ import type { RefObject } from "react";
 import * as Sharing from "expo-sharing";
 import type ViewShot from "react-native-view-shot";
 
+// react-native-view-shot's capture() waits for the wrapped view's first
+// onLayout before ever calling the native capture (see its source) — but
+// if its internal `root` view ref is ever null at that point (e.g. the
+// offscreen ShareCard un/re-mounted around the same tap), it resolves
+// capture() to a promise that never settles, not one that rejects
+// (`neverEndingPromise` in react-native-view-shot). Without a bound here
+// that leaves callers awaiting forever: no image, no error, no `finally`
+// — from the user's side, indistinguishable from the button doing
+// nothing. Racing against a timeout turns that hang into an actual
+// rejection so callers' catch/finally still run.
+const CAPTURE_TIMEOUT_MS = 8000;
+
 export async function captureAndShare(ref: RefObject<ViewShot>, dialogTitle: string): Promise<void> {
-  const uri = await ref.current?.capture?.();
+  const uri = await Promise.race([
+    ref.current?.capture?.(),
+    new Promise<never>((_, reject) =>
+      setTimeout(() => reject(new Error("ShareCard capture timed out")), CAPTURE_TIMEOUT_MS)
+    ),
+  ]);
   if (!uri) throw new Error("ShareCard capture returned no image");
 
   const available = await Sharing.isAvailableAsync();

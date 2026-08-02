@@ -141,11 +141,26 @@ export const auth = {
   getPublicProfile: async (userId: string) => {
     const { data, error } = await supabase
       .from("users")
-      .select("id, username, display_name, avatar_url, level, xp, streak_days")
+      .select("id, username, display_name, avatar_url, level, xp, streak_days, bio")
       .eq("id", userId)
       .maybeSingle();
     if (error) throw error;
     return data;
+  },
+
+  // Updates the caller's own profile fields via update_profile (see
+  // supabase/sql/profile_bio.sql) — omit a field (or leave it undefined)
+  // to leave it unchanged server-side. Only `bio` is exposed through the
+  // UI today (app/(tabs)/profile.tsx); username/avatar_url are accepted
+  // by the RPC too but aren't wired to any editing UI yet (avatar_url
+  // still goes through uploadAvatar above).
+  updateProfile: async (fields: { bio?: string; username?: string; avatar_url?: string }): Promise<void> => {
+    const { error } = await supabase.rpc("update_profile", {
+      p_bio: fields.bio ?? null,
+      p_username: fields.username ?? null,
+      p_avatar_url: fields.avatar_url ?? null,
+    });
+    if (error) throw error;
   },
 
   // "Benachrichtigungen bei Kommentaren & Reaktionen" toggle (profile.tsx)
@@ -350,6 +365,7 @@ export const questions = {
       answer_text: string;
       style: string | null;
       vote_count: number;
+      user_id: string | null;
       username: string | null;
       avatar_url: string | null;
       question_text_de: string;
@@ -407,6 +423,25 @@ export const answers = {
     return answer;
   },
 
+  // Single answer by id, joined with its question text and author info —
+  // powers app/answer/[id].tsx, the destination for a comment/reaction
+  // notification tap (app/notifications.tsx). answers_read_all
+  // (database/schema.sql) is `using (true)`, so this works regardless of
+  // whether the caller follows the answer's author.
+  getById: async (id: string) => {
+    const { data, error } = await supabase
+      .from("answers")
+      .select(`
+        *,
+        users:user_id (username, avatar_url, level),
+        questions:question_id (text_de, text_ar, text_en)
+      `)
+      .eq("id", id)
+      .maybeSingle();
+    if (error) throw error;
+    return data;
+  },
+
   // Always scoped to this exact question_id (and, in a room, that room_id
   // too) — never a broader "today's daily answers" or "is_daily" filter.
   // Logged so a mis-scoped call site (wrong/stale question_id passed in)
@@ -438,6 +473,24 @@ export const answers = {
     // covers Party voting, which reuses this same function.
     const blockedIds = await users.getBlockedIds();
     return blockedIds.size === 0 ? data : (data ?? []).filter((a: any) => !a.user_id || !blockedIds.has(a.user_id));
+  },
+
+  // The signed-in player's own answer to a specific question, filtered
+  // directly by user_id — unlike getForQuestion (vote-ranked, capped at
+  // `limit`), this never misses a real answer just because it has few
+  // votes. Used to backfill daily questions answered in an earlier app
+  // session (see app/(tabs)/index.tsx's daily-questions mount effect and
+  // the "Alle teilen" end-of-day summary card). Guests have no user_id to
+  // filter on, so this is registered-users-only by design.
+  getOwnForQuestion: async (question_id: string, user_id: string) => {
+    const { data, error } = await supabase
+      .from("answers")
+      .select("id, text, style")
+      .eq("question_id", question_id)
+      .eq("user_id", user_id)
+      .maybeSingle();
+    if (error) throw error;
+    return data;
   },
 
   // 5 most recent answers for the daily question, excluding the answer the
@@ -477,6 +530,32 @@ export const answers = {
       `)
       .eq("user_id", userId)
       .eq("is_flagged", false)
+      .order("created_at", { ascending: false })
+      .limit(limit);
+    if (error) throw error;
+    return data;
+  },
+
+  // The signed-in caller's own answers, newest first — powers the answer
+  // history list on app/(tabs)/profile.tsx (own profile), which needs real
+  // answers.id rows (unlike the local answerHistory store — see
+  // store/index.ts's AnswerHistoryEntry, which has no id at all) so
+  // CommentSection/ReactionBar have something to attach to. Deliberately
+  // NOT filtered by is_flagged like getPublicForUser above: moderation
+  // hides an answer from OTHER people, it should never hide your own
+  // answer from yourself. Also selects text_en (getPublicForUser doesn't),
+  // so the question can be shown in whichever of the 3 langs the caller
+  // is currently using rather than always falling back to German/Arabic.
+  getOwnHistory: async (limit = 20) => {
+    const { data: { user } } = await supabase.auth.getUser();
+    if (!user) return [];
+    const { data, error } = await supabase
+      .from("answers")
+      .select(`
+        id, text, style, vote_count, is_winner, created_at,
+        questions ( text_de, text_ar, text_en )
+      `)
+      .eq("user_id", user.id)
       .order("created_at", { ascending: false })
       .limit(limit);
     if (error) throw error;
@@ -681,11 +760,6 @@ export const rooms = {
       onAnswerNew?: (payload: any) => void;
       onVoteUpdate?: (payload: any) => void;
       onRoomUpdate?: (payload: any) => void;
-      // Ephemeral broadcast (not a DB row) the host sends when starting the
-      // next round from the results screen — there's no `rooms` column for
-      // "which local phase should clients show", so this is signalled
-      // directly over the realtime channel instead of postgres_changes.
-      onAdvanceRound?: () => void;
       // Couple mode only — fires on INSERT/UPDATE of the (room, question)
       // couple_loves row, i.e. whenever either partner taps "Das trifft
       // es" for the current question (see supabase/sql/couple_mode.sql).
@@ -693,16 +767,7 @@ export const rooms = {
     }
   ) => {
     return supabase
-      // ack:true so channel.send() actually confirms the broadcast reached
-      // the Realtime server instead of resolving "ok" the instant it's
-      // handed to the local socket (the supabase-js v2 default) — without
-      // this, a silently-dropped "advance_round" send (e.g. host taps
-      // before the channel is fully joined) looked exactly like a joiner
-      // bug: the host still advances locally, no error anywhere, everyone
-      // else just never gets the signal. See handleNextRound/handleNewRound
-      // in app/(tabs)/play/party.tsx for the retry this enables.
-      .channel(`room:${room_id}`, { config: { broadcast: { ack: true, self: false } } })
-      .on("broadcast", { event: "advance_round" }, () => callbacks.onAdvanceRound?.())
+      .channel(`room:${room_id}`)
       .on("postgres_changes", {
         event: "*",
         schema: "public",
@@ -763,6 +828,62 @@ export const rooms = {
       throw new Error(err.error ?? "Failed to advance round");
     }
     return res.json();
+  },
+
+  // Host-only: the "Continue" tap that leaves the scoreboard for the next
+  // round already sitting in `rooms` (round_number/question_id/phase were
+  // all advanced back in closeRound above — this doesn't touch any of
+  // that). Writes round_advanced_at so every OTHER client's `rooms`
+  // UPDATE subscription (see subscribeToRoom's onRoomUpdate) is what
+  // actually moves them off the scoreboard — not a bare Realtime
+  // broadcast, which only confirms the Realtime *server* received it, not
+  // that a given client's socket was listening at that exact instant. See
+  // party.tsx's handleNewRound/applyNewRound for the client side.
+  advanceRound: async (room_id: string, hostToken?: string) => {
+    const session = await supabase.auth.getSession();
+    const token = session.data.session?.access_token ?? SUPABASE_ANON_KEY;
+
+    const res = await fetch(`${SUPABASE_URL}/functions/v1/room-actions`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ action: "advance_round", payload: { room_id, host_token: hostToken } }),
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.error ?? "Failed to signal round advance");
+    }
+    return res.json();
+  },
+
+  // Host-only: swaps the current round's question for a different random
+  // one from the same pool, without advancing round_number — see
+  // supabase/functions/room-actions/index.ts's skip_question. Every other
+  // client picks up the new question via the same `rooms` UPDATE Realtime
+  // subscription any other question_id change already flows through (see
+  // subscribeToRoom's onRoomUpdate); this call doesn't need to push
+  // anything to them itself. Server-side capped at 1/round (409 if
+  // already used this round) — see party.tsx's handleSkipQuestion for the
+  // client-side mirror of that same check.
+  skipQuestion: async (room_id: string, hostToken?: string) => {
+    const session = await supabase.auth.getSession();
+    const token = session.data.session?.access_token ?? SUPABASE_ANON_KEY;
+
+    const res = await fetch(`${SUPABASE_URL}/functions/v1/room-actions`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ action: "skip_question", payload: { room_id, host_token: hostToken } }),
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.error ?? "Failed to skip question");
+    }
+    return (await res.json()).room;
   },
 
   // Host-only: accepts a tie as-is (flat 50 XP each, no combo — see
@@ -1398,6 +1519,50 @@ export const comments = {
   },
 };
 
+// ── NOTIFICATION CENTER ──────────────────────────────────────────
+// In-app bell (app/(tabs)/feed.tsx) + list (app/notifications.tsx). See
+// supabase/sql/notifications.sql — every row is created by a DB trigger
+// on follows/comments/reactions insert; there is no insert policy at all,
+// so this is read/mark-read only, never a write path for a notification
+// itself.
+export interface NotificationRow {
+  id: string;
+  type: "follow" | "comment" | "reaction";
+  actor_user_id: string;
+  actor_username: string | null;
+  actor_avatar_url: string | null;
+  answer_id: string | null;
+  answer_preview: string | null;
+  comment_id: string | null;
+  comment_preview: string | null;
+  is_read: boolean;
+  created_at: string;
+}
+
+export const notifications = {
+  getAll: async (limit = 30): Promise<NotificationRow[]> => {
+    const { data, error } = await supabase.rpc("get_notifications", { p_limit: limit });
+    if (error) throw error;
+    return (data ?? []) as NotificationRow[];
+  },
+
+  // Marks ALL of the caller's unread notifications read at once — no
+  // per-item toggle in this v1 (see app/notifications.tsx, called once
+  // right after the list mounts).
+  markAllRead: async (): Promise<void> => {
+    const { error } = await supabase.rpc("mark_notifications_read");
+    if (error) throw error;
+  },
+
+  // Powers the Feed header's bell badge — polled on mount/focus
+  // (app/(tabs)/feed.tsx), not realtime, per spec.
+  getUnreadCount: async (): Promise<number> => {
+    const { data, error } = await supabase.rpc("get_unread_notification_count");
+    if (error) throw error;
+    return (data as number | null) ?? 0;
+  },
+};
+
 export interface PendingReport {
   id: string;
   answer_id: string;
@@ -1523,5 +1688,71 @@ export const submissions = {
     } catch (err) {
       console.error("[submissions.notifyAdmins] failed (non-fatal):", err);
     }
+  },
+};
+
+// ── TIME CAPSULE (Zeitkapsel) ───────────────────────────────────
+// Solo mode: seal an introspective answer for 6 months, then compare it
+// against a fresh answer once it unseals. See supabase/sql/time_capsule.sql.
+export interface TimeCapsuleQuestion {
+  id: string;
+  text_de: string;
+  text_ar: string;
+  text_en: string | null;
+}
+
+export interface TimeCapsuleEntry {
+  id: string;
+  question_id: string;
+  question_text_de: string;
+  question_text_ar: string;
+  question_text_en: string | null;
+  // Redacted server-side (null) while is_sealed is true — see
+  // get_my_time_capsule_entries in time_capsule.sql.
+  answer_text: string | null;
+  new_answer_text: string | null;
+  is_sealed: boolean;
+  sealed_until: string;
+  revealed_at: string | null;
+  created_at: string;
+}
+
+export const timeCapsule = {
+  // Null means no active, not-yet-answered question is left for this
+  // player (every seeded question already has an entry).
+  getQuestion: async (): Promise<TimeCapsuleQuestion | null> => {
+    const { data, error } = await supabase.rpc("get_time_capsule_question");
+    if (error) throw error;
+    return (data as TimeCapsuleQuestion[] | null)?.[0] ?? null;
+  },
+
+  submit: async (questionId: string, answerText: string): Promise<{ id: string; sealed_until: string }> => {
+    const { data, error } = await supabase.rpc("submit_time_capsule_entry", {
+      p_question_id: questionId,
+      p_answer_text: answerText,
+    });
+    if (error) throw error;
+    const row = (data as { id: string; sealed_until: string }[] | null)?.[0];
+    if (!row) throw new Error("submit_time_capsule_entry returned no row");
+    return row;
+  },
+
+  getMyEntries: async (): Promise<TimeCapsuleEntry[]> => {
+    const { data, error } = await supabase.rpc("get_my_time_capsule_entries");
+    if (error) throw error;
+    return (data ?? []) as TimeCapsuleEntry[];
+  },
+
+  reveal: async (entryId: string): Promise<void> => {
+    const { error } = await supabase.rpc("reveal_time_capsule_entry", { p_entry_id: entryId });
+    if (error) throw error;
+  },
+
+  submitReflection: async (entryId: string, newAnswerText: string): Promise<void> => {
+    const { error } = await supabase.rpc("submit_time_capsule_reflection", {
+      p_entry_id: entryId,
+      p_new_answer_text: newAnswerText,
+    });
+    if (error) throw error;
   },
 };

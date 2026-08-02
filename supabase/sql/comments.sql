@@ -357,6 +357,17 @@ grant execute on function public.get_comments_for_answer(uuid) to anon;
 --    instead (plain PostgREST table reads, not an RPC) — those get the
 --    same exclusion client-side, via a fetched blocked-id set, in
 --    lib/supabase.ts.
+--
+--    Also redefined (2026-08) to add `a.room_id is null`: Feed is meant
+--    to be the global daily/solo answer stream only. Daily/solo answers
+--    (app/(tabs)/index.tsx's answersApi.submit — no room_id in that call
+--    at all) always have room_id null; Party AND Couple mode answers
+--    (app/(tabs)/play/party.tsx and couple.tsx's submit calls) both pass
+--    room_id: currentRoom.id, so this single filter excludes both the
+--    same way — there was never a need for a mode-specific check, just
+--    this one column. Before this, get_feed had no room_id filter at
+--    all, so Party/Couple answers from anyone p_user_id follows leaked
+--    into their Feed.
 -- ============================================================
 create or replace function get_feed(p_user_id uuid, p_limit int default 20)
 returns table (
@@ -396,6 +407,7 @@ as $$
     select following_id from public.follows where follower_id = p_user_id
   )
   and a.is_flagged = false
+  and a.room_id is null
   and not exists (
     select 1 from public.blocked_users b
     where b.blocker_user_id = p_user_id and b.blocked_user_id = a.user_id

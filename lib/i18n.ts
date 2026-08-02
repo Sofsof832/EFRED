@@ -6,7 +6,7 @@ export const LANGS: Lang[] = ["EN", "DE", "AR"];
 type StyleKey = "funny" | "honest" | "brave" | "empathy";
 type ReportReasonKey = "spam" | "offensive" | "harassment" | "inappropriate" | "other";
 
-interface Translations {
+export interface Translations {
   common: {
     styles: Record<StyleKey, string>;
     ownTag: string;
@@ -55,6 +55,8 @@ interface Translations {
     worldPulseTeaser: (count: string) => string;
     dailyNotConfiguredMsg: string;
     dailyDoneMsg: string;
+    skipQuestionBtn: string;
+    skippedToast: string;
   };
   progress: {
     xpGained: (n: number) => string;
@@ -121,6 +123,7 @@ interface Translations {
     startGame: string;
     hostHint: string;
     partyRound: string;
+    skipQuestionBtn: string;
     placeholder: string;
     submit: string;
     playerLabel: (n: number) => string;
@@ -176,6 +179,10 @@ interface Translations {
     signupTab: string;
     usernameLabel: string;
     usernamePlaceholder: string;
+    bioLabel: string;
+    bioPlaceholder: string;
+    bioSaveBtn: string;
+    bioSaveFailedMsg: string;
     emailLabel: string;
     emailPlaceholder: string;
     passwordLabel: string;
@@ -257,6 +264,28 @@ interface Translations {
     permissionDeniedMsg: string;
     engagementSettingsLabel: string;
     engagementSettingsHint: string;
+    // Local notification scheduled at sealed_until when a Zeitkapsel entry
+    // is created — see lib/notifications.ts's scheduleTimeCapsuleNotification.
+    timeCapsuleReadyBody: string;
+  };
+  // In-app notification center (bell in the Feed header) — distinct from
+  // `notifications` above, which is push/local-reminder settings copy.
+  notificationCenter: {
+    title: string;
+    emptyMsg: string;
+    followText: (name: string) => string;
+    commentText: (name: string) => string;
+    reactionText: (name: string) => string;
+    justNowLabel: string;
+    minutesAgoLabel: (n: number) => string;
+    hoursAgoLabel: (n: number) => string;
+    daysAgoLabel: (n: number) => string;
+    loadFailedMsg: string;
+  };
+  // app/answer/[id].tsx — the standalone single-answer view a comment/
+  // reaction notification tap lands on.
+  answerDetail: {
+    notFoundMsg: string;
   };
   sound: {
     settingsLabel: string;
@@ -486,6 +515,42 @@ interface Translations {
   questionCredit: {
     by: (username: string) => string;
   };
+  // app/(tabs)/index.tsx's Zeitkapsel card — solo mode, seal an answer for
+  // 6 months, reveal it alongside a fresh one. See components/TimeCapsuleCard.tsx.
+  timeCapsule: {
+    cardTitle: string;
+    writePromptMsg: string;
+    writeBtn: string;
+    modalPlaceholder: string;
+    charCounter: (used: number, max: number) => string;
+    sealBtn: string;
+    sealedConfirmTitle: string;
+    sealedConfirmMsg: (date: string) => string;
+    sealedConfirmDoneBtn: string;
+    lockedTitle: (date: string) => string;
+    lockedDaysLeft: (n: number) => string;
+    readyBadge: string;
+    openBtn: string;
+    pastAnswerLabel: string;
+    reflectPrompt: string;
+    reflectPlaceholder: string;
+    reflectSubmitBtn: string;
+    comparisonPastLabel: string;
+    comparisonNowLabel: string;
+    doneBtn: string;
+    loadFailedMsg: string;
+    submitFailedMsg: string;
+    revealFailedMsg: string;
+    noQuestionMsg: string;
+    // submit_time_capsule_entry's MONTHLY_LIMIT_REACHED — one new capsule
+    // per calendar month (supabase/sql/time_capsule.sql). Realistically
+    // only a race (e.g. same account on two devices), since the
+    // write-prompt card already hides itself once this month's slot is used.
+    monthlyLimitMsg: string;
+    // Shown under the write-prompt card once the player has ever sealed
+    // at least one capsule (see TimeCapsuleCard's historyCount).
+    historyCountMsg: (n: number) => string;
+  };
 }
 
 export const translations: Record<Lang, Translations> = {
@@ -538,6 +603,8 @@ export const translations: Record<Lang, Translations> = {
       worldPulseTeaser: (count) => `${count} Menschen haben heute schon geantwortet`,
       dailyNotConfiguredMsg: "Die heutigen Fragen kommen bald…",
       dailyDoneMsg: "Das war's für heute! 🌍 Komm morgen wieder für 3 neue Fragen.",
+      skipQuestionBtn: "Überspringen ⏭️",
+      skippedToast: "Übersprungen",
     },
     progress: {
       xpGained:                (n) => `+${n} XP`,
@@ -596,6 +663,7 @@ export const translations: Record<Lang, Translations> = {
       startGame:        "Spiel starten",
       hostHint:         "Nur der Host kann das Spiel starten",
       partyRound:       "Party-Runde",
+      skipQuestionBtn:  "⏭️ Frage überspringen",
       placeholder:      "Deine Antwort… (max. 80 Zeichen)",
       submit:           "Antwort senden",
       playerLabel:      (n) => `Spieler ${n}`,
@@ -651,6 +719,10 @@ export const translations: Record<Lang, Translations> = {
       signupTab:           "Registrieren",
       usernameLabel:       "Benutzername",
       usernamePlaceholder: "dein_username",
+      bioLabel:            "Bio",
+      bioPlaceholder:      "Erzähl etwas über dich...",
+      bioSaveBtn:          "Speichern",
+      bioSaveFailedMsg:    "Bio konnte nicht gespeichert werden.",
       emailLabel:          "E-Mail",
       emailPlaceholder:    "deine@email.de",
       passwordLabel:       "Passwort",
@@ -732,11 +804,27 @@ export const translations: Record<Lang, Translations> = {
       prePromptYes:        "Ja, erinnere mich",
       prePromptLater:      "Später",
       dailyReminderBody:   "🌍 Die Welt denkt heute über etwas Neues nach...",
+      timeCapsuleReadyBody: "📬 Eine Nachricht von dir wartet!",
       settingsLabel:       "Tägliche Erinnerung",
       settingsHint:        "Erinnert dich um 19 Uhr, falls du die Tagesfragen noch nicht beantwortet hast.",
       permissionDeniedMsg: "Benachrichtigungen sind deaktiviert. Aktiviere sie in den Systemeinstellungen.",
       engagementSettingsLabel: "Benachrichtigungen bei Kommentaren & Reaktionen",
       engagementSettingsHint:  "Wir benachrichtigen dich, wenn jemand auf deine Antworten reagiert oder kommentiert.",
+    },
+    notificationCenter: {
+      title:           "Benachrichtigungen",
+      emptyMsg:        "Noch keine Benachrichtigungen.",
+      followText:      (name) => `${name} folgt dir jetzt`,
+      commentText:     (name) => `${name} hat auf deine Antwort geantwortet`,
+      reactionText:    (name) => `${name} hat auf deine Antwort reagiert`,
+      justNowLabel:    "Gerade eben",
+      minutesAgoLabel: (n) => `vor ${n} Min.`,
+      hoursAgoLabel:   (n) => `vor ${n} Std.`,
+      daysAgoLabel:    (n) => `vor ${n} Tag${n === 1 ? "" : "en"}`,
+      loadFailedMsg:   "Benachrichtigungen konnten nicht geladen werden.",
+    },
+    answerDetail: {
+      notFoundMsg: "Diese Antwort existiert nicht mehr.",
     },
     sound: {
       settingsLabel: "Soundeffekte",
@@ -982,6 +1070,34 @@ export const translations: Record<Lang, Translations> = {
     questionCredit: {
       by: (username) => `💡 von @${username}`,
     },
+    timeCapsule: {
+      cardTitle:          "⏳ Zeitkapsel",
+      writePromptMsg:     "Versiegele eine Antwort für dein zukünftiges Ich",
+      writeBtn:           "Jetzt schreiben",
+      modalPlaceholder:   "Deine Antwort… (max. 500 Zeichen)",
+      charCounter:        (used, max) => `${used}/${max}`,
+      sealBtn:             "Versiegeln 🔒",
+      sealedConfirmTitle:  "Versiegelt 🔒",
+      sealedConfirmMsg:    (date) => `Wird am ${date} geöffnet`,
+      sealedConfirmDoneBtn:"Fertig",
+      lockedTitle:         (date) => `Wird geöffnet am ${date}`,
+      lockedDaysLeft:      (n) => `Noch ${n} Tag${n === 1 ? "" : "e"}`,
+      readyBadge:          "📬 Du hast eine Nachricht von dir selbst!",
+      openBtn:             "Öffnen",
+      pastAnswerLabel:     "Deine Antwort von damals",
+      reflectPrompt:       "Wie würdest du heute antworten?",
+      reflectPlaceholder:  "Deine Antwort… (max. 500 Zeichen)",
+      reflectSubmitBtn:    "Antworten",
+      comparisonPastLabel: "Damals",
+      comparisonNowLabel:  "Heute",
+      doneBtn:             "Fertig",
+      loadFailedMsg:       "Zeitkapsel konnte nicht geladen werden.",
+      submitFailedMsg:     "Versiegeln fehlgeschlagen. Bitte versuch es erneut.",
+      revealFailedMsg:     "Öffnen fehlgeschlagen. Bitte versuch es erneut.",
+      noQuestionMsg:       "Du hast bereits alle Zeitkapsel-Fragen versiegelt.",
+      monthlyLimitMsg:     "Du hast diesen Monat bereits eine Zeitkapsel versiegelt",
+      historyCountMsg:     (n) => `Du hast bereits ${n} Kapsel${n === 1 ? "" : "n"} versiegelt`,
+    },
   },
 
   AR: {
@@ -1033,6 +1149,8 @@ export const translations: Record<Lang, Translations> = {
       worldPulseTeaser: (count) => `أجاب ${count} شخص اليوم بالفعل`,
       dailyNotConfiguredMsg: "أسئلة اليوم قادمة قريباً…",
       dailyDoneMsg: "هذا كل شيء لليوم! 🌍 عد غداً لـ 3 أسئلة جديدة.",
+      skipQuestionBtn: "تخطي ⏭️",
+      skippedToast: "تم التخطي",
     },
     progress: {
       xpGained:                (n) => `+${n} نقطة خبرة`,
@@ -1091,6 +1209,7 @@ export const translations: Record<Lang, Translations> = {
       startGame:        "ابدأ اللعبة",
       hostHint:         "فقط المضيف يمكنه بدء اللعبة",
       partyRound:       "جولة الحفلة",
+      skipQuestionBtn:  "⏭️ تخطي السؤال",
       placeholder:      "إجابتك… (٨٠ حرفاً)",
       submit:           "إرسال",
       playerLabel:      (n) => `لاعب ${n}`,
@@ -1146,6 +1265,10 @@ export const translations: Record<Lang, Translations> = {
       signupTab:           "إنشاء حساب",
       usernameLabel:       "اسم المستخدم",
       usernamePlaceholder: "اسم_المستخدم",
+      bioLabel:            "نبذة",
+      bioPlaceholder:      "أخبرنا شيئاً عنك...",
+      bioSaveBtn:          "حفظ",
+      bioSaveFailedMsg:    "تعذر حفظ النبذة.",
       emailLabel:          "البريد الإلكتروني",
       emailPlaceholder:    "بريدك@مثال.com",
       passwordLabel:       "كلمة المرور",
@@ -1227,11 +1350,27 @@ export const translations: Record<Lang, Translations> = {
       prePromptYes:        "نعم، ذكّرني",
       prePromptLater:      "لاحقاً",
       dailyReminderBody:   "🌍 العالم يفكر اليوم بشيء جديد...",
+      timeCapsuleReadyBody: "📬 رسالة منك بانتظارك!",
       settingsLabel:       "تذكير يومي",
       settingsHint:        "يذكّرك الساعة 7 مساءً إذا لم تُجب على أسئلة اليوم بعد.",
       permissionDeniedMsg: "الإشعارات معطّلة. فعّلها من إعدادات النظام.",
       engagementSettingsLabel: "إشعارات التعليقات والتفاعلات",
       engagementSettingsHint:  "نُعلمك عندما يعلّق أحد على إجاباتك أو يتفاعل معها.",
+    },
+    notificationCenter: {
+      title:           "الإشعارات",
+      emptyMsg:        "لا توجد إشعارات بعد.",
+      followText:      (name) => `${name} يتابعك الآن`,
+      commentText:     (name) => `علّق ${name} على إجابتك`,
+      reactionText:    (name) => `تفاعل ${name} مع إجابتك`,
+      justNowLabel:    "الآن",
+      minutesAgoLabel: (n) => `منذ ${n} ${n === 1 ? "دقيقة" : "دقائق"}`,
+      hoursAgoLabel:   (n) => `منذ ${n} ${n === 1 ? "ساعة" : "ساعات"}`,
+      daysAgoLabel:    (n) => `منذ ${n} ${n === 1 ? "يوم" : "أيام"}`,
+      loadFailedMsg:   "تعذر تحميل الإشعارات.",
+    },
+    answerDetail: {
+      notFoundMsg: "هذه الإجابة لم تعد موجودة.",
     },
     sound: {
       settingsLabel: "المؤثرات الصوتية",
@@ -1477,6 +1616,34 @@ export const translations: Record<Lang, Translations> = {
     questionCredit: {
       by: (username) => `💡 من @${username}`,
     },
+    timeCapsule: {
+      cardTitle:          "⏳ كبسولة الزمن",
+      writePromptMsg:     "احفظ إجابة لنفسك في المستقبل",
+      writeBtn:           "اكتب الآن",
+      modalPlaceholder:   "إجابتك… (٥٠٠ حرف كحد أقصى)",
+      charCounter:        (used, max) => `${used}/${max}`,
+      sealBtn:             "إغلاق 🔒",
+      sealedConfirmTitle:  "تم الإغلاق 🔒",
+      sealedConfirmMsg:    (date) => `ستُفتح في ${date}`,
+      sealedConfirmDoneBtn:"تم",
+      lockedTitle:         (date) => `ستُفتح في ${date}`,
+      lockedDaysLeft:      (n) => `باقي ${n} يوم`,
+      readyBadge:          "📬 لديك رسالة من نفسك!",
+      openBtn:             "فتح",
+      pastAnswerLabel:     "إجابتك من ذلك الوقت",
+      reflectPrompt:       "كيف ستجيب اليوم؟",
+      reflectPlaceholder:  "إجابتك… (٥٠٠ حرف كحد أقصى)",
+      reflectSubmitBtn:    "إرسال",
+      comparisonPastLabel: "حينها",
+      comparisonNowLabel:  "الآن",
+      doneBtn:             "تم",
+      loadFailedMsg:       "تعذر تحميل كبسولة الزمن.",
+      submitFailedMsg:     "فشل الإغلاق. حاول مرة أخرى.",
+      revealFailedMsg:     "فشل الفتح. حاول مرة أخرى.",
+      noQuestionMsg:       "لقد أغلقت جميع أسئلة كبسولة الزمن بالفعل.",
+      monthlyLimitMsg:     "لقد أرسلت كبسولة هذا الشهر",
+      historyCountMsg:     (n) => `لقد أغلقت ${n} كبسولة بالفعل`,
+    },
   },
 
   EN: {
@@ -1528,6 +1695,8 @@ export const translations: Record<Lang, Translations> = {
       worldPulseTeaser: (count) => `${count} people have already answered today`,
       dailyNotConfiguredMsg: "Today's questions are coming soon…",
       dailyDoneMsg: "That's it for today! 🌍 Come back tomorrow for 3 new questions.",
+      skipQuestionBtn: "Skip ⏭️",
+      skippedToast: "Skipped",
     },
     progress: {
       xpGained:                (n) => `+${n} XP`,
@@ -1586,6 +1755,7 @@ export const translations: Record<Lang, Translations> = {
       startGame:        "Start game",
       hostHint:         "Only the host can start the game",
       partyRound:       "Party round",
+      skipQuestionBtn:  "⏭️ Skip question",
       placeholder:      "Your answer… (max 80 characters)",
       submit:           "Submit",
       playerLabel:      (n) => `Player ${n}`,
@@ -1641,6 +1811,10 @@ export const translations: Record<Lang, Translations> = {
       signupTab:           "Sign up",
       usernameLabel:       "Username",
       usernamePlaceholder: "your_username",
+      bioLabel:            "Bio",
+      bioPlaceholder:      "Tell us something about yourself...",
+      bioSaveBtn:          "Save",
+      bioSaveFailedMsg:    "Couldn't save bio.",
       emailLabel:          "Email",
       emailPlaceholder:    "your@email.com",
       passwordLabel:       "Password",
@@ -1722,11 +1896,27 @@ export const translations: Record<Lang, Translations> = {
       prePromptYes:        "Yes, remind me",
       prePromptLater:      "Later",
       dailyReminderBody:   "🌍 The world is thinking about something new today...",
+      timeCapsuleReadyBody: "📬 A message from you is waiting!",
       settingsLabel:       "Daily Reminder",
       settingsHint:        "Reminds you at 7 PM if you haven't answered today's questions yet.",
       permissionDeniedMsg: "Notifications are disabled. Enable them in your system settings.",
       engagementSettingsLabel: "Comment & Reaction Notifications",
       engagementSettingsHint:  "We'll notify you when someone comments on or reacts to your answers.",
+    },
+    notificationCenter: {
+      title:           "Notifications",
+      emptyMsg:        "No notifications yet.",
+      followText:      (name) => `${name} is now following you`,
+      commentText:     (name) => `${name} commented on your answer`,
+      reactionText:    (name) => `${name} reacted to your answer`,
+      justNowLabel:    "Just now",
+      minutesAgoLabel: (n) => `${n}m ago`,
+      hoursAgoLabel:   (n) => `${n}h ago`,
+      daysAgoLabel:    (n) => `${n}d ago`,
+      loadFailedMsg:   "Couldn't load notifications.",
+    },
+    answerDetail: {
+      notFoundMsg: "This answer no longer exists.",
     },
     sound: {
       settingsLabel: "Sound Effects",
@@ -1971,6 +2161,34 @@ export const translations: Record<Lang, Translations> = {
     },
     questionCredit: {
       by: (username) => `💡 by @${username}`,
+    },
+    timeCapsule: {
+      cardTitle:          "⏳ Time Capsule",
+      writePromptMsg:     "Seal an answer for your future self",
+      writeBtn:           "Write now",
+      modalPlaceholder:   "Your answer… (max. 500 characters)",
+      charCounter:        (used, max) => `${used}/${max}`,
+      sealBtn:             "Seal 🔒",
+      sealedConfirmTitle:  "Sealed 🔒",
+      sealedConfirmMsg:    (date) => `Opens on ${date}`,
+      sealedConfirmDoneBtn:"Done",
+      lockedTitle:         (date) => `Opens on ${date}`,
+      lockedDaysLeft:      (n) => `${n} day${n === 1 ? "" : "s"} left`,
+      readyBadge:          "📬 You have a message from yourself!",
+      openBtn:             "Open",
+      pastAnswerLabel:     "Your answer from back then",
+      reflectPrompt:       "How would you answer today?",
+      reflectPlaceholder:  "Your answer… (max. 500 characters)",
+      reflectSubmitBtn:    "Submit",
+      comparisonPastLabel: "Then",
+      comparisonNowLabel:  "Now",
+      doneBtn:             "Done",
+      loadFailedMsg:       "Couldn't load your time capsule.",
+      submitFailedMsg:     "Sealing failed. Please try again.",
+      revealFailedMsg:     "Opening failed. Please try again.",
+      noQuestionMsg:       "You've already sealed every time capsule question.",
+      monthlyLimitMsg:     "You already sealed a capsule this month",
+      historyCountMsg:     (n) => `You've already sealed ${n} capsule${n === 1 ? "" : "s"}`,
     },
   },
 };

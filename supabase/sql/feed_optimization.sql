@@ -22,6 +22,14 @@
 -- they just do it in one server-side round trip instead of many.
 --
 -- Run this in the Supabase dashboard's SQL editor.
+--
+-- NOTE: get_feed() below is superseded by the redefinition in
+-- supabase/sql/comments.sql (section 7) — that one additionally excludes
+-- blocked users' answers and (as of 2026-08) Party/Couple room answers
+-- (a.room_id is null). This copy is kept runnable for a fresh install
+-- (comments.sql depends on it existing first) but is NOT where the live
+-- function's actual behavior comes from once comments.sql has also run.
+-- Edit comments.sql's copy, not this one.
 
 create or replace function get_feed(p_user_id uuid, p_limit int default 20)
 returns table (

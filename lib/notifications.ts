@@ -160,3 +160,37 @@ export async function requestPermissionAndEnable(lang: Lang): Promise<boolean> {
 
   return true;
 }
+
+// Fire-and-forget local notification for a single Zeitkapsel (Time
+// Capsule) entry, scheduled the moment the entry is sealed — see
+// components/TimeCapsuleCard.tsx's write flow and
+// supabase/sql/time_capsule.sql's sealed_until (created_at + 6 months).
+// Unlike the standing daily reminder above, this is a one-off trigger
+// with no stored identifier: nothing in this app currently lets a player
+// cancel or re-seal a capsule early, so there's nothing to cancel it
+// against later. expo-notifications' bare `{ date }` trigger form (no
+// `type: SchedulableTriggerInputTypes.DATE` discriminator — that enum
+// isn't present in this project's installed expo-notifications 0.28.19)
+// is what scheduleReminder's own repeating trigger above already relies
+// on being accepted loosely-typed, so this follows the same cast.
+export async function scheduleTimeCapsuleNotification(sealedUntil: Date, lang: Lang): Promise<void> {
+  // Same reasoning as scheduleReminder's web guard above — expo-notifications
+  // has no scheduling implementation on web at all.
+  if (Platform.OS === "web") {
+    console.log("[notifications] scheduleTimeCapsuleNotification: skipped on web (expo-notifications scheduling is native-only)");
+    return;
+  }
+  const t = translations[lang];
+  try {
+    const trigger = { date: sealedUntil } as Notifications.NotificationTriggerInput;
+    const id = await Notifications.scheduleNotificationAsync({
+      content: { title: "efred", body: t.notifications.timeCapsuleReadyBody },
+      trigger,
+    });
+    console.log(`[notifications] scheduled time capsule reveal id=${id} for ${sealedUntil.toString()}`);
+  } catch (err) {
+    // Best-effort — the capsule itself is already sealed server-side
+    // regardless of whether the local reminder could be scheduled.
+    console.error("[notifications] scheduleTimeCapsuleNotification failed:", err);
+  }
+}

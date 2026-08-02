@@ -42,6 +42,7 @@ import { requestPermissionAndEnable, syncDailyReminder } from "../../lib/notific
 import { ReactionBar } from "../../components/ReactionBar";
 import { ReportModal } from "../../components/ReportModal";
 import { CommentSection } from "../../components/CommentSection";
+import { TimeCapsuleCard } from "../../components/TimeCapsuleCard";
 
 // Wrap once at module level
 const AnimatedTouchable = Animated.createAnimatedComponent(TouchableOpacity);
@@ -151,7 +152,7 @@ export default function HomeScreen() {
   const [xpGained, setXpGained] = useState(0);
 
   // ── Progress: XP / level / streak ──
-  const { streakDays, winStreak, level, addXP, recordAnswerSubmitted, checkStreakOnOpen, recordRoundResult, setPendingWin } = useProgressStore();
+  const { streakDays, winStreak, level, addXP, recordAnswerSubmitted, checkStreakOnOpen, recordRoundResult, setPendingWin, canSkipToday, recordSkip } = useProgressStore();
   const { addAnswerToHistory, updateLatestAnswer, answeredQuestionIds, addAnsweredQuestionId } = useAuthStore();
   const currentUser = useAuthStore((s) => s.user);
   // Admin-test-reset signal — see the effect near handleNextDaily below
@@ -252,6 +253,7 @@ export default function HomeScreen() {
     answer_text: string;
     style: string | null;
     vote_count: number;
+    user_id: string | null;
     username: string | null;
     avatar_url: string | null;
     question_text_de: string;
@@ -472,6 +474,15 @@ export default function HomeScreen() {
   const [shareAllBusy, setShareAllBusy] = useState(false);
   const shareAllCardRef = useRef<ViewShot>(null);
 
+  // ── Skip: "Überspringen ⏭️" during style/answering, max 1/day (tracked
+  // in useProgressStore, not here — see canSkipToday/recordSkip). Skipping
+  // the LAST daily question lands on dailySkippedDone instead of routing
+  // through the normal next-question/results flow (see the render branch
+  // above and handleSkipQuestion below).
+  const [skipToastVisible, setSkipToastVisible] = useState(false);
+  const skipToastAnim = useRef(new Animated.Value(0)).current;
+  const [dailySkippedDone, setDailySkippedDone] = useState(false);
+
   // ── Report (🚩): voting-phase and results answer cards ──────────
   const [reportingId, setReportingId] = useState<string | null>(null);
   const [hiddenAnswerIds, setHiddenAnswerIds] = useState<Set<string>>(new Set());
@@ -681,6 +692,33 @@ export default function HomeScreen() {
           // notification-scheduling hiccup can never look like the daily
           // question itself failed to load.
           syncDailyReminder(lang, firstUnanswered === -1).catch(() => {});
+          // Backfill dailyAnswers for any OTHER daily question already
+          // answered in an earlier session (everything before startIndex,
+          // or every slot but the last when all 3 are already done) — the
+          // dailyAnswers-population effect only ever records the question
+          // that's actually loaded into `answers` (via enterQuestion above
+          // or a fresh submit), so questions the player skipped straight
+          // past on resume would otherwise never make it into the
+          // end-of-day "Alle teilen" card, and dailySummaryItems would
+          // never reach dailyQuestions.length — permanently hiding the
+          // share-all button. Registered users only: guest answers have no
+          // user_id to filter by (see getOwnForQuestion).
+          const userId = useAuthStore.getState().user?.id;
+          if (userId) {
+            dailyRows.forEach((r, i) => {
+              if (i === startIndex || !answeredIds.includes(r.id)) return;
+              answersApi.getOwnForQuestion(r.id, userId)
+                .then((row) => {
+                  if (cancelled || !row) return;
+                  setDailyAnswers((prev) => (
+                    prev[r.id] ? prev : { ...prev, [r.id]: { answerText: row.text, style: (row.style ?? "honest") as Style } }
+                  ));
+                })
+                .catch(() => {
+                  // Best-effort — that Q&A pair just won't be in the card.
+                });
+            });
+          }
         } else {
           // Not (yet) confirmed for today — dailyNotConfigured below
           // shows the "coming soon" state; nothing to answer, so no
@@ -1180,8 +1218,16 @@ export default function HomeScreen() {
     // The default reset above always lands on "style" — override back to
     // "voting" with real answers if this question was already answered
     // (otherwise a lang toggle would let the same question be answered
-    // again, undoing the whole point of answeredQuestionIds).
-    enterQuestion(effectiveQuestionId);
+    // again, undoing the whole point of answeredQuestionIds). Same rule as
+    // the mount effect's 2026-07-24 fix: if this is the LAST daily
+    // question and there's nothing left to answer, land on "results" full
+    // stop, regardless of hasVotable — otherwise a lang switch on the
+    // end-of-day screen could re-enter "voting" and take the "Alle teilen"
+    // button (only rendered in the results branch) with it.
+    const wasEndOfDay = !hasMoreDaily;
+    enterQuestion(effectiveQuestionId).then((entered) => {
+      if (entered && wasEndOfDay) setPhase("results");
+    });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [lang]);
 
@@ -1412,6 +1458,46 @@ export default function HomeScreen() {
     await enterFreshRound(nextQ.id);
   };
 
+  // "Überspringen" — style/answering phase only, max 1/day (canSkipToday/
+  // recordSkip, useProgressStore). Writes nothing to `answers`: no submit,
+  // no syncAnswerToBackend, no XP, no streak — this question just gets
+  // marked answered (skipped) locally so it never comes back this session,
+  // then the flow moves straight to the next daily question, or the
+  // end-of-day screen if this was the last one.
+  //
+  // Cross-session note: a skip is recorded in answeredQuestionIds but has
+  // no corresponding `answers` row. If the app is killed and reopened
+  // before the player finishes today's other questions, the mount
+  // effect's enterQuestion() will find zero real answers for this
+  // question id, fall through to its existing "data inconsistency, let
+  // them answer it after all" path, and the skipped question can be
+  // answered for real on that next session. Accepted tradeoff: the 1/day
+  // cap (device-local, persisted) is what actually prevents abuse, not
+  // this in-session id bookkeeping — nothing worse than "the skip didn't
+  // survive a restart" comes from it.
+  const handleSkipQuestion = () => {
+    if (!canSkipToday() || !effectiveQuestionId) return;
+    safeImpact(Haptics.ImpactFeedbackStyle.Light);
+    stopTimer();
+    recordSkip();
+    addAnsweredQuestionId(effectiveQuestionId);
+    const stillHasMore = hasMoreDaily; // capture now — dailyIndex hasn't advanced yet
+    setSkipToastVisible(true);
+    skipToastAnim.setValue(0);
+    Animated.sequence([
+      Animated.timing(skipToastAnim, { toValue: 1, duration: 200, useNativeDriver: true }),
+      Animated.delay(700),
+      Animated.timing(skipToastAnim, { toValue: 0, duration: 200, useNativeDriver: true }),
+    ]).start(() => {
+      setSkipToastVisible(false);
+      if (stillHasMore) {
+        handleNextDaily();
+      } else {
+        setDailySkippedDone(true);
+      }
+    });
+  };
+
   // ── Admin test-reset: "Meine Antworten löschen" in the admin panel
   // clears answeredQuestionIds and flips pendingAnswersReset — this
   // screen usually stays mounted across tab switches (Expo Router keeps
@@ -1426,6 +1512,7 @@ export default function HomeScreen() {
     if (dailyQuestions.length === 0) return;
     stopTimer();
     setDailyIndex(0);
+    setDailySkippedDone(false);
     setSupaQuestion(dailyQuestions[0]);
     enterFreshRound(dailyQuestions[0].id);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1570,7 +1657,11 @@ export default function HomeScreen() {
                     <Text style={styles.aotdVotes}>❤️ {answerOfTheDay.vote_count}</Text>
                   </View>
 
-                  <ReactionBar answerId={answerOfTheDay.answer_id} isRtl={isRtl} />
+                  <ReactionBar
+                    answerId={answerOfTheDay.answer_id}
+                    isRtl={isRtl}
+                    isOwn={answerOfTheDay.user_id != null && answerOfTheDay.user_id === currentUser?.id}
+                  />
                 </View>
               );
             })()}
@@ -1582,6 +1673,30 @@ export default function HomeScreen() {
                   {t.home.dailyNotConfiguredMsg}
                 </Text>
               </View>
+            ) : dailySkippedDone ? (
+              // Skipped the LAST daily question — land directly on the
+              // end-of-day message rather than routing through
+              // phase==="results" (that branch renders a winner card /
+              // answer list / world-mood bar for `answers`, which for a
+              // skipped question is either stale leftover state from a
+              // previous question or the SEED_ANSWERS mock — genuinely
+              // misleading content for a question the player never
+              // actually saw voting/results for). No share-all button
+              // here either: dailySummaryItems can never be complete on a
+              // day with a skip (see handleSkipQuestion below), so that
+              // gate already excludes it naturally.
+              <>
+                <ImageBackground
+                  source={require("../../assets/companions/efred_universe.png")}
+                  style={styles.dailyDoneCard}
+                  imageStyle={styles.dailyDoneImage}
+                  resizeMode="cover"
+                >
+                  <View style={styles.dailyDoneOverlay} />
+                  <Text style={[styles.dailyDoneTxt, isRtl && styles.centerRtl]}>{t.home.dailyDoneMsg}</Text>
+                </ImageBackground>
+                <CliffhangerCard lang={lang} />
+              </>
             ) : (
               <>
               {/* ── Question card — the star of the show ────────── */}
@@ -1853,6 +1968,24 @@ export default function HomeScreen() {
               </View>
             )}
 
+            {/* ── Skip: style/answering only, subtle secondary style — not
+                as prominent as the submit button. Hidden (not just
+                disabled) once today's one skip is used. !!supaQuestion
+                guards against the cold-start window where `phase` is
+                already its initial "style" but the daily question hasn't
+                resolved yet — without it, a tap there would record a skip
+                against effectiveQuestionId === "" and burn the day's only
+                skip on nothing. ── */}
+            {(phase === "style" || phase === "answering") && !!supaQuestion && canSkipToday() && (
+              <TouchableOpacity
+                style={styles.skipDailyBtn}
+                onPress={handleSkipQuestion}
+                activeOpacity={0.7}
+              >
+                <Text style={styles.skipDailyTxt}>{t.home.skipQuestionBtn}</Text>
+              </TouchableOpacity>
+            )}
+
             {/* ═══════════════════════════════════════════════
                 PHASE: VOTING — answers only become visible here,
                 i.e. only after the player has submitted their own.
@@ -1892,7 +2025,7 @@ export default function HomeScreen() {
                       <Text style={[styles.answerTxt, isRtl && styles.rtl]}>{a.text}</Text>
                       {isVoted && <Text style={styles.votedMark}>❤️ {t.common.yourPick}</Text>}
                       <View style={[styles.answerCardFooterRow, flexRow(isRtl)]}>
-                        {isRealAnswerId(a.id) && <ReactionBar answerId={a.id} isRtl={isRtl} />}
+                        {isRealAnswerId(a.id) && <ReactionBar answerId={a.id} isRtl={isRtl} isOwn={a.isOwn} />}
                         {!a.isOwn && isRealAnswerId(a.id) && (
                           <TouchableOpacity
                             onPress={() => setReportingId(a.id)}
@@ -1965,7 +2098,7 @@ export default function HomeScreen() {
                           <Text style={[styles.winnerTxt, isRtl && styles.rtl]}>{winner.text}</Text>
                           <Text style={styles.winnerVotes}>❤️ {winner.votes} {t.solo.votes}</Text>
                           <View style={[styles.answerCardFooterRow, flexRow(isRtl)]}>
-                            {isRealAnswerId(winner.id) && <ReactionBar answerId={winner.id} isRtl={isRtl} />}
+                            {isRealAnswerId(winner.id) && <ReactionBar answerId={winner.id} isRtl={isRtl} isOwn={winner.isOwn} />}
                             {!winner.isOwn && isRealAnswerId(winner.id) && (
                               <TouchableOpacity
                                 onPress={() => setReportingId(winner.id)}
@@ -2044,7 +2177,7 @@ export default function HomeScreen() {
                           <Text style={[styles.resultPct, { color: m.color }]}>{pct}%</Text>
                         </View>
                         <View style={[styles.answerCardFooterRow, flexRow(isRtl)]}>
-                          {isRealAnswerId(a.id) && <ReactionBar answerId={a.id} isRtl={isRtl} />}
+                          {isRealAnswerId(a.id) && <ReactionBar answerId={a.id} isRtl={isRtl} isOwn={a.isOwn} />}
                           {!a.isOwn && isRealAnswerId(a.id) && (
                             <TouchableOpacity
                               onPress={() => setReportingId(a.id)}
@@ -2119,6 +2252,8 @@ export default function HomeScreen() {
               </>
             )}
 
+            <TimeCapsuleCard lang={lang} />
+
             <ProfileBanner lang={lang} />
 
           </Animated.View>
@@ -2160,6 +2295,27 @@ export default function HomeScreen() {
           <View style={styles.reactionCard}>
             <Companion ref={reactionCompanionRef} type={companion.id} stage={companionStage} size={120} />
             <Text style={[styles.reactionText, isRtl && styles.centerRtl]}>{t.companion.reactions[companion.id]}</Text>
+          </View>
+        </Animated.View>
+      )}
+
+      {/* ── SKIP: "Übersprungen" confirmation toast — same shape as
+          feed.tsx's toast (shadow on a plain child View, never directly on
+          the Animated.View — see that file's comment for why). ── */}
+      {skipToastVisible && (
+        <Animated.View
+          pointerEvents="none"
+          style={[
+            styles.skipToastPosition,
+            {
+              bottom: insets.bottom + 24,
+              opacity: skipToastAnim,
+              transform: [{ translateY: skipToastAnim.interpolate({ inputRange: [0, 1], outputRange: [10, 0] }) }],
+            },
+          ]}
+        >
+          <View style={styles.skipToast}>
+            <Text style={styles.skipToastTxt}>⏭️ {t.home.skippedToast}</Text>
           </View>
         </Animated.View>
       )}
@@ -2840,6 +2996,35 @@ const styles = StyleSheet.create({
     marginBottom: Spacing.lg,
   },
   skipVotingTxt: { ...Typography.button, color: Colors.muted, fontSize: 15 },
+
+  // Deliberately smaller/quieter than skipVotingBtn above — a full-width
+  // outlined card would compete with the submit button, not defer to it.
+  skipDailyBtn: {
+    alignSelf: "center",
+    borderRadius: BorderRadius.full,
+    borderWidth: 1,
+    borderColor: Colors.border,
+    paddingHorizontal: Spacing.md,
+    paddingVertical: 7,
+    marginTop: Spacing.sm,
+  },
+  skipDailyTxt: { ...Typography.caption, color: Colors.muted, fontWeight: "600" },
+
+  skipToastPosition: { position: "absolute", alignSelf: "center" },
+  skipToast: {
+    backgroundColor: Colors.surfaceHigh,
+    borderWidth: 1,
+    borderColor: Colors.border,
+    borderRadius: BorderRadius.full,
+    paddingHorizontal: Spacing.lg,
+    paddingVertical: 10,
+    shadowColor: "#000",
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.2,
+    shadowRadius: 10,
+    elevation: 6,
+  },
+  skipToastTxt: { ...Typography.body, color: Colors.text, fontWeight: "600" },
 
   answerCard:      { backgroundColor: Colors.surface, borderRadius: BorderRadius.lg, padding: Spacing.md, marginBottom: Spacing.sm, borderWidth: 1, borderColor: Colors.border, gap: Spacing.sm },
   answerCardOwn:   { borderColor: Colors.accent, backgroundColor: "rgba(109,40,217,0.08)" },

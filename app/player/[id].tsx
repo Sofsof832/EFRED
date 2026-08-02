@@ -20,6 +20,7 @@ interface PublicProfile {
   username: string;
   display_name: string | null;
   avatar_url: string | null;
+  bio: string | null;
   level: number | null;
   xp: number | null;
   streak_days: number | null;
@@ -211,6 +212,10 @@ export default function PlayerProfileScreen() {
         <Text style={styles.displayName}>{profile.display_name ?? profile.username}</Text>
         <Text style={styles.handle}>@{profile.username}</Text>
 
+        {!!profile.bio && (
+          <Text style={[styles.bioTxt, isRtl && styles.rtl]}>{profile.bio}</Text>
+        )}
+
         <Text style={[styles.followCounts, isRtl && styles.rtl]}>
           {followerCount} {t.player.followersLabel} · {followingCount} {t.player.followingLabel}
         </Text>
@@ -363,6 +368,7 @@ const styles = StyleSheet.create({
   avatarCircle:  { width: 86, height: 86, borderRadius: 43, backgroundColor: Colors.surfaceHigh, justifyContent: "center", alignItems: "center", overflow: "hidden" },
   displayName:   { fontSize: 24, fontWeight: "800", color: Colors.text, letterSpacing: -0.5 },
   handle:        { ...Typography.body, color: Colors.muted },
+  bioTxt:        { ...Typography.body, color: Colors.text, textAlign: "center", paddingHorizontal: Spacing.lg, marginTop: 2 },
 
   followCounts: { ...Typography.body, color: Colors.sub, fontWeight: "600", marginTop: 2 },
 

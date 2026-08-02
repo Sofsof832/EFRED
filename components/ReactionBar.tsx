@@ -33,9 +33,14 @@ export const REACTION_EMOJIS = ["😂", "🔥", "💯", "🥺", "👏"] as const
 interface ReactionBarProps {
   answerId: string;
   isRtl: boolean;
+  // True when this answer belongs to the current user — reacting to your
+  // own answer is blocked server-side too (see supabase/sql/reactions.sql's
+  // toggle_reaction), this just skips rendering the bar entirely instead
+  // of showing a control that would only ever fail.
+  isOwn?: boolean;
 }
 
-export function ReactionBar({ answerId, isRtl }: ReactionBarProps) {
+export function ReactionBar({ answerId, isRtl, isOwn }: ReactionBarProps) {
   const currentUser = useAuthStore((s) => s.user);
   const [counts, setCounts] = useState<Record<string, number>>({});
   // The one emoji the current user has reacted with on this answer, or
@@ -113,6 +118,10 @@ export function ReactionBar({ answerId, isRtl }: ReactionBarProps) {
       });
     }
   };
+
+  // After all hooks (rules-of-hooks) — hiding the bar for your own answer
+  // is purely a render decision, the fetch above is harmless either way.
+  if (isOwn) return null;
 
   return (
     <View style={[styles.row, flexRow(isRtl)]}>

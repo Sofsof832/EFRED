@@ -1,9 +1,10 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { View, Text, ScrollView, TouchableOpacity, ActivityIndicator, StyleSheet, Animated } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
+import { useFocusEffect } from "@react-navigation/native";
 import { Colors, Spacing, Typography, BorderRadius, StyleColors, type StyleKey } from "../../constants/design";
-import { social } from "../../lib/supabase";
+import { social, notifications as notificationsApi } from "../../lib/supabase";
 import { useLangStore, useAuthStore } from "../../store";
 import { translations } from "../../lib/i18n";
 import { flexRow } from "../../lib/rtl";
@@ -35,6 +36,7 @@ export default function FeedScreen() {
 
   const [loading, setLoading] = useState(true);
   const [entries, setEntries] = useState<FeedEntry[]>([]);
+  const [unreadCount, setUnreadCount] = useState(0);
 
   const [toastVisible, setToastVisible] = useState(false);
   const toastAnim = useRef(new Animated.Value(0)).current;
@@ -84,6 +86,24 @@ export default function FeedScreen() {
     return () => { cancelled = true; };
   }, [user?.id]);
 
+  // Bell badge count — polled on mount AND every time this tab regains
+  // focus (useFocusEffect covers both: it fires on initial mount, same as
+  // this tab being focused for the first time, and again on every
+  // subsequent tab switch back to Feed), so a badge cleared by visiting
+  // /notifications is picked back up to 0 the moment the player returns
+  // here. No realtime subscription for this v1, per spec — a plain poll
+  // is enough for a count that only changes on someone else's action.
+  useFocusEffect(
+    useCallback(() => {
+      if (!user) { setUnreadCount(0); return; }
+      let cancelled = false;
+      notificationsApi.getUnreadCount()
+        .then((n) => { if (!cancelled) setUnreadCount(n); })
+        .catch(() => { if (!cancelled) setUnreadCount(0); });
+      return () => { cancelled = true; };
+    }, [user?.id])
+  );
+
   const showToast = () => {
     setToastVisible(true);
     toastAnim.setValue(0);
@@ -110,9 +130,24 @@ export default function FeedScreen() {
       >
         <View style={[styles.header, flexRow(isRtl)]}>
           <Text style={[styles.title, isRtl && styles.rtl]}>{t.tabs.feed}</Text>
-          <TouchableOpacity style={styles.searchBtn} onPress={() => router.push("/search")} activeOpacity={0.7}>
-            <Text style={styles.searchIcon}>🔍</Text>
-          </TouchableOpacity>
+          <View style={[styles.headerBtns, flexRow(isRtl)]}>
+            <TouchableOpacity
+              style={styles.searchBtn}
+              onPress={() => router.push("/notifications")}
+              activeOpacity={0.7}
+              accessibilityLabel={t.notificationCenter.title}
+            >
+              <Text style={styles.searchIcon}>🔔</Text>
+              {unreadCount > 0 && (
+                <View style={styles.badge}>
+                  <Text style={styles.badgeTxt}>{unreadCount > 9 ? "9+" : unreadCount}</Text>
+                </View>
+              )}
+            </TouchableOpacity>
+            <TouchableOpacity style={styles.searchBtn} onPress={() => router.push("/search")} activeOpacity={0.7}>
+              <Text style={styles.searchIcon}>🔍</Text>
+            </TouchableOpacity>
+          </View>
         </View>
 
         {entries.filter((e) => !hiddenIds.has(e.id) && (!e.userId || !blockedUserIds.has(e.userId))).length === 0 ? (
@@ -227,8 +262,24 @@ const styles = StyleSheet.create({
 
   header: { alignItems: "center", justifyContent: "space-between", marginBottom: Spacing.lg },
   title:  { fontSize: 22, fontWeight: "800", color: Colors.text, letterSpacing: -0.5 },
+  headerBtns: { alignItems: "center", gap: Spacing.sm },
   searchBtn:  { width: 36, height: 36, borderRadius: 18, backgroundColor: Colors.surface, borderWidth: 1, borderColor: Colors.border, justifyContent: "center", alignItems: "center" },
   searchIcon: { fontSize: 16 },
+  badge: {
+    position: "absolute",
+    top: -3,
+    right: -3,
+    minWidth: 17,
+    height: 17,
+    borderRadius: 9,
+    paddingHorizontal: 3,
+    backgroundColor: Colors.red,
+    borderWidth: 1.5,
+    borderColor: Colors.bg,
+    justifyContent: "center",
+    alignItems: "center",
+  },
+  badgeTxt: { fontSize: 10, fontWeight: "800", color: "#fff" },
 
   emptyCard: {
     backgroundColor: Colors.surface,

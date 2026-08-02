@@ -46,16 +46,23 @@ interface CommentSectionProps {
   // the next fetch (next results view / next poll), since users.block()
   // only affects future answers.getForQuestion/getRecent/getFeed calls.
   onBlocked?: (userId: string) => void;
+  // app/answer/[id].tsx (the destination for a comment/reaction
+  // notification tap — see app/notifications.tsx) passes true so the
+  // thread that was actually the reason for the tap is already open,
+  // instead of landing on a collapsed "💬 N Kommentare" toggle the
+  // player has to tap again themselves. Feed/Heute never pass this —
+  // every thread there still starts collapsed, unchanged.
+  startExpanded?: boolean;
 }
 
-export function CommentSection({ answerId, isRtl, onBlocked }: CommentSectionProps) {
+export function CommentSection({ answerId, isRtl, onBlocked, startExpanded }: CommentSectionProps) {
   const { lang } = useLangStore();
   const t = translations[lang];
   const currentUser = useAuthStore((s) => s.user);
 
   const [list, setList] = useState<CommentRow[]>([]);
   const [loading, setLoading] = useState(true);
-  const [expanded, setExpanded] = useState(false);
+  const [expanded, setExpanded] = useState(!!startExpanded);
   const [input, setInput] = useState("");
   const [posting, setPosting] = useState(false);
   const [openMenuId, setOpenMenuId] = useState<string | null>(null);

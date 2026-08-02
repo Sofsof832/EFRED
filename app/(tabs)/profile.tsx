@@ -16,9 +16,9 @@ import {
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
 import * as ImagePicker from "expo-image-picker";
-import { Colors, Spacing, Typography, BorderRadius } from "../../constants/design";
-import { auth, supabase, social } from "../../lib/supabase";
-import { useLangStore, useAuthStore, useProgressStore, useNotificationStore, useSoundStore, type AnswerHistoryEntry, type User } from "../../store";
+import { Colors, Spacing, Typography, BorderRadius, type StyleKey } from "../../constants/design";
+import { auth, supabase, social, answers as answersApi } from "../../lib/supabase";
+import { useLangStore, useAuthStore, useProgressStore, useNotificationStore, useSoundStore, type User } from "../../store";
 import { translations, LANGS, type Lang } from "../../lib/i18n";
 import { flexRow } from "../../lib/rtl";
 import { xpForLevel } from "../../lib/leveling";
@@ -29,6 +29,8 @@ import { useOwnCompanion } from "../../lib/useOwnCompanion";
 import { rankForLevel } from "../../lib/ranks";
 import { requestPermissionAndEnable, setDailyReminderEnabled } from "../../lib/notifications";
 import { showAlert } from "../../lib/alert";
+import { ReactionBar } from "../../components/ReactionBar";
+import { CommentSection } from "../../components/CommentSection";
 
 const HISTORY_STYLE_META: Record<string, { emoji: string; color: string }> = {
   funny:   { emoji: "😂", color: Colors.amber },
@@ -46,6 +48,7 @@ interface UserProfile {
   username:      string;
   display_name?: string;
   avatar_url?:   string | null;
+  bio?:          string | null;
   level?:        number;
   xp?:           number;
   streak_days?:  number;
@@ -56,6 +59,21 @@ interface UserProfile {
   // that column existed, same reasoning as the edge function's own
   // fail-open check.
   notify_on_engagement?: boolean;
+}
+
+// Real answers.id rows for the answer-history list — distinct from
+// AnswerHistoryEntry (store/index.ts), which is device-local only and has
+// no id at all, so nothing in it can be passed to CommentSection/
+// ReactionBar (both require a real FK-able answer id). See
+// answers.getOwnHistory in lib/supabase.ts.
+interface OwnAnswer {
+  id: string;
+  text: string;
+  style: string | null;
+  vote_count: number | null;
+  is_winner: boolean | null;
+  created_at: string;
+  question: string | null;
 }
 
 // ── Component ──────────────────────────────────────────────────
@@ -138,6 +156,14 @@ export default function ProfileScreen() {
   const [avatarUploading, setAvatarUploading] = useState(false);
   const [deleting, setDeleting] = useState(false);
 
+  // ── Bio: free-text field, max 150 chars (see supabase/sql/profile_bio.sql)
+  // — bioDraft is the live input value, savedBioRef the last value actually
+  // persisted, so handleSaveBio can skip the round trip when nothing changed
+  // (e.g. blurring without having typed anything).
+  const [bioDraft,  setBioDraft]  = useState("");
+  const [bioSaving, setBioSaving] = useState(false);
+  const savedBioRef = useRef("");
+
   const [email,          setEmail]          = useState("");
   const [password,       setPassword]       = useState("");
   const [username,       setUsername]       = useState("");
@@ -203,6 +229,8 @@ export default function ProfileScreen() {
       const data = await auth.getUser();
       if (data) {
         setProfile(data as UserProfile);
+        setBioDraft((data as UserProfile).bio ?? "");
+        savedBioRef.current = (data as UserProfile).bio ?? "";
         useAuthStore.getState().setUser(data as User);
         // Keep useProgressStore in lockstep with the row this screen just
         // fetched — same reasoning as the login-time seed in app/_layout.tsx.
@@ -243,6 +271,47 @@ export default function ProfileScreen() {
     })();
     return () => { cancelled = true; };
   }, [profile?.id]);
+
+  // Answer history list — real backend rows (see OwnAnswer above), not the
+  // local answerHistory store, so each card has a real answers.id to give
+  // CommentSection/ReactionBar. Everything else on this screen (streak,
+  // totalWins, the XP bar effect below) still reads answerHistory
+  // unchanged; only this list's rendering swaps source.
+  const [ownAnswers, setOwnAnswers] = useState<OwnAnswer[]>([]);
+  const [ownAnswersLoading, setOwnAnswersLoading] = useState(true);
+  useEffect(() => {
+    let cancelled = false;
+    if (!profile?.id) { setOwnAnswers([]); setOwnAnswersLoading(false); return; }
+    (async () => {
+      setOwnAnswersLoading(true);
+      try {
+        const rows = await answersApi.getOwnHistory(20);
+        if (cancelled) return;
+        setOwnAnswers(
+          (rows ?? []).map((row: any) => {
+            const q = Array.isArray(row.questions) ? row.questions[0] : row.questions;
+            return {
+              id: row.id,
+              text: row.text,
+              style: row.style,
+              vote_count: row.vote_count,
+              is_winner: row.is_winner,
+              created_at: row.created_at,
+              // Same 3-lang pick as app/answer/[id].tsx: AR prefers its own
+              // text (falling back to DE), DE/EN prefer text_en (falling
+              // back to DE) — text_en isn't populated on every row.
+              question: lang === "AR" ? (q?.text_ar ?? q?.text_de) : (q?.text_en ?? q?.text_de),
+            };
+          })
+        );
+      } catch {
+        if (!cancelled) setOwnAnswers([]);
+      } finally {
+        if (!cancelled) setOwnAnswersLoading(false);
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [profile?.id, lang]);
 
   // Bar fill tracks the local totalScore/level (not Supabase) — re-animates
   // whenever answerHistory changes, e.g. right after a new answer is added.
@@ -340,6 +409,23 @@ export default function ProfileScreen() {
       Alert.alert(t.profile.avatarUploadFailedMsg);
     } finally {
       setAvatarUploading(false);
+    }
+  };
+
+  // ── Bio ───────────────────────────────────────────────────────
+  const handleSaveBio = async () => {
+    if (!profile?.id || bioSaving) return;
+    if (bioDraft === savedBioRef.current) return; // nothing changed — skip the round trip
+    setBioSaving(true);
+    try {
+      await auth.updateProfile({ bio: bioDraft });
+      savedBioRef.current = bioDraft;
+      setProfile((prev) => (prev ? { ...prev, bio: bioDraft } : prev));
+    } catch (err) {
+      console.error("[Profile] bio save failed:", err);
+      showAlert("", t.profile.bioSaveFailedMsg);
+    } finally {
+      setBioSaving(false);
     }
   };
 
@@ -588,6 +674,35 @@ export default function ProfileScreen() {
         <Text style={[styles.followCounts, isRtl && styles.rtl]}>
           {followerCount} {t.player.followersLabel} · {followingCount} {t.player.followingLabel}
         </Text>
+
+        <View style={styles.bioSection}>
+          <View style={[styles.bioHeaderRow, flexRow(isRtl)]}>
+            <Text style={[styles.fieldLabel, isRtl && styles.rtl]}>{t.profile.bioLabel}</Text>
+            <Text style={styles.bioCounter}>{bioDraft.length}/150</Text>
+          </View>
+          <TextInput
+            style={[styles.bioInput, isRtl && styles.rtl]}
+            value={bioDraft}
+            onChangeText={setBioDraft}
+            onBlur={handleSaveBio}
+            placeholder={t.profile.bioPlaceholder}
+            placeholderTextColor={Colors.muted}
+            maxLength={150}
+            multiline
+          />
+          {bioDraft !== savedBioRef.current && (
+            <TouchableOpacity
+              style={[styles.bioSaveBtn, { alignSelf: isRtl ? "flex-start" : "flex-end" }]}
+              onPress={handleSaveBio}
+              activeOpacity={0.85}
+              disabled={bioSaving}
+            >
+              {bioSaving
+                ? <ActivityIndicator size="small" color="#fff" />
+                : <Text style={styles.bioSaveBtnTxt}>{t.profile.bioSaveBtn}</Text>}
+            </TouchableOpacity>
+          )}
+        </View>
       </View>
 
       {/* ── Level + XP bar ───────────────────────────────── */}
@@ -747,25 +862,30 @@ export default function ProfileScreen() {
       <View style={styles.historySection}>
         <Text style={[styles.sectionTitle, isRtl && styles.rtl]}>{t.profile.historyTitle}</Text>
 
-        {answerHistory.length === 0 ? (
+        {ownAnswersLoading ? (
+          <ActivityIndicator size="small" color={Colors.accent} style={{ marginVertical: Spacing.md }} />
+        ) : ownAnswers.length === 0 ? (
           <View style={styles.historyEmptyCard}>
             <Text style={[styles.historyEmptyTxt, isRtl && styles.rtl]}>{t.profile.historyEmpty}</Text>
           </View>
         ) : (
-          answerHistory.slice(0, 20).map((entry: AnswerHistoryEntry, i: number) => {
-            const meta = HISTORY_STYLE_META[entry.style] ?? { emoji: "💭", color: Colors.muted };
-            const styleLabel = (t.common.styles as Record<string, string>)[entry.style] ?? entry.style;
-            const dateLabel = new Date(entry.date).toLocaleDateString(
+          ownAnswers.map((entry) => {
+            const styleKey = entry.style ?? "";
+            const meta = HISTORY_STYLE_META[styleKey] ?? { emoji: "💭", color: Colors.muted };
+            const styleLabel = (t.common.styles as Record<string, string>)[styleKey] ?? styleKey;
+            const dateLabel = new Date(entry.created_at).toLocaleDateString(
               lang === "AR" ? "ar" : lang === "DE" ? "de" : "en",
               { day: "2-digit", month: "short" }
             );
             return (
-              <View key={`${entry.date}-${i}`} style={styles.historyCard}>
-                <Text style={[styles.historyQuestion, isRtl && styles.rtl]} numberOfLines={2}>
-                  {entry.question}
-                </Text>
+              <View key={entry.id} style={styles.historyCard}>
+                {!!entry.question && (
+                  <Text style={[styles.historyQuestion, isRtl && styles.rtl]} numberOfLines={2}>
+                    {entry.question}
+                  </Text>
+                )}
                 <Text style={[styles.historyAnswer, isRtl && styles.rtl]} numberOfLines={3}>
-                  {entry.answer}
+                  {entry.text}
                 </Text>
                 <View style={[styles.historyMetaRow, flexRow(isRtl)]}>
                   <View style={[styles.historyStyleBadge, { backgroundColor: meta.color + "22" }]}>
@@ -773,10 +893,17 @@ export default function ProfileScreen() {
                     <Text style={[styles.historyStyleTxt, { color: meta.color }]}>{styleLabel}</Text>
                   </View>
                   <View style={[styles.historyMetaRight, flexRow(isRtl)]}>
-                    {entry.won && <Text style={styles.historyTrophy}>🏆</Text>}
+                    {entry.is_winner && <Text style={styles.historyTrophy}>🏆</Text>}
                     <Text style={styles.historyDate}>{dateLabel}</Text>
                   </View>
                 </View>
+                {/* isOwn is always true here — every row in this list is the
+                    signed-in user's own answer, so ReactionBar always
+                    renders null (see components/ReactionBar.tsx). Mounted
+                    anyway for the same footer shape as feed.tsx/index.tsx's
+                    answer cards. */}
+                <ReactionBar answerId={entry.id} isRtl={isRtl} isOwn />
+                <CommentSection answerId={entry.id} isRtl={isRtl} startExpanded={false} />
               </View>
             );
           })
@@ -883,6 +1010,32 @@ const styles = StyleSheet.create({
   displayName:   { fontSize: 24, fontWeight: "800", color: Colors.text, letterSpacing: -0.5 },
   handle:        { ...Typography.body, color: Colors.muted },
   followCounts:  { ...Typography.body, color: Colors.sub, fontWeight: "600", marginTop: 2 },
+
+  bioSection:    { width: "100%", gap: 6, marginTop: Spacing.sm },
+  bioHeaderRow:  { alignItems: "center", justifyContent: "space-between" },
+  bioCounter:    { ...Typography.caption, color: Colors.muted },
+  bioInput: {
+    ...Typography.body,
+    color: Colors.text,
+    backgroundColor: Colors.surfaceHigh,
+    borderRadius: BorderRadius.md,
+    paddingHorizontal: Spacing.md,
+    paddingVertical: 10,
+    borderWidth: 1,
+    borderColor: Colors.border,
+    minHeight: 60,
+    textAlignVertical: "top",
+  },
+  bioSaveBtn: {
+    backgroundColor: Colors.accent,
+    borderRadius: BorderRadius.full,
+    paddingHorizontal: Spacing.lg,
+    paddingVertical: 8,
+    minWidth: 90,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  bioSaveBtnTxt: { ...Typography.button, color: "#fff" },
 
   xpCard:    { backgroundColor: Colors.surface, borderRadius: BorderRadius.xl, padding: Spacing.lg, borderWidth: 1, borderColor: Colors.border, gap: Spacing.sm },
   xpHeader:  { flexDirection: "row", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 6 },
