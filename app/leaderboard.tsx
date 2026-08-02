@@ -1,8 +1,10 @@
 // app/leaderboard.tsx
-// Friends leaderboard — the people the signed-in player follows, plus
-// themselves, ranked by total XP (supabase/sql/leaderboard.sql's
-// get_friends_leaderboard, ranked by users.xp directly — not xp_events,
-// which is still logged but only for a possible future weekly view).
+// Two tabs: 🌍 Global (top 100 players worldwide, get_global_leaderboard)
+// and 👥 Freunde (the people the signed-in player follows, plus
+// themselves, get_friends_leaderboard — the screen's original/only view
+// before the global tab was added). Both ranked by total XP directly
+// (users.xp — not xp_events, which is still logged but only for a
+// possible future weekly view). See supabase/sql/leaderboard.sql.
 // Reached from the "🏆 Rangliste" button on app/(tabs)/profile.tsx.
 
 import React, { useEffect, useState } from "react";
@@ -17,6 +19,7 @@ import { social } from "../lib/supabase";
 import { Avatar } from "../components/Avatar";
 import { Companion, CompanionEgg } from "../components/Companion";
 import { companionForStyle, stageForStyleCount } from "../lib/companions";
+import { useOwnCompanion } from "../lib/useOwnCompanion";
 import { rankForLevel } from "../lib/ranks";
 
 interface LeaderboardRow {
@@ -28,10 +31,16 @@ interface LeaderboardRow {
   dominant_style: string | null;
   // How many answers this player has in their own dominant_style — drives
   // that companion's own progression stage (stageForStyleCount), not the
-  // player's overall level. See get_friends_leaderboard in
-  // supabase/sql/leaderboard.sql.
+  // player's overall level. See get_friends_leaderboard/get_global_leaderboard
+  // in supabase/sql/leaderboard.sql.
   dominant_style_count: number;
+  // Only present on global-tab rows (get_global_leaderboard's own rank
+  // column) — friends-tab rows have no server-computed rank, the list's
+  // own array index (already xp-ordered) is the rank there, same as before.
+  rank?: number;
 }
+
+type Tab = "global" | "friends";
 
 const MEDALS = ["🥇", "🥈", "🥉"];
 
@@ -42,9 +51,15 @@ export default function LeaderboardScreen() {
   const t = translations[lang];
   const isRtl = lang === "AR";
   const currentUser = useAuthStore((s) => s.user);
+  // For the "Dein Rang" card when the caller isn't in the global top 100
+  // — get_global_leaderboard has no reason to also carry the caller's own
+  // username/avatar/level/companion when they're already known locally.
+  const { companion: myCompanion, companionStage: myCompanionStage } = useOwnCompanion();
 
+  const [tab, setTab] = useState<Tab>("global");
   const [loading, setLoading] = useState(true);
   const [rows, setRows] = useState<LeaderboardRow[]>([]);
+  const [myRank, setMyRank] = useState<{ rank: number; total_xp: number } | null>(null);
   const [loadFailed, setLoadFailed] = useState(false);
 
   useEffect(() => {
@@ -53,10 +68,21 @@ export default function LeaderboardScreen() {
     (async () => {
       setLoading(true);
       setLoadFailed(false);
+      setMyRank(null);
       try {
-        const data = await social.getFriendsLeaderboard(currentUser.id);
-        if (cancelled) return;
-        setRows(data);
+        if (tab === "global") {
+          const [globalRows, rank] = await Promise.all([
+            social.getGlobalLeaderboard(100),
+            social.getMyGlobalRank(),
+          ]);
+          if (cancelled) return;
+          setRows(globalRows);
+          setMyRank(rank);
+        } else {
+          const data = await social.getFriendsLeaderboard(currentUser.id);
+          if (cancelled) return;
+          setRows(data);
+        }
       } catch (err) {
         console.error("[Leaderboard] load failed:", err);
         if (!cancelled) setLoadFailed(true);
@@ -65,11 +91,20 @@ export default function LeaderboardScreen() {
       }
     })();
     return () => { cancelled = true; };
-  }, [currentUser?.id]);
+  }, [currentUser?.id, tab]);
 
-  // get_friends_leaderboard always includes the caller — a lone row means
-  // they follow nobody yet.
-  const isEmpty = !loading && !loadFailed && rows.length <= 1;
+  // Friends: get_friends_leaderboard always includes the caller — a lone
+  // row means they follow nobody yet, which is exactly what emptyMsg
+  // ("Folge Freunden…") is for. Global: that same "just me" case is
+  // meaningless (get_global_leaderboard has no reason to ever return
+  // only the caller), so it only counts as empty if the RPC genuinely
+  // returned nothing at all.
+  const isEmpty = !loading && !loadFailed && (tab === "friends" ? rows.length <= 1 : rows.length === 0);
+  // Shown as a separate card below the list — only when on the global
+  // tab, the caller has a real rank, and that rank fell outside the
+  // fetched top 100 (i.e. their own row isn't already in `rows`).
+  const showMyRankCard = tab === "global" && !loading && !loadFailed
+    && !!currentUser && !!myRank && !rows.some((r) => r.user_id === currentUser.id);
 
   return (
     <ScrollView
@@ -87,6 +122,23 @@ export default function LeaderboardScreen() {
 
       <Text style={[styles.title, isRtl && styles.rtl]}>{t.leaderboard.title}</Text>
 
+      <View style={[styles.tabRow, flexRow(isRtl)]}>
+        <TouchableOpacity
+          style={[styles.tabBtn, tab === "global" && styles.tabBtnActive]}
+          onPress={() => setTab("global")}
+          activeOpacity={0.8}
+        >
+          <Text style={[styles.tabBtnTxt, tab === "global" && styles.tabBtnTxtActive]}>{t.leaderboard.globalTab}</Text>
+        </TouchableOpacity>
+        <TouchableOpacity
+          style={[styles.tabBtn, tab === "friends" && styles.tabBtnActive]}
+          onPress={() => setTab("friends")}
+          activeOpacity={0.8}
+        >
+          <Text style={[styles.tabBtnTxt, tab === "friends" && styles.tabBtnTxtActive]}>{t.leaderboard.friendsTab}</Text>
+        </TouchableOpacity>
+      </View>
+
       <View style={styles.weekHeader}>
         <Text style={[styles.weekLabel, isRtl && styles.centerRtl]}>{t.leaderboard.totalHeader}</Text>
       </View>
@@ -101,15 +153,16 @@ export default function LeaderboardScreen() {
         <View style={styles.list}>
           {rows.map((row, i) => {
             const isMe = row.user_id === currentUser?.id;
+            const rankNum = row.rank ?? i + 1;
             const companion = row.dominant_style ? companionForStyle(row.dominant_style as StyleKey) : null;
             const companionStage = stageForStyleCount(row.dominant_style_count ?? 0);
             return (
               <View key={row.user_id} style={[styles.row, flexRow(isRtl), isMe && styles.rowMine]}>
                 <View style={styles.rankWrap}>
-                  {i < 3 ? (
-                    <Text style={styles.medal}>{MEDALS[i]}</Text>
+                  {rankNum <= 3 ? (
+                    <Text style={styles.medal}>{MEDALS[rankNum - 1]}</Text>
                   ) : (
-                    <Text style={styles.rankTxt}>#{i + 1}</Text>
+                    <Text style={styles.rankTxt}>#{rankNum}</Text>
                   )}
                 </View>
 
@@ -139,6 +192,36 @@ export default function LeaderboardScreen() {
               </View>
             );
           })}
+
+          {showMyRankCard && currentUser && myRank && (
+            <View style={[styles.row, styles.myRankRow, flexRow(isRtl)]}>
+              <View style={styles.rankWrap}>
+                <Text style={styles.rankTxt}>#{myRank.rank}</Text>
+              </View>
+
+              <Avatar uri={currentUser.avatar_url} label={currentUser.username} size={40} />
+
+              <View style={styles.identityWrap}>
+                <Text style={[styles.username, isRtl && styles.rtl]} numberOfLines={1}>
+                  @{currentUser.username} ({t.common.ownTag})
+                </Text>
+                <Text style={[styles.rankTitle, isRtl && styles.rtl]}>{t.leaderboard.myRankLabel(myRank.rank)}</Text>
+              </View>
+
+              <View style={styles.companionWrap} pointerEvents="none">
+                {myCompanion ? (
+                  <Companion type={myCompanion.id} stage={myCompanionStage} size={36} />
+                ) : (
+                  <CompanionEgg size={36} />
+                )}
+              </View>
+
+              <View style={styles.xpWrap}>
+                <Text style={styles.xpVal}>{myRank.total_xp}</Text>
+                <Text style={styles.xpLbl}>{t.leaderboard.totalXpLabel}</Text>
+              </View>
+            </View>
+          )}
         </View>
       )}
     </ScrollView>
@@ -153,6 +236,20 @@ const styles = StyleSheet.create({
   backIcon: { fontSize: 18, color: Colors.text },
 
   title: { ...Typography.h1, color: Colors.text, marginTop: Spacing.md, marginBottom: Spacing.md },
+
+  tabRow: { gap: Spacing.sm, marginBottom: Spacing.md },
+  tabBtn: {
+    flex: 1,
+    alignItems: "center",
+    paddingVertical: 10,
+    borderRadius: BorderRadius.lg,
+    borderWidth: 1,
+    borderColor: Colors.border,
+    backgroundColor: Colors.surface,
+  },
+  tabBtnActive: { borderColor: Colors.accent, backgroundColor: Colors.accentDim },
+  tabBtnTxt: { ...Typography.button, color: Colors.muted, fontWeight: "700" },
+  tabBtnTxtActive: { color: Colors.accent, fontWeight: "800" },
 
   weekHeader: { alignItems: "center", gap: 2, marginBottom: Spacing.lg },
   weekLabel: { ...Typography.label, color: Colors.accent, fontWeight: "800", textTransform: "uppercase", letterSpacing: 1.2 },
@@ -171,6 +268,11 @@ const styles = StyleSheet.create({
     padding: Spacing.sm,
   },
   rowMine: { borderColor: Colors.accent, backgroundColor: Colors.accentDim },
+  // "Dein Rang" card — visually separated from the top-100 list (dashed
+  // border + a bit of extra top margin) since it's not actually
+  // contiguous with rank #100, unlike every other row's rank being
+  // exactly one more than the row above it.
+  myRankRow: { borderColor: Colors.accent, borderStyle: "dashed", marginTop: Spacing.sm },
 
   rankWrap: { width: 32, alignItems: "center" },
   medal: { fontSize: 22 },

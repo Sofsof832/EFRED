@@ -1,6 +1,8 @@
--- Friends leaderboard: total XP among the people a player follows (plus
--- themselves), for app/leaderboard.tsx. Ranked by users.xp directly — see
--- get_friends_leaderboard below.
+-- Leaderboards for app/leaderboard.tsx's two tabs, both ranked by
+-- users.xp directly: get_friends_leaderboard (the people a player
+-- follows, plus themselves) and, added later (2026-08),
+-- get_global_leaderboard + get_my_global_rank (top 100 players
+-- worldwide, plus the caller's own rank if they're outside that top 100).
 --
 -- Also adds xp_events, a per-award XP log (user_id, amount, created_at)
 -- that award_xp_event writes to on every call. Not used for this
@@ -203,3 +205,111 @@ $$;
 
 revoke all on function public.get_friends_leaderboard(uuid) from public;
 grant execute on function public.get_friends_leaderboard(uuid) to authenticated;
+
+-- ============================================================
+-- get_global_leaderboard: top p_limit players worldwide by total XP
+-- (users.xp), same ranking/tie-break as get_friends_leaderboard
+-- (xp desc, username asc) so the two views never disagree on ordering
+-- for a player who happens to appear in both.
+--
+-- top_users computes the row_number()/limit FIRST, then dominant_style/
+-- dominant_style_count are only computed for that bounded set (not every
+-- user in the table) — same correlated-subquery shape as
+-- get_friends_leaderboard, just kept cheap regardless of total user
+-- count by only ever running it p_limit times.
+--
+-- Granted to authenticated only, same as get_friends_leaderboard —
+-- app/leaderboard.tsx already gates the whole screen behind a signed-in
+-- user, so there's no guest call site for this today.
+-- ============================================================
+create or replace function public.get_global_leaderboard(p_limit int default 100)
+returns table (
+  rank                 integer,
+  user_id              uuid,
+  username             text,
+  avatar_url           text,
+  level                integer,
+  total_xp             integer,
+  dominant_style       public.answer_style,
+  dominant_style_count integer
+)
+language sql stable security definer
+set search_path = public, pg_temp
+as $$
+  with top_users as (
+    select u.id, u.username, u.avatar_url, u.level, u.xp,
+           -- ::integer, not bigint (row_number()'s native type): a bare
+           -- bigint column is serialized as a JSON STRING by PostgREST
+           -- (precision-loss protection — bigint exceeds JS's safe
+           -- integer range, integer doesn't), which would silently hand
+           -- the client "42" instead of 42. Every other integer column
+           -- in this file already relies on plain-number JSON output
+           -- with no client-side coercion (total_xp, level,
+           -- dominant_style_count) — casting here keeps rank consistent
+           -- with that instead of pushing a Number(...) coercion onto
+           -- every caller. Leaderboard ranks never approach int4's ~2.1
+           -- billion ceiling.
+           row_number() over (order by u.xp desc, u.username asc)::integer as rnk
+    from public.users u
+    order by u.xp desc, u.username asc
+    limit p_limit
+  )
+  select
+    tu.rnk,
+    tu.id,
+    tu.username,
+    tu.avatar_url,
+    tu.level,
+    tu.xp,
+    (
+      select mode() within group (order by a.style)
+      from public.answers a
+      where a.user_id = tu.id and a.is_flagged = false
+    ) as dominant_style,
+    (
+      select count(*)::integer
+      from public.answers a
+      where a.user_id = tu.id and a.is_flagged = false
+        and a.style = (
+          select mode() within group (order by a2.style)
+          from public.answers a2
+          where a2.user_id = tu.id and a2.is_flagged = false
+        )
+    ) as dominant_style_count
+  from top_users tu
+  order by tu.rnk;
+$$;
+
+revoke all on function public.get_global_leaderboard(int) from public;
+grant execute on function public.get_global_leaderboard(int) to authenticated;
+
+-- ============================================================
+-- get_my_global_rank: the caller's own position in the SAME ordering as
+-- get_global_leaderboard (xp desc, username asc), among ALL users, not
+-- just the top p_limit — for app/leaderboard.tsx's "Dein Rang: #N" card
+-- shown when the caller didn't appear in the top-100 list. Always
+-- auth.uid(), never a caller-supplied id (no parameter to spoof at all,
+-- simpler than get_friends_leaderboard's explicit p_user_id-must-equal-
+-- auth.uid() check since there's nothing here to check against).
+--
+-- Sorts the entire users table every call — there's no materialized
+-- rank column to read instead. Acceptable at this app's current scale;
+-- would need revisiting (e.g. a periodically-refreshed rank column) if
+-- the user base ever grows large enough for this to matter.
+-- ============================================================
+create or replace function public.get_my_global_rank()
+returns table (rank integer, total_xp integer)
+language sql stable security definer
+set search_path = public, pg_temp
+as $$
+  select ranked.rnk, ranked.xp
+  from (
+    -- ::integer — see get_global_leaderboard's comment on the same cast.
+    select id, xp, row_number() over (order by xp desc, username asc)::integer as rnk
+    from public.users
+  ) ranked
+  where ranked.id = auth.uid();
+$$;
+
+revoke all on function public.get_my_global_rank() from public;
+grant execute on function public.get_my_global_rank() to authenticated;

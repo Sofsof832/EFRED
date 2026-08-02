@@ -306,6 +306,13 @@ export interface Translations {
     totalXpLabel: string;
     emptyMsg: string;
     loadFailed: string;
+    // app/leaderboard.tsx's two tabs — global (get_global_leaderboard,
+    // top 100 worldwide) vs friends (get_friends_leaderboard, existing).
+    globalTab: string;
+    friendsTab: string;
+    // Shown as a separate card at the bottom of the global tab when the
+    // caller doesn't appear in the top 100 — see get_my_global_rank.
+    myRankLabel: (rank: number) => string;
   };
   answerOfTheDay: {
     title: string;
@@ -869,6 +876,9 @@ export const translations: Record<Lang, Translations> = {
       totalXpLabel:  "Gesamt-XP",
       emptyMsg:      "Folge Freunden, um euch zu messen!",
       loadFailed:    "Rangliste konnte nicht geladen werden.",
+      globalTab:     "🌍 Global",
+      friendsTab:    "👥 Freunde",
+      myRankLabel:   (rank) => `Dein Rang: #${rank}`,
     },
     answerOfTheDay: {
       title:    "🏆 Antwort des Tages",
@@ -1437,6 +1447,9 @@ export const translations: Record<Lang, Translations> = {
       totalXpLabel:  "إجمالي نقاط الخبرة",
       emptyMsg:      "تابع أصدقاءك لتقارنوا نتائجكم!",
       loadFailed:    "تعذر تحميل لوحة المتصدرين.",
+      globalTab:     "🌍 عالمي",
+      friendsTab:    "👥 الأصدقاء",
+      myRankLabel:   (rank) => `ترتيبك: #${rank}`,
     },
     answerOfTheDay: {
       title:    "🏆 إجابة اليوم",
@@ -2005,6 +2018,9 @@ export const translations: Record<Lang, Translations> = {
       totalXpLabel:  "Total XP",
       emptyMsg:      "Follow friends to compare yourselves!",
       loadFailed:    "Couldn't load the leaderboard.",
+      globalTab:     "🌍 Global",
+      friendsTab:    "👥 Friends",
+      myRankLabel:   (rank) => `Your rank: #${rank}`,
     },
     answerOfTheDay: {
       title:    "🏆 Answer of the Day",

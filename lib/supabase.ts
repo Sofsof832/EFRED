@@ -1159,6 +1159,35 @@ export const social = {
       dominant_style_count: number;
     }[];
   },
+
+  // Top `limit` players worldwide by total XP, ranked/tie-broken the same
+  // way as getFriendsLeaderboard (xp desc, username asc). See
+  // supabase/sql/leaderboard.sql's get_global_leaderboard.
+  getGlobalLeaderboard: async (limit = 100) => {
+    const { data, error } = await supabase.rpc("get_global_leaderboard", { p_limit: limit });
+    if (error) throw error;
+    return (data ?? []) as {
+      rank: number;
+      user_id: string;
+      username: string;
+      avatar_url: string | null;
+      level: number;
+      total_xp: number;
+      dominant_style: string | null;
+      dominant_style_count: number;
+    }[];
+  },
+
+  // The signed-in caller's own global rank (same ordering as
+  // getGlobalLeaderboard, among ALL players, not just the top N) — for
+  // showing "Dein Rang: #N" when they don't appear in the top-100 list.
+  // Null means the caller has no users row to rank (shouldn't happen for
+  // a signed-in user, but guards the empty-array case cleanly either way).
+  getMyGlobalRank: async (): Promise<{ rank: number; total_xp: number } | null> => {
+    const { data, error } = await supabase.rpc("get_my_global_rank");
+    if (error) throw error;
+    return (data as { rank: number; total_xp: number }[] | null)?.[0] ?? null;
+  },
 };
 
 // ── ADMIN ────────────────────────────────────────────────────
