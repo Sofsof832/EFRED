@@ -45,7 +45,8 @@
         {
           "photosPermission": "efred uses your photo library so you can set a profile picture."
         }
-      ]
+      ],
+      "expo-font"
     ],
     "extra": {
       "router": {

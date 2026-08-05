@@ -59,7 +59,12 @@ async function scheduleReminder(lang: Lang): Promise<void> {
     return;
   }
   const t = translations[lang];
-  const trigger = { hour: REMINDER_HOUR, minute: REMINDER_MINUTE, repeats: true } as Notifications.NotificationTriggerInput;
+  const trigger: Notifications.CalendarTriggerInput = {
+    type: Notifications.SchedulableTriggerInputTypes.CALENDAR,
+    hour: REMINDER_HOUR,
+    minute: REMINDER_MINUTE,
+    repeats: true,
+  };
   const id = await Notifications.scheduleNotificationAsync({
     content: { title: "efred", body: t.notifications.dailyReminderBody },
     trigger,

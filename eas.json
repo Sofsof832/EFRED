@@ -24,7 +24,11 @@
       }
     },
     "production": {
-      "autoIncrement": true
+      "autoIncrement": true,
+      "ios": {
+        "distribution": "store",
+        "image": "latest"
+      }
     }
   },
   "submit": {
