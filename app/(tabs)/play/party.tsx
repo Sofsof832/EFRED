@@ -24,6 +24,7 @@ import { Colors, Spacing, Typography, BorderRadius, CoupleColors } from "../../.
 import { useLangStore, useAuthStore, useRoomStore, useGameStore, useProgressStore, type Room, type Participant, type Answer } from "../../../store";
 import { ComboBadge } from "../../../components/ComboBadge";
 import { rooms as roomsApi, answers as answersApi, questions as questionsApi, social } from "../../../lib/supabase";
+import type { Enums } from "../../../lib/database.types";
 import { translations, LANGS, type Lang } from "../../../lib/i18n";
 import { flexRow } from "../../../lib/rtl";
 import { Avatar } from "../../../components/Avatar";
@@ -1113,7 +1114,7 @@ export default function PartyScreen() {
           question_id: currentRoom.question_id,
           text,
           style: chosenStyle,
-          language: lang.toLowerCase(),
+          language: lang.toLowerCase() as Enums<"language_code">,
           room_id: currentRoom.id,
           guest_name: currentUser ? undefined : guestName.trim() || undefined,
         });
@@ -1330,7 +1331,7 @@ export default function PartyScreen() {
         question_id: room.question_id!,
         text: blitzInput.trim() || t.common.noAnswer,
         style: style ?? "honest",
-        language: lang.toLowerCase(),
+        language: lang.toLowerCase() as Enums<"language_code">,
         room_id: room.id,
         guest_name: currentUser ? undefined : guestName.trim() || undefined,
       });

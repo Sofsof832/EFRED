@@ -38,6 +38,7 @@ import { playSound } from "../../../lib/sound";
 import { Colors, Spacing, Typography, BorderRadius, CoupleColors } from "../../../constants/design";
 import { useLangStore, useAuthStore, useRoomStore, useGameStore, type Room } from "../../../store";
 import { rooms as roomsApi, answers as answersApi, questions as questionsApi } from "../../../lib/supabase";
+import type { Enums } from "../../../lib/database.types";
 import { translations, LANGS, type Lang } from "../../../lib/i18n";
 import { flexRow } from "../../../lib/rtl";
 import { Avatar } from "../../../components/Avatar";
@@ -579,7 +580,7 @@ export default function CoupleScreen() {
         question_id: currentRoom.question_id,
         text: input.trim(),
         style: "honest",
-        language: lang.toLowerCase(),
+        language: lang.toLowerCase() as Enums<"language_code">,
         room_id: currentRoom.id,
         guest_name: currentUser ? undefined : guestName.trim() || undefined,
       });

@@ -113,7 +113,7 @@ export const auth = {
   // Fixed-amount XP events, resolved and credited entirely server-side
   // (auth.uid() — never a client-supplied user id or amount; see
   // supabase/sql/security_fix_xp_votes.sql for award_xp_event).
-  awardXP: async (eventType: "answer" | "vote" | "win") => {
+  awardXP: async (eventType: "answer" | "vote" | "win" | "archive_answer") => {
     const { error } = await supabase.rpc("award_xp_event", { event_type: eventType });
     if (error) throw error;
   },
@@ -373,6 +373,37 @@ export const questions = {
       question_text_en: string | null;
     } | null;
   },
+
+  // "Letzte Woche" archive — one row per daily question from the last
+  // p_days days (yesterday back through p_days ago, today excluded), each
+  // with its answer count, top-voted answer, and the calling user's own
+  // answer if they submitted one (see supabase/sql/weekly_archive.sql's
+  // get_weekly_archive). my_answer_id/my_answer_text are null both for a
+  // question the player hasn't answered yet AND for a guest (no auth.uid()
+  // server-side) — both read as "show the catch-up prompt" client-side.
+  getWeeklyArchive: async (days = 7) => {
+    const { data, error } = await supabase.rpc("get_weekly_archive", { p_days: days });
+    if (error) throw error;
+    return (data ?? []) as {
+      question_id: string;
+      text_de: string;
+      text_ar: string;
+      text_en: string | null;
+      daily_date: string;
+      // Reconstructed 1/2/3 order within the day (row_number over
+      // daily_question_log, not a real stored slot — see
+      // weekly_archive.sql's header comment), never null.
+      daily_slot: number;
+      answer_count: number;
+      comment_count: number;
+      top_answer_text: string | null;
+      top_answer_username: string | null;
+      top_answer_style: string | null;
+      top_answer_votes: number | null;
+      my_answer_id: string | null;
+      my_answer_text: string | null;
+    }[];
+  },
 };
 
 // ── ANSWERS ──────────────────────────────────────────────────
@@ -385,8 +416,8 @@ export const answers = {
   submit: async (params: {
     question_id: string;
     text: string;
-    style: string;
-    language: string;
+    style: Enums<"answer_style">;
+    language: Enums<"language_code">;
     room_id?: string;
     guest_name?: string;
   }) => {

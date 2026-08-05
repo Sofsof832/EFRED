@@ -25,6 +25,7 @@ import { translations, LANGS, type Lang } from "../../lib/i18n";
 import { flexRow } from "../../lib/rtl";
 import { useAccentColor } from "../../lib/useAccentColor";
 import { supabase, auth, questions as questionsApi, answers as answersApi, stats as statsApi, social } from "../../lib/supabase";
+import type { Enums } from "../../lib/database.types";
 import { Avatar } from "../../components/Avatar";
 import { ComboBadge } from "../../components/ComboBadge";
 import { Companion, CompanionEgg, type CompanionHandle } from "../../components/Companion";
@@ -47,6 +48,7 @@ import { ReportModal } from "../../components/ReportModal";
 import { CommentSection } from "../../components/CommentSection";
 import { TimeCapsuleCard } from "../../components/TimeCapsuleCard";
 import { JourneyCard } from "../../components/JourneyCard";
+import { WeeklyArchive } from "../../components/WeeklyArchive";
 
 // Wrap once at module level
 const AnimatedTouchable = Animated.createAnimatedComponent(TouchableOpacity);
@@ -986,7 +988,7 @@ export default function HomeScreen() {
         question_id: questionId,
         text: localAnswer.text,
         style: localAnswer.style,
-        language: lang.toLowerCase(),
+        language: lang.toLowerCase() as Enums<"language_code">,
       });
       submittedAnswerId.current = real.id;
       backendLiveRef.current = true;
@@ -2331,6 +2333,8 @@ export default function HomeScreen() {
                 </View>
               );
             })()}
+
+            <WeeklyArchive lang={lang} />
 
             <ProfileBanner lang={lang} />
 

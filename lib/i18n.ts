@@ -303,6 +303,11 @@ export interface Translations {
   answerDetail: {
     notFoundMsg: string;
   };
+  // app/question/[id].tsx — all-answers view for one question (Letzte
+  // Woche's tap-through destination), distinct from answerDetail above.
+  questionDetail: {
+    emptyMsg: string;
+  };
   sound: {
     settingsLabel: string;
     settingsHint: string;
@@ -339,6 +344,29 @@ export interface Translations {
   answerOfTheDay: {
     title: string;
     subtitle: string;
+  };
+  // "Letzte Woche" — collapsible archive of the past 7 days' daily
+  // questions, below the Community section (app/(tabs)/index.tsx). Date
+  // group headers ("Montag, 28. Juli") are formatted via
+  // Date#toLocaleDateString with the active language's locale, not a
+  // translation key — see the section's render code.
+  weeklyArchive: {
+    sectionTitle: string;
+    statsLine: (totalAnswers: number, totalQuestions: number) => string;
+    openPill: (n: number) => string;
+    // Weekday abbreviations for the day-strip tiles, indexed by
+    // Date#getDay() (0 = Sunday … 6 = Saturday).
+    weekdayAbbr: string[];
+    topAnswerLabel: (n: number) => string;
+    answeredBadge: string;
+    footerStats: (answers: number, comments: number) => string;
+    viewAllCta: string;
+    waitingLabel: (n: number) => string;
+    catchUpCta: string;
+    emptyMsg: string;
+    modalTitle: string;
+    xpHint: (n: number) => string;
+    submitFailedMsg: string;
   };
   search: {
     placeholder: string;
@@ -901,6 +929,9 @@ export const translations: Record<Lang, Translations> = {
     answerDetail: {
       notFoundMsg: "Diese Antwort existiert nicht mehr.",
     },
+    questionDetail: {
+      emptyMsg: "Noch keine Antworten zu dieser Frage.",
+    },
     sound: {
       settingsLabel: "Soundeffekte",
       settingsHint:  "Kurze Sounds bei Antworten, Votes, Siegen und Levelaufstiegen.",
@@ -927,6 +958,22 @@ export const translations: Record<Lang, Translations> = {
     answerOfTheDay: {
       title:    "🏆 Antwort des Tages",
       subtitle: "Die meistgewählte Antwort von gestern",
+    },
+    weeklyArchive: {
+      sectionTitle:   "Letzte Woche",
+      statsLine:      (a, q) => `${a} Antwort${a === 1 ? "" : "en"} · ${q} Frage${q === 1 ? "" : "n"}`,
+      openPill:       (n) => `${n} offen`,
+      weekdayAbbr:    ["SO", "MO", "DI", "MI", "DO", "FR", "SA"],
+      topAnswerLabel: (n) => `🏆 Top-Antwort · ${n} Stimme${n === 1 ? "" : "n"}`,
+      answeredBadge:  "✓ dabei",
+      footerStats:    (a, c) => `👥 ${a} Antwort${a === 1 ? "" : "en"} · ${c} Kommentar${c === 1 ? "" : "e"}`,
+      viewAllCta:     "Alle ansehen →",
+      waitingLabel:   (n) => `👥 ${n} Antwort${n === 1 ? "" : "en"} warten auf dich`,
+      catchUpCta:     "Jetzt nachholen",
+      emptyMsg:       "Noch kein Archiv verfügbar.",
+      modalTitle:     "Verpasste Frage nachholen",
+      xpHint:         (n) => `+${n} XP (Nachhol-Bonus)`,
+      submitFailedMsg: "Antwort konnte nicht gesendet werden. Bitte versuch es erneut.",
     },
     search: {
       placeholder: "Nach Nutzername suchen…",
@@ -1487,6 +1534,9 @@ export const translations: Record<Lang, Translations> = {
     answerDetail: {
       notFoundMsg: "هذه الإجابة لم تعد موجودة.",
     },
+    questionDetail: {
+      emptyMsg: "لسه مفيش إجابات على السؤال ده.",
+    },
     sound: {
       settingsLabel: "المؤثرات الصوتية",
       settingsHint:  "أصوات قصيرة عند الإجابة والتصويت والفوز والترقية للمستوى التالي.",
@@ -1513,6 +1563,22 @@ export const translations: Record<Lang, Translations> = {
     answerOfTheDay: {
       title:    "🏆 إجابة اليوم",
       subtitle: "الإجابة الأكثر تصويتاً أمس",
+    },
+    weeklyArchive: {
+      sectionTitle:   "الأسبوع الماضي",
+      statsLine:      (a, q) => `${a} إجابة · ${q} سؤال`,
+      openPill:       (n) => `${n} مفتوح`,
+      weekdayAbbr:    ["ح", "ن", "ث", "ر", "خ", "ج", "س"],
+      topAnswerLabel: (n) => `🏆 أفضل إجابة · ${n} صوت`,
+      answeredBadge:  "✓ جاوبت",
+      footerStats:    (a, c) => `👥 ${a} إجابة · ${c} تعليق`,
+      viewAllCta:     "شوف الكل ←",
+      waitingLabel:   (n) => `👥 ${n} إجابة في انتظارك`,
+      catchUpCta:     "جاوب دلوقتي",
+      emptyMsg:       "لسه مفيش أرشيف متاح.",
+      modalTitle:     "جاوب على سؤال فاتك",
+      xpHint:         (n) => `+${n} XP (بونص التعويض)`,
+      submitFailedMsg: "فشل الإرسال. حاول مرة أخرى.",
     },
     search: {
       placeholder: "ابحث عن اسم مستخدم…",
@@ -2073,6 +2139,9 @@ export const translations: Record<Lang, Translations> = {
     answerDetail: {
       notFoundMsg: "This answer no longer exists.",
     },
+    questionDetail: {
+      emptyMsg: "No answers to this question yet.",
+    },
     sound: {
       settingsLabel: "Sound Effects",
       settingsHint:  "Short sounds for answers, votes, wins, and level ups.",
@@ -2099,6 +2168,22 @@ export const translations: Record<Lang, Translations> = {
     answerOfTheDay: {
       title:    "🏆 Answer of the Day",
       subtitle: "Yesterday's most-voted answer",
+    },
+    weeklyArchive: {
+      sectionTitle:   "Last Week",
+      statsLine:      (a, q) => `${a} answer${a === 1 ? "" : "s"} · ${q} question${q === 1 ? "" : "s"}`,
+      openPill:       (n) => `${n} open`,
+      weekdayAbbr:    ["SU", "MO", "TU", "WE", "TH", "FR", "SA"],
+      topAnswerLabel: (n) => `🏆 Top answer · ${n} vote${n === 1 ? "" : "s"}`,
+      answeredBadge:  "✓ answered",
+      footerStats:    (a, c) => `👥 ${a} answer${a === 1 ? "" : "s"} · ${c} comment${c === 1 ? "" : "s"}`,
+      viewAllCta:     "View all →",
+      waitingLabel:   (n) => `👥 ${n} answer${n === 1 ? "" : "s"} waiting for you`,
+      catchUpCta:     "Catch up now",
+      emptyMsg:       "No archive available yet.",
+      modalTitle:     "Catch up on a missed question",
+      xpHint:         (n) => `+${n} XP (catch-up bonus)`,
+      submitFailedMsg: "Failed to send. Please try again.",
     },
     search: {
       placeholder: "Search by username…",

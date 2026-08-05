@@ -1732,6 +1732,24 @@ export type Database = {
           title_en: string
         }[]
       }
+      get_weekly_archive: {
+        Args: { p_days?: number }
+        Returns: {
+          answer_count: number
+          daily_date: string
+          daily_slot: number
+          my_answer_id: string
+          my_answer_text: string
+          question_id: string
+          text_ar: string
+          text_de: string
+          text_en: string
+          top_answer_style: Database["public"]["Enums"]["answer_style"]
+          top_answer_text: string
+          top_answer_username: string
+          top_answer_votes: number
+        }[]
+      }
       is_admin: { Args: never; Returns: boolean }
       mark_notifications_read: { Args: never; Returns: undefined }
       post_comment: {

@@ -21,8 +21,11 @@ import { translations, LANGS, type Lang } from "../../lib/i18n";
 import { flexRow } from "../../lib/rtl";
 import { Avatar } from "../../components/Avatar";
 import { CompanionShowcase } from "../../components/CompanionShowcase";
+import { CompanionXPRing } from "../../components/CompanionXPRing";
 import { BadgesShowcase } from "../../components/BadgesShowcase";
 import { rankForLevel } from "../../lib/ranks";
+import { xpForLevel } from "../../lib/leveling";
+import { useOwnCompanion } from "../../lib/useOwnCompanion";
 import { showAlert } from "../../lib/alert";
 import { ReactionBar } from "../../components/ReactionBar";
 import { CommentSection } from "../../components/CommentSection";
@@ -88,6 +91,19 @@ export default function ProfileScreen() {
 
   const [showcaseVisible, setShowcaseVisible] = useState(false);
   const [badgesVisible, setBadgesVisible] = useState(false);
+
+  // Dominant companion + its own progression stage (independent of player
+  // level — see lib/useOwnCompanion.ts), for the small ring next to the
+  // account avatar below.
+  const { companion, companionStage, refetch: refetchCompanion } = useOwnCompanion();
+  // Progress toward the NEXT level, not a flat xp % xpPerLevel — the curve
+  // isn't uniform per level (see lib/leveling.ts's LEVEL_ANCHORS), so the
+  // fraction has to be relative to this level's own start/end thresholds.
+  const levelStartXp = xpForLevel(level);
+  const levelEndXp = xpForLevel(level + 1);
+  const levelXpProgress = levelEndXp > levelStartXp
+    ? (totalScore - levelStartXp) / (levelEndXp - levelStartXp)
+    : 0;
 
   const [phase,    setPhase]    = useState<Phase>("loading");
   const [mode,     setMode]     = useState<AuthMode>("login");
@@ -271,6 +287,7 @@ export default function ProfileScreen() {
     const dirtyBio = bioDraft !== savedBioRef.current ? bioDraft : null;
     setRefreshing(true);
     try {
+      refetchCompanion();
       await Promise.all([
         loadProfile(),
         fetchFollowCounts(profile.id),
@@ -569,19 +586,28 @@ export default function ProfileScreen() {
     >
       {/* ── Header: avatar, identity, rank, bio, follow counts ── */}
       <View style={styles.avatarSection}>
-        <TouchableOpacity style={styles.avatarRing} onPress={handlePickAvatar} activeOpacity={0.8} disabled={avatarUploading}>
-          <View style={styles.avatarCircle}>
-            <Avatar uri={p.avatar_url} label={p.display_name ?? p.username} size={80} />
-            {avatarUploading && (
-              <View style={styles.avatarUploadOverlay}>
-                <ActivityIndicator color="#fff" />
-              </View>
-            )}
-          </View>
-          <View style={styles.avatarEditBadge}>
-            <Text style={styles.avatarEditIcon}>📷</Text>
-          </View>
-        </TouchableOpacity>
+        <View style={[styles.avatarRow, flexRow(isRtl)]}>
+          <TouchableOpacity style={styles.avatarRing} onPress={handlePickAvatar} activeOpacity={0.8} disabled={avatarUploading}>
+            <View style={styles.avatarCircle}>
+              <Avatar uri={p.avatar_url} label={p.display_name ?? p.username} size={80} />
+              {avatarUploading && (
+                <View style={styles.avatarUploadOverlay}>
+                  <ActivityIndicator color="#fff" />
+                </View>
+              )}
+            </View>
+            <View style={styles.avatarEditBadge}>
+              <Text style={styles.avatarEditIcon}>📷</Text>
+            </View>
+          </TouchableOpacity>
+          <CompanionXPRing
+            companion={companion}
+            stage={companionStage}
+            level={level}
+            progress={companion ? levelXpProgress : 0}
+            size={90}
+          />
+        </View>
         <Text style={styles.displayName}>{p.display_name ?? p.username}</Text>
         <Text style={styles.handle}>@{p.username}</Text>
         <Text style={[styles.rankLine, isRtl && styles.rtl]}>
@@ -802,6 +828,7 @@ const styles = StyleSheet.create({
   profileContent: { paddingHorizontal: Spacing.md, paddingBottom: 60, gap: Spacing.lg },
 
   avatarSection: { alignItems: "center", gap: Spacing.sm, paddingVertical: Spacing.md },
+  avatarRow:     { alignItems: "center", gap: Spacing.lg },
   avatarRing:    { width: 92, height: 92, borderRadius: 46, padding: 3, backgroundColor: Colors.accent, justifyContent: "center", alignItems: "center", shadowColor: Colors.accent, shadowOffset: { width: 0, height: 8 }, shadowOpacity: 0.4, shadowRadius: 20, elevation: 8 },
   avatarCircle:  { width: 86, height: 86, borderRadius: 43, backgroundColor: Colors.surfaceHigh, justifyContent: "center", alignItems: "center", overflow: "hidden" },
   avatarUploadOverlay: { ...StyleSheet.absoluteFillObject, backgroundColor: "rgba(0,0,0,0.45)", justifyContent: "center", alignItems: "center" },
