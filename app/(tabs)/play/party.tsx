@@ -20,7 +20,7 @@ import * as Haptics from "expo-haptics";
 import * as Clipboard from "expo-clipboard";
 import { safeImpact, safeNotification } from "../../../lib/haptics";
 import { playSound } from "../../../lib/sound";
-import { Colors, Spacing, Typography, BorderRadius, CoupleColors } from "../../../constants/design";
+import { Colors, Spacing, Typography, BorderRadius } from "../../../constants/design";
 import { useLangStore, useAuthStore, useRoomStore, useGameStore, useProgressStore, type Room, type Participant, type Answer } from "../../../store";
 import { ComboBadge } from "../../../components/ComboBadge";
 import { rooms as roomsApi, answers as answersApi, questions as questionsApi, social } from "../../../lib/supabase";
@@ -93,13 +93,27 @@ interface PartyRoomMode {
   id: PartyRoomModeId;
   icon: string;
   maxPlayers: number;
-  colors: [string, string];
+  color: string;
 }
 const PARTY_ROOM_MODES: PartyRoomMode[] = [
-  { id: "duel",  icon: "⚔️", maxPlayers: 2,   colors: ["#B91C1C", "#EF4444"] },
-  { id: "group", icon: "👥", maxPlayers: 8,   colors: ["#0F766E", "#14B8A6"] },
-  { id: "big",   icon: "🎉", maxPlayers: 100, colors: ["#7C3AED", "#C4B5FD"] },
+  { id: "duel",  icon: "⚔️", maxPlayers: 2,   color: "#D4537E" },
+  { id: "group", icon: "👥", maxPlayers: 8,   color: "#4A9DD4" },
+  { id: "big",   icon: "🎉", maxPlayers: 100, color: "#EF9F27" },
 ];
+// Couple's own entry-phase card — a color/emoji pair distinct from
+// PARTY_ROOM_MODES since couple mode isn't a room-size pick (it's a
+// straight navigation to app/(tabs)/play/couple.tsx, see the card below).
+// Deliberately local to this screen's redesign rather than added to
+// constants/design.ts's CoupleColors, which couple.tsx's own screen still
+// owns and uses unchanged.
+const COUPLE_CARD_COLOR = "#A855F7";
+const COUPLE_EMOJI = "💜"; // matches the emoji already embedded in t.couple.cardTitle
+
+// Entry-phase mode cards' background: a subtle diagonal tint of the mode's
+// own color fading into the screen bg, not the old bright 2-color gradient.
+function entryCardGradient(color: string): [string, string] {
+  return [color + "35", Colors.bg];
+}
 
 // The results-reveal "ranking" sequence (see startReveal below) only ever
 // shows the bottom N losers one-by-one before the winner's own finale —
@@ -1456,127 +1470,181 @@ export default function PartyScreen() {
           ════════════════════════════════════════════════ */}
           {phase === "entry" && !selectedRoomMode && (
             <View style={styles.entryWrap}>
-              <Text style={[styles.entryTitle, isRtl && styles.rtl]}>{t.party.playWithFriends}</Text>
-              <Text style={[styles.entrySub, isRtl && styles.rtl]}>{t.party.playerCount}</Text>
-
-              {/* Not logged in: a nickname is required both to join (any
-                  mode — see room-actions/index.ts join_room) and to create
-                  a duel/2er room as a guest (see handleSelectRoomMode/
-                  handleCreate). Moved up here, above both the mode grid
-                  and the join row below, so it covers whichever of those
-                  two actions a logged-out player takes first — same
-                  guestName state and field either way, entered once. */}
-              {!currentUser && (
-                <TextInput
-                  style={[styles.guestNameInput, isRtl && styles.rtl]}
-                  placeholder={t.party.guestNamePlaceholder}
-                  placeholderTextColor={Colors.muted}
-                  value={guestName}
-                  onChangeText={(text) => setGuestName(text.slice(0, 20))}
-                  maxLength={20}
+              {/* Hero banner — full-bleed (negative margin cancels
+                  styles.content's paddingHorizontal), title over a
+                  transparent-to-bg fade so it melts into the page instead
+                  of sitting in a hard-edged box. No real artwork yet — see
+                  assets/companions/README.md. Once party_hero.png exists,
+                  drop it in as an absoluteFill Image ABOVE the tint
+                  gradient and BELOW the fade gradient, both below. */}
+              <View style={styles.heroBanner}>
+                <LinearGradient
+                  colors={["#3B2A6B", "#18102C"]}
+                  start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }}
+                  style={StyleSheet.absoluteFill}
                 />
-              )}
+                <LinearGradient
+                  colors={["transparent", Colors.bg]}
+                  style={StyleSheet.absoluteFill}
+                />
+                <View style={styles.heroContent}>
+                  <Text style={[styles.heroTitle, isRtl && styles.rtl]}>{t.party.playWithFriends}</Text>
+                  <Text style={[styles.heroSub, isRtl && styles.rtl]}>{t.party.playerCount}</Text>
+                </View>
+              </View>
 
-              {/* Step 1: room-size mode cards — 2er/2-8er/Big Party each
-                  set selectedRoomMode and advance to the category/arena
-                  picker below (step 2, handleCreate(arenaId) actually
-                  creates the room from there); Paar-Modus is a straight
-                  navigation to its own screen, unchanged — couple.tsx owns
-                  its whole room-creation flow independently, this is just
-                  a 4th card alongside the other 3. Only "duel" (2er) is
-                  creatable without an account (see handleSelectRoomMode) —
-                  2-8er/Big Party still gate on login exactly as before.
-                  2-column grid — flexRow(isRtl) on the grid container
-                  mirrors column order in RTL the same way every other
-                  multi-column row in this screen does (see styleGrid). */}
-              <View style={[styles.modeGrid, flexRow(isRtl)]}>
-                {PARTY_ROOM_MODES.map((m) => {
-                  const copy = t.party.roomModes[m.id];
-                  return (
-                    <TouchableOpacity
-                      key={m.id}
-                      onPress={() => handleSelectRoomMode(m)}
-                      activeOpacity={0.85}
-                      disabled={busy}
-                      style={styles.modeCardWrap}
-                    >
-                      <LinearGradient
-                        colors={m.colors}
-                        start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }}
-                        style={styles.modeCard}
+              <View style={styles.entryBelowHero}>
+                {/* Not logged in: a nickname is required both to join (any
+                    mode — see room-actions/index.ts join_room) and to create
+                    a duel/2er room as a guest (see handleSelectRoomMode/
+                    handleCreate). Moved up here, above both the mode grid
+                    and the join row below, so it covers whichever of those
+                    two actions a logged-out player takes first — same
+                    guestName state and field either way, entered once. */}
+                {!currentUser && (
+                  <TextInput
+                    style={[styles.guestNameInput, isRtl && styles.rtl]}
+                    placeholder={t.party.guestNamePlaceholder}
+                    placeholderTextColor={Colors.muted}
+                    value={guestName}
+                    onChangeText={(text) => setGuestName(text.slice(0, 20))}
+                    maxLength={20}
+                  />
+                )}
+
+                {/* Step 1: room-size mode cards — 2er/2-8er/Big Party each
+                    set selectedRoomMode and advance to the category/arena
+                    picker below (step 2, handleCreate(arenaId) actually
+                    creates the room from there); Paar-Modus is a straight
+                    navigation to its own screen, unchanged — couple.tsx owns
+                    its whole room-creation flow independently, this is just
+                    a 4th card alongside the other 3. Only "duel" (2er) is
+                    creatable without an account (see handleSelectRoomMode) —
+                    2-8er/Big Party still gate on login exactly as before.
+                    2-column grid — flexRow(isRtl) on the grid container
+                    mirrors column order in RTL the same way every other
+                    multi-column row in this screen does (see styleGrid).
+                    Each card gets its own dedicated entryModeCard* styles
+                    (distinct from step 2's shared modeCard* styles below) so
+                    restyling this step never touches the category picker. */}
+                <View style={[styles.modeGrid, flexRow(isRtl)]}>
+                  {PARTY_ROOM_MODES.map((m) => {
+                    const copy = t.party.roomModes[m.id];
+                    return (
+                      <TouchableOpacity
+                        key={m.id}
+                        onPress={() => handleSelectRoomMode(m)}
+                        activeOpacity={0.85}
+                        disabled={busy}
+                        style={styles.modeCardWrap}
                       >
-                        <Text style={styles.modeCardEmoji}>{m.icon}</Text>
-                        <View style={styles.modeCardTextWrap}>
-                          <Text style={[styles.modeCardTitle, isRtl && styles.centerRtl]} numberOfLines={1}>{copy.title}</Text>
-                          <Text style={[styles.modeCardSub, isRtl && styles.centerRtl]} numberOfLines={2}>{copy.subtitle}</Text>
-                        </View>
-                      </LinearGradient>
-                    </TouchableOpacity>
-                  );
-                })}
+                        <LinearGradient
+                          colors={entryCardGradient(m.color)}
+                          start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }}
+                          style={[styles.entryModeCard, { borderColor: m.color + "40" }]}
+                        >
+                          <Text
+                            style={[styles.entryModeCardEmojiBg, isRtl ? { left: -10 } : { right: -10 }]}
+                            numberOfLines={1}
+                          >
+                            {m.icon}
+                          </Text>
+                          <View>
+                            <Text style={styles.entryModeCardEmoji}>{m.icon}</Text>
+                            <Text style={[styles.entryModeCardTitle, isRtl && styles.rtl]} numberOfLines={1}>{copy.title}</Text>
+                            <Text style={[styles.entryModeCardSub, isRtl && styles.rtl]} numberOfLines={2}>{copy.subtitle}</Text>
+                          </View>
+                          <View style={[styles.entryModeCardBadge, { backgroundColor: m.color + "26", alignSelf: isRtl ? "flex-end" : "flex-start" }]}>
+                            <Text style={[styles.entryModeCardBadgeTxt, { color: m.color }]}>{copy.badge}</Text>
+                          </View>
+                        </LinearGradient>
+                      </TouchableOpacity>
+                    );
+                  })}
 
-                {/* Couple mode — a private 2-person room, same
-                    infrastructure as Party (mode='couple'), its own
-                    screen. t.couple.cardTitle already carries its own
-                    leading emoji (see lib/i18n.ts), unlike the 3 room-size
-                    cards above, so this card has no separate icon line. */}
-                <TouchableOpacity
-                  onPress={() => router.push("/(tabs)/play/couple")}
-                  activeOpacity={0.85}
-                  style={styles.modeCardWrap}
-                >
-                  <LinearGradient
-                    colors={[CoupleColors.from, CoupleColors.to]}
-                    start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }}
-                    style={styles.modeCard}
+                  {/* Couple mode — a private 2-person room, same
+                      infrastructure as Party (mode='couple'), its own
+                      screen. t.couple.cardTitle already carries its own
+                      leading emoji (see lib/i18n.ts), unlike the 3 room-size
+                      cards above, so this card has no separate small icon —
+                      only the decorative background flourish, using the
+                      same emoji (COUPLE_EMOJI) for visual consistency. */}
+                  <TouchableOpacity
+                    onPress={() => router.push("/(tabs)/play/couple")}
+                    activeOpacity={0.85}
+                    style={styles.modeCardWrap}
                   >
-                    <View style={styles.modeCardTextWrap}>
-                      <Text style={[styles.modeCardTitle, isRtl && styles.centerRtl]} numberOfLines={1}>{t.couple.cardTitle}</Text>
-                      <Text style={[styles.modeCardSub, isRtl && styles.centerRtl]} numberOfLines={2}>{t.couple.cardSubtitle}</Text>
-                    </View>
-                  </LinearGradient>
-                </TouchableOpacity>
-              </View>
+                    <LinearGradient
+                      colors={entryCardGradient(COUPLE_CARD_COLOR)}
+                      start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }}
+                      style={[styles.entryModeCard, { borderColor: COUPLE_CARD_COLOR + "40" }]}
+                    >
+                      <Text
+                        style={[styles.entryModeCardEmojiBg, isRtl ? { left: -10 } : { right: -10 }]}
+                        numberOfLines={1}
+                      >
+                        {COUPLE_EMOJI}
+                      </Text>
+                      <View>
+                        <Text style={[styles.entryModeCardTitle, isRtl && styles.rtl]} numberOfLines={1}>{t.couple.cardTitle}</Text>
+                        <Text style={[styles.entryModeCardSub, isRtl && styles.rtl]} numberOfLines={2}>{t.couple.cardSubtitle}</Text>
+                      </View>
+                      <View style={[styles.entryModeCardBadge, { backgroundColor: COUPLE_CARD_COLOR + "26", alignSelf: isRtl ? "flex-end" : "flex-start" }]}>
+                        <Text style={[styles.entryModeCardBadgeTxt, { color: COUPLE_CARD_COLOR }]}>{t.couple.badgeLabel}</Text>
+                      </View>
+                    </LinearGradient>
+                  </TouchableOpacity>
+                </View>
 
-              {/* Divider */}
-              <View style={[styles.dividerRow, flexRow(isRtl)]}>
-                <View style={styles.dividerLine} />
-                <Text style={styles.dividerTxt}>{t.party.orJoin}</Text>
-                <View style={styles.dividerLine} />
-              </View>
+                {/* Divider */}
+                <View style={[styles.dividerRow, flexRow(isRtl)]}>
+                  <View style={styles.dividerLine} />
+                  <Text style={styles.dividerTxt}>{t.party.orJoin}</Text>
+                  <View style={styles.dividerLine} />
+                </View>
 
-              {/* Join — nickname field for this (if logged out) lives above
-                  the mode grid now, shared with duel guest-creation. */}
-              <View style={[styles.joinRow, flexRow(isRtl)]}>
-                <TextInput
-                  style={[styles.codeInput, isRtl && styles.rtl]}
-                  placeholder={t.party.codePlaceholder}
-                  placeholderTextColor={Colors.muted}
-                  value={joinInput}
-                  onChangeText={(text) => setJoinInput(text.toUpperCase().slice(0, 6))}
-                  autoCapitalize="characters"
-                  maxLength={6}
-                />
-                <TouchableOpacity
-                  style={[
-                    styles.joinBtn,
-                    (joinInput.trim().length < 6 || busy || (!currentUser && !guestName.trim())) && styles.joinBtnOff,
-                  ]}
-                  onPress={handleJoin}
-                  disabled={joinInput.trim().length < 6 || busy || (!currentUser && !guestName.trim())}
-                  activeOpacity={0.85}
-                >
-                  <Text style={styles.joinBtnTxt}>{t.party.join}</Text>
-                </TouchableOpacity>
+                {/* Join by code — dashed-border card, separated from the
+                    mode grid above by the divider. Nickname field for this
+                    (if logged out) lives above the mode grid, shared with
+                    duel guest-creation. */}
+                <View style={styles.inviteCard}>
+                  <Text style={[styles.inviteLabel, isRtl && styles.rtl]}>{t.party.inviteLabel}</Text>
+                  <View style={[styles.joinRow, flexRow(isRtl)]}>
+                    <TextInput
+                      style={[styles.codeInput, isRtl && styles.rtl]}
+                      placeholder={t.party.codePlaceholder}
+                      placeholderTextColor={Colors.muted}
+                      value={joinInput}
+                      onChangeText={(text) => setJoinInput(text.toUpperCase().slice(0, 6))}
+                      autoCapitalize="characters"
+                      maxLength={6}
+                    />
+                    <TouchableOpacity
+                      style={[
+                        styles.joinBtn,
+                        (joinInput.trim().length < 6 || busy || (!currentUser && !guestName.trim())) && styles.joinBtnOff,
+                      ]}
+                      onPress={handleJoin}
+                      disabled={joinInput.trim().length < 6 || busy || (!currentUser && !guestName.trim())}
+                      activeOpacity={0.85}
+                    >
+                      <Text style={styles.joinBtnTxt}>{t.party.join}</Text>
+                    </TouchableOpacity>
+                  </View>
+                </View>
               </View>
             </View>
           )}
 
           {/* ════════════════════════════════════════════════
               PHASE: ENTRY, STEP 2 — category/arena picker for
-              whichever room size was picked in step 1 above. Unchanged
-              from the pre-restructure single-step flow except it now runs
-              after a mode card tap instead of being the first thing shown.
+              whichever room size was picked in step 1 above. Same flow/
+              back-arrow behavior as before the step-1 redesign; now
+              restyled to match (entryModeCard* styles, mode-color accent),
+              so it reads as a continuation of step 1 rather than a
+              different screen. selectedRoomMode is always a duel/group/big
+              PartyRoomMode here (couple mode never sets it — see its own
+              card in step 1), so .color/.icon are always defined.
           ════════════════════════════════════════════════ */}
           {phase === "entry" && selectedRoomMode && (
             <View style={styles.entryWrap}>
@@ -1592,6 +1660,21 @@ export default function PartyScreen() {
                 <Text style={styles.categoryBackTxt}>{t.party.backToModes}</Text>
               </TouchableOpacity>
 
+              {/* Selected-mode accent badge — "Duell ⚔️" in the mode's own
+                  color, so the category step visibly carries step 1's
+                  color identity forward instead of resetting to neutral. */}
+              <View
+                style={[
+                  styles.categoryModePill,
+                  { backgroundColor: selectedRoomMode.color + "22", borderColor: selectedRoomMode.color + "40" },
+                  { alignSelf: isRtl ? "flex-end" : "flex-start" },
+                ]}
+              >
+                <Text style={[styles.categoryModePillTxt, { color: selectedRoomMode.color }]}>
+                  {t.party.roomModes[selectedRoomMode.id].title} {selectedRoomMode.icon}
+                </Text>
+              </View>
+
               <Text style={[styles.entryTitle, isRtl && styles.rtl]}>{t.party.pickCategoryTitle}</Text>
               <Text style={[styles.entrySub, isRtl && styles.rtl]}>{t.party.roomModes[selectedRoomMode.id].subtitle}</Text>
 
@@ -1600,8 +1683,15 @@ export default function PartyScreen() {
                   a joiner just plays whatever category the host picked
                   (room.category), so there's nothing to choose on their
                   side. "Freies Spiel" (mixed, no category filter) is the
-                  first card; every other Arena (lib/arenas.ts) follows,
-                  all in the same 2-column grid as step 1. */}
+                  first card; every other Arena (lib/arenas.ts) follows, all
+                  in the same 2-column grid as step 1 — same modeGrid/
+                  modeCardWrap and entryModeCard* card styles step 1 uses,
+                  tinted with the selected mode's own color instead of each
+                  card getting a distinct one (a.colors, unused here, is
+                  still Arena's own field — untouched). No bottom pill badge
+                  here (not asked for); the busy-state spinner sits in that
+                  same bottom slot instead when this exact card is creating
+                  the room. */}
               <View style={[styles.modeGrid, flexRow(isRtl)]}>
                 {ARENAS.map((a) => {
                   const isMixed = a.id === "mixed";
@@ -1616,14 +1706,20 @@ export default function PartyScreen() {
                       style={styles.modeCardWrap}
                     >
                       <LinearGradient
-                        colors={a.colors}
+                        colors={entryCardGradient(selectedRoomMode.color)}
                         start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }}
-                        style={styles.modeCard}
+                        style={[styles.entryModeCard, { borderColor: selectedRoomMode.color + "40" }]}
                       >
-                        <Text style={styles.modeCardEmoji}>{a.icon}</Text>
-                        <View style={styles.modeCardTextWrap}>
-                          <Text style={[styles.modeCardTitle, isRtl && styles.centerRtl]} numberOfLines={1}>{title}</Text>
-                          <Text style={[styles.modeCardSub, isRtl && styles.centerRtl]} numberOfLines={2}>{subtitle}</Text>
+                        <Text
+                          style={[styles.entryModeCardEmojiBg, isRtl ? { left: -10 } : { right: -10 }]}
+                          numberOfLines={1}
+                        >
+                          {a.icon}
+                        </Text>
+                        <View>
+                          <Text style={styles.entryModeCardEmoji}>{a.icon}</Text>
+                          <Text style={[styles.entryModeCardTitle, isRtl && styles.rtl]} numberOfLines={1}>{title}</Text>
+                          <Text style={[styles.entryModeCardSub, isRtl && styles.rtl]} numberOfLines={2}>{subtitle}</Text>
                         </View>
                         {pendingArenaId === a.id && <ActivityIndicator color="#fff" />}
                       </LinearGradient>
@@ -2310,28 +2406,60 @@ const styles = StyleSheet.create({
   hostNextBtn: { alignSelf: "flex-end", flexDirection: "row", alignItems: "center", gap: 6, backgroundColor: Colors.accentDim, borderWidth: 1, borderColor: Colors.accent + "55", borderRadius: BorderRadius.full, paddingHorizontal: 14, paddingVertical: 8, marginBottom: Spacing.md },
   hostNextBtnTxt: { ...Typography.caption, fontWeight: "700", color: Colors.accent },
 
+  // entryWrap/entryTitle/entrySub are shared with step 2 (category picker)
+  // — kept exactly as they were so step 2 stays visually untouched. Step
+  // 1's own hero banner/title/subtitle use the dedicated hero* styles below
+  // instead of rendering entryTitle/entrySub directly.
   entryWrap:  { paddingTop: Spacing.lg },
   entryTitle: { fontSize: 28, fontWeight: "800", color: Colors.text, letterSpacing: -0.5, marginBottom: Spacing.xs },
   entrySub:   { ...Typography.body, color: Colors.muted, marginBottom: Spacing.xl },
+
+  // Hero banner (step 1 only) — negative margins bleed it to the true
+  // screen edges/top, canceling styles.content's paddingHorizontal and
+  // entryWrap's own paddingTop rather than touching either (both shared
+  // with step 2). See the JSX comment above for the artwork swap-in note.
+  heroBanner:  { height: 172, marginTop: -Spacing.lg, marginHorizontal: -Spacing.md, overflow: "hidden", justifyContent: "flex-end" },
+  heroContent: { padding: Spacing.md },
+  heroTitle:   { fontSize: 26, fontWeight: "800", color: Colors.text, letterSpacing: -0.5 },
+  heroSub:     { ...Typography.body, color: Colors.sub, marginTop: 2 },
+  entryBelowHero: { marginTop: Spacing.lg },
+
   // 2-column grid — flexRow(isRtl) on this container (see the JSX above)
   // mirrors column order in RTL; wrap+gap lays cards out in pairs same as
   // styleGrid below. Each card is ~47.5% wide so two plus the gap fit one row.
+  // Shared by both step 1 and step 2 — purely structural (just sizes the
+  // wrap), no visual styling tied to either step's card redesign.
   modeGrid:         { flexWrap: "wrap", gap: Spacing.sm, marginBottom: Spacing.md },
   modeCardWrap:     { width: "47.5%" },
-  modeCard:         { alignItems: "center", gap: Spacing.xs, borderRadius: BorderRadius.xl, paddingVertical: Spacing.md, paddingHorizontal: Spacing.sm, minHeight: 132, justifyContent: "center" },
-  modeCardEmoji:    { fontSize: 28 },
-  modeCardTextWrap: { alignItems: "center" },
-  modeCardTitle:    { ...Typography.h3, color: "#fff", textAlign: "center" },
-  modeCardSub:      { ...Typography.caption, color: "rgba(255,255,255,0.85)", textAlign: "center", marginTop: 2 },
+
+  // Step 1 + step 2 mode/category cards — each a diagonal tint of its own
+  // accent color (see entryCardGradient) with a matching low-opacity
+  // border, a large low-opacity flourish emoji in the top corner, and (step
+  // 1 only) a color pill badge pinned to the bottom via justify:space-
+  // between on the card itself; step 2 leaves that slot empty except for
+  // its own busy-state spinner.
+  entryModeCard:        { borderRadius: BorderRadius.xl, borderWidth: 1, padding: Spacing.md, minHeight: 156, justifyContent: "space-between", overflow: "hidden" },
+  entryModeCardEmojiBg: { position: "absolute", top: -10, fontSize: 72, opacity: 0.12 },
+  entryModeCardEmoji:   { fontSize: 22, marginBottom: 4 },
+  entryModeCardTitle:   { ...Typography.h3, color: Colors.text },
+  entryModeCardSub:     { ...Typography.caption, color: Colors.sub, marginTop: 2 },
+  entryModeCardBadge:   { borderRadius: BorderRadius.full, paddingHorizontal: Spacing.sm, paddingVertical: 3, marginTop: Spacing.xs },
+  entryModeCardBadgeTxt: { ...Typography.label, fontWeight: "800" },
+
   dividerRow:  { flexDirection: "row", alignItems: "center", gap: Spacing.sm, marginBottom: Spacing.lg },
   dividerLine: { flex: 1, height: 1, backgroundColor: Colors.border },
   dividerTxt:  { ...Typography.caption, color: Colors.muted },
   guestNameInput: { backgroundColor: Colors.surface, borderRadius: BorderRadius.lg, borderWidth: 1, borderColor: Colors.border, paddingHorizontal: Spacing.md, paddingVertical: 14, ...Typography.body, color: Colors.text, marginBottom: Spacing.sm },
+
+  // Join-by-code — dashed-border card, visually separated from the mode
+  // grid above by the divider.
+  inviteCard:  { borderWidth: 1.5, borderStyle: "dashed", borderColor: Colors.border, borderRadius: BorderRadius.lg, backgroundColor: Colors.surface, padding: Spacing.md },
+  inviteLabel: { ...Typography.caption, color: Colors.muted, fontWeight: "700", marginBottom: Spacing.sm },
   joinRow:     { flexDirection: "row", gap: Spacing.sm },
-  codeInput:   { flex: 1, backgroundColor: Colors.surface, borderRadius: BorderRadius.lg, borderWidth: 1, borderColor: Colors.border, paddingHorizontal: Spacing.md, paddingVertical: 14, ...Typography.h2, color: Colors.text, letterSpacing: 4 },
-  joinBtn:     { backgroundColor: Colors.surface, borderRadius: BorderRadius.lg, paddingHorizontal: Spacing.md, justifyContent: "center", borderWidth: 1, borderColor: Colors.accent },
-  joinBtnOff:  { borderColor: Colors.border, opacity: 0.5 },
-  joinBtnTxt:  { ...Typography.button, color: Colors.accent },
+  codeInput:   { flex: 1, backgroundColor: Colors.surfaceHigh, borderRadius: BorderRadius.lg, borderWidth: 1, borderColor: Colors.border, paddingHorizontal: Spacing.md, paddingVertical: 14, ...Typography.h2, color: Colors.text, letterSpacing: 4 },
+  joinBtn:     { backgroundColor: Colors.accent, borderRadius: BorderRadius.lg, paddingHorizontal: Spacing.lg, justifyContent: "center", alignItems: "center" },
+  joinBtnOff:  { opacity: 0.4 },
+  joinBtnTxt:  { ...Typography.button, color: "#fff", fontWeight: "800" },
 
   // Step 2 (category picker) back-to-modes row — same circular
   // backBtn/backIcon convention used by leaderboard.tsx/search.tsx/
@@ -2341,6 +2469,11 @@ const styles = StyleSheet.create({
   backBtn:         { width: 36, height: 36, borderRadius: 18, backgroundColor: Colors.surface, borderWidth: 1, borderColor: Colors.border, justifyContent: "center", alignItems: "center" },
   backIcon:        { fontSize: 18, color: Colors.text },
   categoryBackTxt: { ...Typography.button, color: Colors.text },
+
+  // Selected-mode accent badge at the top of step 2 ("Duell ⚔️" etc.) —
+  // carries step 1's per-mode color identity into the category picker.
+  categoryModePill:    { borderWidth: 1, borderRadius: BorderRadius.full, paddingHorizontal: Spacing.sm, paddingVertical: 4, marginBottom: Spacing.sm },
+  categoryModePillTxt: { ...Typography.label, fontWeight: "800" },
 
   // Lobby background artwork — see the phase==='lobby' render above.
   // padding (not the code/players/button's own margins) is what actually
@@ -2550,8 +2683,4 @@ const styles = StyleSheet.create({
   leaveRoomTxt:  { ...Typography.button, color: Colors.muted },
 
   rtl: { textAlign: "right", writingDirection: "rtl" },
-  // Same idea as `rtl` above but for already-centered text (mode cards'
-  // title/subtitle) — only the writing direction needs to flip, a
-  // textAlign:"right" would fight the centering.
-  centerRtl: { writingDirection: "rtl" },
 });

@@ -102,9 +102,12 @@ export interface Translations {
     // picker (freePlayTitle/arenaCardSubtitle below, step 2) before the
     // room is actually created. See PARTY_ROOM_MODES in party.tsx.
     roomModes: {
-      duel: { title: string; subtitle: string };
-      group: { title: string; subtitle: string };
-      big: { title: string; subtitle: string };
+      // badge: short pill label on the entry-phase mode card (party.tsx's
+      // entryModeCardBadge) — distinct from subtitle, which doubles as the
+      // step-2 header line under "Kategorie wählen".
+      duel: { title: string; subtitle: string; badge: string };
+      group: { title: string; subtitle: string; badge: string };
+      big: { title: string; subtitle: string; badge: string };
     };
     pickCategoryTitle: string;
     backToModes: string;
@@ -112,6 +115,9 @@ export interface Translations {
     freePlaySubtitle: string;
     arenaCardSubtitle: (arenaName: string) => string;
     orJoin: string;
+    // Label above the code input in the entry phase's dashed-border
+    // "join by code" card.
+    inviteLabel: string;
     guestNamePlaceholder: string;
     // Guest duel (2er) creation only — shown when a logged-out player taps
     // "2er" without having filled in the nickname field above the mode
@@ -384,6 +390,9 @@ export interface Translations {
   couple: {
     cardTitle: string;
     cardSubtitle: string;
+    // Pill badge on the entry-phase mode card (party.tsx), matching the 3
+    // room-size cards' roomModes.*.badge.
+    badgeLabel: string;
     entryTitle: string;
     entrySub: string;
     nextLevelHint: string;
@@ -736,21 +745,22 @@ export const translations: Record<Lang, Translations> = {
       playWithFriends:  "Spiele mit Freunden",
       playerCount:      "Wähle deinen Spielmodus",
       roomModes: {
-        duel:  { title: "2er",      subtitle: "Duell · genau 2 Spieler" },
-        group: { title: "2-8er",    subtitle: "Kleine Gruppe · bis zu 8 Spieler" },
-        big:   { title: "Big Party", subtitle: "Große Runde · bis zu 100 Spieler" },
+        duel:  { title: "Duell",    subtitle: "Duell · genau 2 Spieler", badge: "Kopf an Kopf" },
+        group: { title: "Crew",     subtitle: "Kleine Gruppe · bis zu 8 Spieler", badge: "Team-Vibes" },
+        big:   { title: "Big Party", subtitle: "Große Runde · bis zu 100 Spieler", badge: "Mega-Runde" },
       },
       pickCategoryTitle: "Kategorie wählen",
       backToModes:       "Zurück",
       freePlayTitle:    "Freies Spiel",
       freePlaySubtitle: "Zufällige Fragen aus allen Kategorien",
       arenaCardSubtitle: (name) => `Fragen aus dem Bereich ${name}`,
-      orJoin:           "oder beitreten",
+      orJoin:           "oder",
+      inviteLabel:      "Einladung bekommen?",
       guestNamePlaceholder: "Dein Spitzname",
       guestNameRequiredTitle: "Name erforderlich",
       guestNameRequiredMsg:   "Gib oben einen Spitznamen ein, um ein 2er-Duell zu erstellen.",
       codePlaceholder:  "6-stelliger Code",
-      join:             "Beitreten",
+      join:             "Los",
       invalidCodeTitle: "Ungültiger Code",
       invalidCodeMsg:   "Bitte gib einen 6-stelligen Code ein.",
       wrongModeCoupleMsg: "Das ist ein Paar-Modus-Raum 💜 — nutze den „Zu zweit“ Bereich",
@@ -989,6 +999,7 @@ export const translations: Record<Lang, Translations> = {
     couple: {
       cardTitle:            "💜 Zu zweit",
       cardSubtitle:         "Fragen für euch beide",
+      badgeLabel:           "Nur ihr zwei",
       entryTitle:           "Zu zweit",
       entrySub:             "Für Paare · 2 Spieler",
       nextLevelHint:        "Der nächste Level…",
@@ -1341,21 +1352,22 @@ export const translations: Record<Lang, Translations> = {
       playWithFriends:  "العب مع الأصدقاء",
       playerCount:      "اختر وضع اللعب",
       roomModes: {
-        duel:  { title: "ثنائي",       subtitle: "مبارزة · لاعبان بالضبط" },
-        group: { title: "٢-٨ لاعبين",  subtitle: "مجموعة صغيرة · حتى ٨ لاعبين" },
-        big:   { title: "بيغ بارتي",   subtitle: "جولة كبيرة · حتى ١٠٠ لاعب" },
+        duel:  { title: "ثنائي",       subtitle: "مبارزة · لاعبان بالضبط", badge: "وجهاً لوجه" },
+        group: { title: "٢-٨ لاعبين",  subtitle: "مجموعة صغيرة · حتى ٨ لاعبين", badge: "روح الفريق" },
+        big:   { title: "بيغ بارتي",   subtitle: "جولة كبيرة · حتى ١٠٠ لاعب", badge: "جولة ضخمة" },
       },
       pickCategoryTitle: "اختر فئة",
       backToModes:       "رجوع",
       freePlayTitle:    "لعب حر",
       freePlaySubtitle: "أسئلة عشوائية من كل الفئات",
       arenaCardSubtitle: (name) => `أسئلة من فئة ${name}`,
-      orJoin:           "أو انضم",
+      orJoin:           "أو",
+      inviteLabel:      "عندك دعوة؟",
       guestNamePlaceholder: "اسمك المستعار",
       guestNameRequiredTitle: "الاسم مطلوب",
       guestNameRequiredMsg:   "أدخل اسماً مستعاراً أعلاه لإنشاء مبارزة ثنائية.",
       codePlaceholder:  "رمز من ٦ أحرف",
-      join:             "انضم",
+      join:             "يلا",
       invalidCodeTitle: "رمز غير صالح",
       invalidCodeMsg:   "يرجى إدخال رمز من 6 أحرف.",
       wrongModeCoupleMsg: "ده أوضة وضع الأزواج 💜 — استخدم قسم «مع بعض»",
@@ -1594,6 +1606,7 @@ export const translations: Record<Lang, Translations> = {
     couple: {
       cardTitle:            "💜 مع بعض",
       cardSubtitle:         "أسئلة ليكم الاتنين",
+      badgeLabel:           "أنتما فقط",
       entryTitle:           "مع بعض",
       entrySub:             "للأزواج · لاعبين اتنين",
       nextLevelHint:        "المستوى الجاي…",
@@ -1946,21 +1959,22 @@ export const translations: Record<Lang, Translations> = {
       playWithFriends:  "Play with friends",
       playerCount:      "Choose your game mode",
       roomModes: {
-        duel:  { title: "1v1",          subtitle: "Duel · exactly 2 players" },
-        group: { title: "2-8 Players",  subtitle: "Small group · up to 8 players" },
-        big:   { title: "Big Party",    subtitle: "Large room · up to 100 players" },
+        duel:  { title: "1v1",          subtitle: "Duel · exactly 2 players", badge: "Head to Head" },
+        group: { title: "2-8 Players",  subtitle: "Small group · up to 8 players", badge: "Team Vibes" },
+        big:   { title: "Big Party",    subtitle: "Large room · up to 100 players", badge: "Mega Round" },
       },
       pickCategoryTitle: "Choose a category",
       backToModes:       "Back",
       freePlayTitle:    "Free Play",
       freePlaySubtitle: "Random questions from every category",
       arenaCardSubtitle: (name) => `Questions from ${name}`,
-      orJoin:           "or join",
+      orJoin:           "or",
+      inviteLabel:      "Got an invite?",
       guestNamePlaceholder: "Your nickname",
       guestNameRequiredTitle: "Nickname required",
       guestNameRequiredMsg:   "Enter a nickname above to create a 2-player duel.",
       codePlaceholder:  "6-char code",
-      join:             "Join",
+      join:             "Go",
       invalidCodeTitle: "Invalid code",
       invalidCodeMsg:   "Please enter a 6-character code.",
       wrongModeCoupleMsg: "That's a Couple Mode room 💜 — use the \"Together\" section",
@@ -2199,6 +2213,7 @@ export const translations: Record<Lang, Translations> = {
     couple: {
       cardTitle:            "💜 Together",
       cardSubtitle:         "Questions for you both",
+      badgeLabel:           "Just you two",
       entryTitle:           "Together",
       entrySub:             "For couples · 2 players",
       nextLevelHint:        "Next level…",
