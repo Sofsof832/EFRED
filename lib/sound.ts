@@ -5,13 +5,16 @@
 // (same Platform.OS gate as lib/haptics.ts) and gated by the player's
 // "Soundeffekte" toggle in Profile settings (useSoundStore, default on).
 //
-// Files in assets/sounds/ (short, well under 1s, .mp3):
+// Files in assets/sounds/ (short, well under 1s):
 //   submit.mp3    - answer sent
 //   vote.mp3      - vote cast
 //   win.mp3       - round won
 //   levelup.mp3   - level up
 //   tick.mp3      - countdown last-5-seconds beep
-//   reaction.mp3  - emoji reaction tapped
+//   reaction.wav  - emoji reaction tapped; a synthesized placeholder pop
+//                   (was byte-identical to submit.mp3 — see
+//                   assets/sounds/README.md for why it's .wav and what
+//                   should replace it before launch)
 // getSound's try/catch still guards each load so a corrupt or missing
 // asset degrades to a no-op instead of crashing.
 
@@ -27,7 +30,7 @@ const SOUND_SOURCES: Record<SoundName, AVPlaybackSource> = {
   win: require("../assets/sounds/win.mp3"),
   levelup: require("../assets/sounds/levelup.mp3"),
   tick: require("../assets/sounds/tick.mp3"),
-  reaction: require("../assets/sounds/reaction.mp3"),
+  reaction: require("../assets/sounds/reaction.wav"),
 };
 
 // Loaded lazily (first playSound() call for a given name) rather than all
