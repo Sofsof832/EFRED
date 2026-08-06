@@ -435,6 +435,69 @@ export interface Translations {
     gameCompleteSub: string;
     leaveLobby: string;
   };
+  // "Wer hat das gesagt?" — a Party variant reached via its own card on
+  // app/(tabs)/play/party.tsx (like couple's card), but played on its own
+  // screen (app/(tabs)/play/whosaidit.tsx): same answer-submission step as
+  // Party, then every player guesses who wrote each anonymous answer
+  // instead of voting for the best one.
+  whosaidit: {
+    cardTitle: string;
+    cardSubtitle: string;
+    badgeLabel: string;
+    entryTitle: string;
+    entrySub: string;
+    pickCategoryTitle: string;
+    freePlayTitle: string;
+    freePlaySubtitle: string;
+    arenaCardSubtitle: (arenaName: string) => string;
+    createRoom: string;
+    youBecomeHost: string;
+    orJoin: string;
+    codePlaceholder: string;
+    join: string;
+    invalidCodeTitle: string;
+    invalidCodeMsg: string;
+    wrongModeMsg: string;
+    notLoggedInTitle: string;
+    notLoggedInMsg: string;
+    createFailedTitle: string;
+    createFailedMsg: string;
+    roomCodeLabel: string;
+    shareCode: string;
+    copyCode: string;
+    copiedConfirm: string;
+    shareInvite: string;
+    shareMessage: (code: string) => string;
+    playersReady: (n: number) => string;
+    startGame: string;
+    hostHint: string;
+    // Shown under the disabled Start button whenever the lobby has fewer
+    // than 3 players — see room-actions/index.ts's start_game min-3 check.
+    minPlayersHint: (current: number) => string;
+    leaveLobby: string;
+    roundLabel: (n: number, total: number) => string;
+    pickStyleTitle: string;
+    placeholder: string;
+    submit: string;
+    waitingForOthers: string;
+    startGuessingBtn: string;
+    guessingTitle: string;
+    yourAnswerLabel: string;
+    progressLabel: (assigned: number, total: number) => string;
+    submitGuessesBtn: string;
+    guessesSubmittedWaiting: string;
+    closeGuessingBtn: string;
+    revealTitle: string;
+    realAuthorLabel: (name: string) => string;
+    correctBadge: string;
+    wrongBadge: string;
+    noOneGuessed: string;
+    roundScoreLabel: (correct: number, fooled: number, xp: number) => string;
+    scoreboardTitle: string;
+    continueBtn: string;
+    gameOverTitle: string;
+    waitingForHost: string;
+  };
   admin: {
     title: string;
     questionsTab: string;
@@ -1052,6 +1115,62 @@ export const translations: Record<Lang, Translations> = {
       gameCompleteSub:      "Ihr habt alle Stufen durchlaufen.",
       leaveLobby:           "Verlassen",
     },
+    whosaidit: {
+      cardTitle:            "🕵️ Wer hat das gesagt?",
+      cardSubtitle:         "Rate, wer welche Antwort geschrieben hat",
+      badgeLabel:           "3–8 Spieler",
+      entryTitle:           "Wer hat das gesagt?",
+      entrySub:             "Anonyme Antworten · errate die Autoren",
+      pickCategoryTitle:    "Kategorie wählen",
+      freePlayTitle:        "Freies Spiel",
+      freePlaySubtitle:     "Zufällige Fragen aus allen Kategorien",
+      arenaCardSubtitle:    (name) => `Fragen aus dem Bereich ${name}`,
+      createRoom:           "Raum erstellen",
+      youBecomeHost:        "Du wirst Host",
+      orJoin:               "oder",
+      codePlaceholder:      "6-stelliger Code",
+      join:                 "Los",
+      invalidCodeTitle:     "Ungültiger Code",
+      invalidCodeMsg:       "Bitte gib einen 6-stelligen Code ein.",
+      wrongModeMsg:         "Das ist kein „Wer hat das gesagt?“-Raum.",
+      notLoggedInTitle:     "Anmeldung erforderlich",
+      notLoggedInMsg:       "Dieser Modus braucht ein Konto — melde dich an, um mitzuspielen.",
+      createFailedTitle:    "Raum konnte nicht erstellt werden",
+      createFailedMsg:      "Bitte versuche es erneut.",
+      roomCodeLabel:        "Raum-Code",
+      shareCode:            "Teile diesen Code mit deinen Freunden",
+      copyCode:             "📋 Code kopieren",
+      copiedConfirm:        "Kopiert!",
+      shareInvite:          "📤 Teilen",
+      shareMessage:         (code) => `Spiel mit mir "Wer hat das gesagt?" bei EFRED! 🕵️ Code: ${code} — lade die App und tritt bei: efred.app`,
+      playersReady:         (n) => `${n} Spieler bereit`,
+      startGame:            "Spiel starten",
+      hostHint:             "Nur der Host kann das Spiel starten",
+      minPlayersHint:       (current) => `Mindestens 3 Spieler nötig (aktuell ${current})`,
+      leaveLobby:           "Lobby verlassen",
+      roundLabel:           (n, total) => `Runde ${n} von ${total}`,
+      pickStyleTitle:       "Wähle deinen Stil",
+      placeholder:          "Deine Antwort… (max. 80 Zeichen)",
+      submit:               "Antwort senden",
+      waitingForOthers:     "Warte auf die anderen Spieler …",
+      startGuessingBtn:     "🔍 Ratephase starten",
+      guessingTitle:        "Wer hat das gesagt?",
+      yourAnswerLabel:      "Deine Antwort",
+      progressLabel:        (assigned, total) => `${assigned} von ${total} zugeordnet`,
+      submitGuessesBtn:     "Tipps abschicken",
+      guessesSubmittedWaiting: "Warte, bis alle geraten haben …",
+      closeGuessingBtn:     "🏆 Auswertung starten",
+      revealTitle:          "Auflösung",
+      realAuthorLabel:      (name) => `✍️ ${name}`,
+      correctBadge:         "✓ richtig",
+      wrongBadge:           "✗ falsch",
+      noOneGuessed:         "Niemand hat getippt",
+      roundScoreLabel:      (correct, fooled, xp) => `${correct} richtig · ${fooled}× getäuscht · +${xp} XP`,
+      scoreboardTitle:      "🏆 Bestenliste",
+      continueBtn:          "Neue Runde",
+      gameOverTitle:        "🏁 Spiel beendet",
+      waitingForHost:       "Warte auf den Host …",
+    },
     admin: {
       title:                       "Admin",
       questionsTab:                "Alle Fragen",
@@ -1659,6 +1778,62 @@ export const translations: Record<Lang, Translations> = {
       gameCompleteSub:      "عديتوا كل المستويات.",
       leaveLobby:           "خروج",
     },
+    whosaidit: {
+      cardTitle:            "🕵️ مين قال كده؟",
+      cardSubtitle:         "خمّن مين كتب كل إجابة",
+      badgeLabel:           "3–8 لاعبين",
+      entryTitle:           "مين قال كده؟",
+      entrySub:             "إجابات مجهولة · خمّن مين كتبها",
+      pickCategoryTitle:    "اختار الفئة",
+      freePlayTitle:        "لعب حر",
+      freePlaySubtitle:     "أسئلة عشوائية من كل الفئات",
+      arenaCardSubtitle:    (name) => `أسئلة من ${name}`,
+      createRoom:           "اعمل أوضة",
+      youBecomeHost:        "هتبقى الهوست",
+      orJoin:               "أو",
+      codePlaceholder:      "كود من 6 أحرف",
+      join:                 "انضم",
+      invalidCodeTitle:     "كود غير صحيح",
+      invalidCodeMsg:       "من فضلك اكتب كود من 6 أحرف.",
+      wrongModeMsg:         "دي مش أوضة „مين قال كده؟“.",
+      notLoggedInTitle:     "لازم تسجل دخول",
+      notLoggedInMsg:       "الوضع ده محتاج حساب — سجل دخولك عشان تلعب.",
+      createFailedTitle:    "معرفناش نعمل الأوضة",
+      createFailedMsg:      "حاول تاني.",
+      roomCodeLabel:        "كود الأوضة",
+      shareCode:            "شارك الكود ده مع أصحابك",
+      copyCode:             "📋 انسخ الكود",
+      copiedConfirm:        "اتنسخ!",
+      shareInvite:          "📤 شارك",
+      shareMessage:         (code) => `العب معايا "مين قال كده؟" في EFRED! 🕵️ الكود: ${code} — نزّل التطبيق وانضم: efred.app`,
+      playersReady:         (n) => `${n} لاعب جاهز`,
+      startGame:            "ابدأ اللعبة",
+      hostHint:             "الهوست بس هو اللي يقدر يبدأ اللعبة",
+      minPlayersHint:       (current) => `لازم 3 لاعبين على الأقل (دلوقتي ${current})`,
+      leaveLobby:           "اخرج من الأوضة",
+      roundLabel:           (n, total) => `جولة ${n} من ${total}`,
+      pickStyleTitle:       "اختار أسلوبك",
+      placeholder:          "إجابتك… (حد أقصى 80 حرف)",
+      submit:               "ابعت الإجابة",
+      waitingForOthers:     "بنستنى باقي اللاعبين …",
+      startGuessingBtn:     "🔍 ابدأ مرحلة التخمين",
+      guessingTitle:        "مين قال كده؟",
+      yourAnswerLabel:      "إجابتك",
+      progressLabel:        (assigned, total) => `${assigned} من ${total} اتحدد`,
+      submitGuessesBtn:     "ابعت التخمينات",
+      guessesSubmittedWaiting: "بنستنى لحد ما الكل يخمن …",
+      closeGuessingBtn:     "🏆 ابدأ النتيجة",
+      revealTitle:          "الحل",
+      realAuthorLabel:      (name) => `✍️ ${name}`,
+      correctBadge:         "✓ صح",
+      wrongBadge:           "✗ غلط",
+      noOneGuessed:         "محدش خمّن",
+      roundScoreLabel:      (correct, fooled, xp) => `${correct} صح · ${fooled}× خدعوا الناس · +${xp} XP`,
+      scoreboardTitle:      "🏆 لوحة النتائج",
+      continueBtn:          "جولة جديدة",
+      gameOverTitle:        "🏁 اللعبة خلصت",
+      waitingForHost:       "بنستنى الهوست …",
+    },
     admin: {
       title:                       "الإدارة",
       questionsTab:                "كل الأسئلة",
@@ -2265,6 +2440,62 @@ export const translations: Record<Lang, Translations> = {
       gameCompleteTitle:    "All done! 💜",
       gameCompleteSub:      "You made it through every level.",
       leaveLobby:           "Leave",
+    },
+    whosaidit: {
+      cardTitle:            "🕵️ Who said it?",
+      cardSubtitle:         "Guess who wrote each answer",
+      badgeLabel:           "3–8 players",
+      entryTitle:           "Who said it?",
+      entrySub:             "Anonymous answers · guess the authors",
+      pickCategoryTitle:    "Pick a category",
+      freePlayTitle:        "Free Play",
+      freePlaySubtitle:     "Random questions from every category",
+      arenaCardSubtitle:    (name) => `Questions from ${name}`,
+      createRoom:           "Create room",
+      youBecomeHost:        "You'll be the host",
+      orJoin:               "or",
+      codePlaceholder:      "6-digit code",
+      join:                 "Go",
+      invalidCodeTitle:     "Invalid code",
+      invalidCodeMsg:       "Please enter a 6-digit code.",
+      wrongModeMsg:         "That's not a \"Who said it?\" room.",
+      notLoggedInTitle:     "Sign-in required",
+      notLoggedInMsg:       "This mode requires an account — sign in to play.",
+      createFailedTitle:    "Couldn't create the room",
+      createFailedMsg:      "Please try again.",
+      roomCodeLabel:        "Room code",
+      shareCode:            "Share this code with your friends",
+      copyCode:             "📋 Copy code",
+      copiedConfirm:        "Copied!",
+      shareInvite:          "📤 Share",
+      shareMessage:         (code) => `Play "Who said it?" with me on EFRED! 🕵️ Code: ${code} — download the app and join: efred.app`,
+      playersReady:         (n) => `${n} players ready`,
+      startGame:            "Start game",
+      hostHint:             "Only the host can start the game",
+      minPlayersHint:       (current) => `Need at least 3 players (currently ${current})`,
+      leaveLobby:           "Leave lobby",
+      roundLabel:           (n, total) => `Round ${n} of ${total}`,
+      pickStyleTitle:       "Pick your style",
+      placeholder:          "Your answer… (max. 80 characters)",
+      submit:               "Submit answer",
+      waitingForOthers:     "Waiting for other players …",
+      startGuessingBtn:     "🔍 Start guessing phase",
+      guessingTitle:        "Who said it?",
+      yourAnswerLabel:      "Your answer",
+      progressLabel:        (assigned, total) => `${assigned} of ${total} assigned`,
+      submitGuessesBtn:     "Submit guesses",
+      guessesSubmittedWaiting: "Waiting for everyone to guess …",
+      closeGuessingBtn:     "🏆 Start reveal",
+      revealTitle:          "Reveal",
+      realAuthorLabel:      (name) => `✍️ ${name}`,
+      correctBadge:         "✓ correct",
+      wrongBadge:           "✗ wrong",
+      noOneGuessed:         "Nobody guessed",
+      roundScoreLabel:      (correct, fooled, xp) => `${correct} correct · fooled ${fooled}× · +${xp} XP`,
+      scoreboardTitle:      "🏆 Scoreboard",
+      continueBtn:          "New round",
+      gameOverTitle:        "🏁 Game over",
+      waitingForHost:       "Waiting for the host …",
     },
     admin: {
       title:                       "Admin",

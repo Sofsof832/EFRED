@@ -78,11 +78,14 @@ export interface Room {
   // winners/award XP (see room-actions/index.ts — this is what makes them
   // idempotent under concurrent calls), 'tie_pending' when a round tied and
   // the host hasn't yet chosen "Continue" or "Sudden Death", 'sudden_death'
-  // during the 15s same-question blitz, 'ended' once the final round's
-  // close_round (or its tie/sudden-death follow-up) has run. Host-driven
-  // only (see rooms.startGame / rooms.closeRound / rooms.resolveTie /
-  // rooms.startSuddenDeath in lib/supabase.ts).
-  phase: "lobby" | "playing" | "scoring" | "tie_pending" | "sudden_death" | "ended";
+  // during the 15s same-question blitz, 'guessing' ("Wer hat das gesagt?"
+  // only — every player is assigning authors to anonymous answers; see
+  // rooms.closeAnswering/submitGuesses/closeGuessingRound in
+  // lib/supabase.ts), 'ended' once the final round's close_round (or its
+  // tie/sudden-death follow-up, or whosaidit's advance_round) has run.
+  // Host-driven only (see rooms.startGame / rooms.closeRound /
+  // rooms.resolveTie / rooms.startSuddenDeath in lib/supabase.ts).
+  phase: "lobby" | "playing" | "scoring" | "tie_pending" | "sudden_death" | "guessing" | "ended";
   // Only set while phase === 'sudden_death' — the 15s blitz deadline,
   // as a real timestamp column (not a bare realtime broadcast) so a
   // late-joining or reconnecting client computes the same countdown.

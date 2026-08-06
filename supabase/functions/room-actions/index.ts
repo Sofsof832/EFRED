@@ -103,18 +103,32 @@ async function fetchRandomQuestion(
 // this logic — which determines round_number/question_id for every
 // client — exists exactly once instead of drifting across three call
 // sites that are each hard to exercise in isolation.
+// applied: whether this call's own UPDATE actually matched a row. Every
+// existing caller (close_round, resolve_tie_continue, sudden_death's
+// submit stage) already holds an exclusive claim on the room at phase
+// 'scoring' from its own atomic 'X'->'scoring' transition immediately
+// before calling this — the added `.eq("phase", "scoring")` guard below is
+// therefore always true for them (zero behavior change; they don't read
+// `applied` at all). It exists so a NEW caller (advance_round's whosaidit
+// branch, which calls this directly from the host's "Continue" tap with no
+// earlier claim of its own) can use the same atomic idiom: a double-tap's
+// second call simply finds phase already moved on and updates 0 rows.
 async function advanceRoomRound(
   // deno-lint-ignore no-explicit-any
   supabase: any,
   room: { id: string; round_number: number; total_rounds: number; used_question_ids: string[] | null; mode?: string; category?: string | null }
-): Promise<{ isLastRound: boolean }> {
+): Promise<{ isLastRound: boolean; applied: boolean }> {
   const isLastRound = room.round_number >= room.total_rounds;
 
   if (isLastRound) {
-    await supabase
+    const { data: updated } = await supabase
       .from("rooms")
       .update({ is_active: false, phase: "ended", sudden_death_deadline: null, sudden_death_eligible_user_ids: null })
-      .eq("id", room.id);
+      .eq("id", room.id)
+      .eq("phase", "scoring")
+      .select("id")
+      .maybeSingle();
+    return { isLastRound, applied: !!updated };
   } else {
     // Random next question, excluding everything already asked in this
     // room so far this game. Couple rooms pull from the level-appropriate
@@ -132,7 +146,7 @@ async function advanceRoomRound(
     const nextQuestions = await fetchRandomQuestion(supabase, rpcParams);
     const nextQ = nextQuestions?.[0] ?? null;
 
-    await supabase
+    const { data: updated } = await supabase
       .from("rooms")
       .update({
         round_number: room.round_number + 1,
@@ -142,10 +156,12 @@ async function advanceRoomRound(
         sudden_death_deadline: null,
         sudden_death_eligible_user_ids: null,
       })
-      .eq("id", room.id);
+      .eq("id", room.id)
+      .eq("phase", "scoring")
+      .select("id")
+      .maybeSingle();
+    return { isLastRound, applied: !!updated };
   }
-
-  return { isLastRound };
 }
 
 // Authorizes a host-only action (start_game/close_round/
@@ -237,6 +253,7 @@ serve(async (req: Request) => {
     skip_question: { max: 30, windowSeconds: 3600 },
     sudden_death: { max: 50, windowSeconds: 3600 },
     couple_reveal: { max: 200, windowSeconds: 3600 },
+    close_answering: { max: 50, windowSeconds: 3600 },
   };
   const rateLimit = RATE_LIMITS[action];
   if (rateLimit && user) {
@@ -286,6 +303,15 @@ serve(async (req: Request) => {
       const { tier, mode, total_rounds, is_live_event, creator_handle, max_players, category, start_round, host_guest_name, host_token } = payload;
       const isCouple = mode === "couple";
       const isParty = mode === "party";
+      // "Wer hat das gesagt?" — a distinct game_mode (see
+      // supabase/sql/whosaidit_mode_enum.sql), not a party room size.
+      // Reuses the same "mode -> category" two-step create flow as Party
+      // (normalizedCategory/firstQuestions below are already generic
+      // across every non-couple mode) — the only thing that needs its own
+      // handling is max_players, forced to a fixed 8 below regardless of
+      // whatever the client sends, since PARTY_MAX_PLAYERS' validation is
+      // scoped to isParty and never runs for this mode.
+      const isWhosaidit = mode === "whosaidit";
 
       // Guest duel creation only (see isGuestDuelCreate/the auth gate
       // above — this is the only shape of create_room a null `user` can
@@ -334,7 +360,11 @@ serve(async (req: Request) => {
       // Couple mode always sends max_players:2 itself (see couple.tsx) and
       // is untouched by this change; any other future mode falls back to
       // the pre-existing implicit default of 8 rather than rejecting outright.
-      const resolvedMaxPlayers = isParty ? max_players : (max_players ?? 8);
+      // whosaidit is fixed at 8 regardless of what the client sends — a
+      // bad/malicious max_players here would otherwise become the room's
+      // join-capacity for its entire lifetime, same reasoning as
+      // PARTY_MAX_PLAYERS above, which doesn't cover this mode.
+      const resolvedMaxPlayers = isParty ? max_players : isWhosaidit ? 8 : (max_players ?? 8);
 
       // voting_seconds: stored per room, not yet enforced by any client —
       // see the notes accompanying this change for why. null for 2er/2-8er
@@ -517,6 +547,19 @@ serve(async (req: Request) => {
         });
       }
 
+      // "Wer hat das gesagt?" requires every player to have a real
+      // users.id — a guest answer (user_id null) could never be correctly
+      // attributed, and a guest guesser has no auth.uid() for
+      // submit_guesses to identify (see supabase/sql/whosaidit_mode.sql's
+      // header comment for the full reasoning). Every other mode is
+      // unaffected — guests can still join Party/Couple exactly as before.
+      if (room.mode === "whosaidit" && !user) {
+        return new Response(JSON.stringify({ error: "This mode requires an account" }), {
+          status: 403,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+
       // Check capacity
       const { count } = await supabase
         .from("room_participants")
@@ -567,7 +610,7 @@ serve(async (req: Request) => {
 
       const { data: room } = await supabase
         .from("rooms")
-        .select("host_id, phase")
+        .select("host_id, phase, mode")
         .eq("id", room_id)
         .single();
 
@@ -579,6 +622,22 @@ serve(async (req: Request) => {
           status: 409,
           headers: { ...corsHeaders, "Content-Type": "application/json" },
         });
+      }
+      // Min 3 players — can't be enforced at join time (a room always
+      // starts at 1 participant), so it lives here instead, mirrored
+      // client-side by a disabled Start button + hint (see
+      // app/(tabs)/play/whosaidit.tsx).
+      if (room.mode === "whosaidit") {
+        const { count: participantCount } = await supabase
+          .from("room_participants")
+          .select("id", { count: "exact", head: true })
+          .eq("room_id", room_id);
+        if ((participantCount ?? 0) < 3) {
+          return new Response(JSON.stringify({ error: "Wer hat das gesagt? needs at least 3 players" }), {
+            status: 409,
+            headers: { ...corsHeaders, "Content-Type": "application/json" },
+          });
+        }
       }
 
       const { data: updated, error } = await supabase
@@ -614,12 +673,29 @@ serve(async (req: Request) => {
 
       const { data: room } = await supabase
         .from("rooms")
-        .select("host_id")
+        .select("host_id, mode, phase, round_number, total_rounds, used_question_ids, category")
         .eq("id", room_id)
         .single();
 
       if (!room || !(await isRoomHost(supabase, room_id, room.host_id, user, host_token))) {
         return new Response("Forbidden", { status: 403, headers: corsHeaders });
+      }
+
+      // whosaidit defers picking the next round's question to THIS
+      // "Continue" tap rather than to close_guessing_round (a plpgsql RPC,
+      // which can't reach fetchRandomQuestion's thin-Arena fallback) — see
+      // supabase/sql/whosaidit_mode.sql's header comment. Every other mode
+      // already advanced round_number/question_id earlier (close_round/
+      // resolve_tie_continue/sudden_death), so for them this stays exactly
+      // what it always was: a bare round_advanced_at stamp.
+      if (room.mode === "whosaidit" && room.phase === "scoring") {
+        const { applied } = await advanceRoomRound(supabase, room);
+        if (!applied) {
+          // Another concurrent "Continue" tap already advanced this round.
+          return new Response(JSON.stringify({ already_closed: true }), {
+            headers: { ...corsHeaders, "Content-Type": "application/json" },
+          });
+        }
       }
 
       const { error } = await supabase
@@ -635,6 +711,52 @@ serve(async (req: Request) => {
       }
 
       return new Response(JSON.stringify({ ok: true }), {
+        headers: { ...corsHeaders, "Content-Type": "application/json" },
+      });
+    }
+
+    // ── CLOSE ANSWERING (host only) — whosaidit only ───────
+    // Answer phase is identical to Party (same submit path, unchanged) —
+    // this is the one whosaidit-specific transition needed to leave it:
+    // an atomic 'playing'->'guessing' claim, same idiom as close_round's
+    // 'playing'->'scoring' claim just below. Every client picks this up
+    // via the same `rooms` UPDATE realtime subscription every other phase
+    // change already relies on.
+    case "close_answering": {
+      const { room_id, host_token } = payload;
+
+      const { data: room } = await supabase
+        .from("rooms")
+        .select("host_id, mode, phase")
+        .eq("id", room_id)
+        .single();
+
+      if (!room || !(await isRoomHost(supabase, room_id, room.host_id, user, host_token))) {
+        return new Response("Forbidden", { status: 403, headers: corsHeaders });
+      }
+      if (room.mode !== "whosaidit") {
+        return new Response(JSON.stringify({ error: "Not a whosaidit room" }), {
+          status: 400,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+
+      const { data: claimed } = await supabase
+        .from("rooms")
+        .update({ phase: "guessing" })
+        .eq("id", room_id)
+        .eq("phase", "playing")
+        .select()
+        .single();
+
+      if (!claimed) {
+        return new Response(
+          JSON.stringify({ already_closed: true }),
+          { headers: { ...corsHeaders, "Content-Type": "application/json" } }
+        );
+      }
+
+      return new Response(JSON.stringify({ room: claimed }), {
         headers: { ...corsHeaders, "Content-Type": "application/json" },
       });
     }

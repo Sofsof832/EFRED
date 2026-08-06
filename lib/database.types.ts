@@ -67,6 +67,65 @@ export type Database = {
           },
         ]
       }
+      answer_guesses: {
+        Row: {
+          answer_id: string
+          created_at: string
+          guessed_user_id: string
+          guesser_id: string
+          id: string
+          room_id: string
+          round_number: number
+        }
+        Insert: {
+          answer_id: string
+          created_at?: string
+          guessed_user_id: string
+          guesser_id: string
+          id?: string
+          room_id: string
+          round_number: number
+        }
+        Update: {
+          answer_id?: string
+          created_at?: string
+          guessed_user_id?: string
+          guesser_id?: string
+          id?: string
+          room_id?: string
+          round_number?: number
+        }
+        Relationships: [
+          {
+            foreignKeyName: "answer_guesses_answer_id_fkey"
+            columns: ["answer_id"]
+            isOneToOne: false
+            referencedRelation: "answers"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "answer_guesses_guessed_user_id_fkey"
+            columns: ["guessed_user_id"]
+            isOneToOne: false
+            referencedRelation: "users"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "answer_guesses_guesser_id_fkey"
+            columns: ["guesser_id"]
+            isOneToOne: false
+            referencedRelation: "users"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "answer_guesses_room_id_fkey"
+            columns: ["room_id"]
+            isOneToOne: false
+            referencedRelation: "rooms"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       answers: {
         Row: {
           created_at: string
@@ -1412,6 +1471,10 @@ export type Database = {
       [_ in never]: never
     }
     Functions: {
+      _apply_xp_award: {
+        Args: { p_user_id: string; p_xp: number }
+        Returns: undefined
+      }
       _pick_daily_fallback_candidate: {
         Args: { p_today: string }
         Returns: string
@@ -1472,6 +1535,16 @@ export type Database = {
         Returns: boolean
       }
       check_comment_text: { Args: { p_text: string }; Returns: boolean }
+      close_guessing_round: {
+        Args: { p_room_id: string; p_round_number: number }
+        Returns: {
+          correct_count: number
+          fooled_count: number
+          user_id: string
+          username: string
+          xp_awarded: number
+        }[]
+      }
       couple_love_answer: {
         Args: { p_question_id: string; p_room_id: string; p_user_id: string }
         Returns: {
@@ -1779,6 +1852,10 @@ export type Database = {
       }
       show_limit: { Args: never; Returns: number }
       show_trgm: { Args: { "": string }; Returns: string[] }
+      submit_guesses: {
+        Args: { p_guesses: Json; p_room_id: string; p_round_number: number }
+        Returns: undefined
+      }
       submit_journey_answer: {
         Args: {
           p_answer_text: string
@@ -1826,7 +1903,13 @@ export type Database = {
     }
     Enums: {
       answer_style: "funny" | "honest" | "brave" | "empathy"
-      game_mode: "solo" | "party" | "duel" | "live_event" | "couple"
+      game_mode:
+        | "solo"
+        | "party"
+        | "duel"
+        | "live_event"
+        | "couple"
+        | "whosaidit"
       language_code: "de" | "ar" | "en"
       question_tier: "junior" | "standard" | "adult"
       report_reason:
@@ -1964,7 +2047,7 @@ export const Constants = {
   public: {
     Enums: {
       answer_style: ["funny", "honest", "brave", "empathy"],
-      game_mode: ["solo", "party", "duel", "live_event", "couple"],
+      game_mode: ["solo", "party", "duel", "live_event", "couple", "whosaidit"],
       language_code: ["de", "ar", "en"],
       question_tier: ["junior", "standard", "adult"],
       report_reason: [

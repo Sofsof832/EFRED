@@ -109,6 +109,14 @@ const PARTY_ROOM_MODES: PartyRoomMode[] = [
 const COUPLE_CARD_COLOR = "#A855F7";
 const COUPLE_EMOJI = "💜"; // matches the emoji already embedded in t.couple.cardTitle
 
+// "Wer hat das gesagt?" — social-deduction Party variant, own screen
+// (app/(tabs)/play/whosaidit.tsx), same navigation-card pattern as Couple
+// above (not a room-size pick — it's a distinct game_mode with its own
+// answering->guessing->reveal phase machine, so it gets its own screen
+// rather than a 4th PARTY_ROOM_MODES entry).
+const WHOSAIDIT_CARD_COLOR = "#5DCAA5";
+const WHOSAIDIT_EMOJI = "🕵️"; // matches the emoji already embedded in t.whosaidit.cardTitle
+
 // Entry-phase mode cards' background: a subtle diagonal tint of the mode's
 // own color fading into the screen bg, not the old bright 2-color gradient.
 function entryCardGradient(color: string): [string, string] {
@@ -1591,6 +1599,36 @@ export default function PartyScreen() {
                       </View>
                       <View style={[styles.entryModeCardBadge, { backgroundColor: COUPLE_CARD_COLOR + "26", alignSelf: isRtl ? "flex-end" : "flex-start" }]}>
                         <Text style={[styles.entryModeCardBadgeTxt, { color: COUPLE_CARD_COLOR }]}>{t.couple.badgeLabel}</Text>
+                      </View>
+                    </LinearGradient>
+                  </TouchableOpacity>
+
+                  {/* "Wer hat das gesagt?" — 5th card, same
+                      straight-navigation pattern as Couple just above
+                      (t.whosaidit.cardTitle already carries its own leading
+                      emoji, same reasoning as Couple's cardTitle). */}
+                  <TouchableOpacity
+                    onPress={() => router.push("/(tabs)/play/whosaidit")}
+                    activeOpacity={0.85}
+                    style={styles.modeCardWrap}
+                  >
+                    <LinearGradient
+                      colors={entryCardGradient(WHOSAIDIT_CARD_COLOR)}
+                      start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }}
+                      style={[styles.entryModeCard, { borderColor: WHOSAIDIT_CARD_COLOR + "40" }]}
+                    >
+                      <Text
+                        style={[styles.entryModeCardEmojiBg, isRtl ? { left: -10 } : { right: -10 }]}
+                        numberOfLines={1}
+                      >
+                        {WHOSAIDIT_EMOJI}
+                      </Text>
+                      <View>
+                        <Text style={[styles.entryModeCardTitle, isRtl && styles.rtl]} numberOfLines={1}>{t.whosaidit.cardTitle}</Text>
+                        <Text style={[styles.entryModeCardSub, isRtl && styles.rtl]} numberOfLines={2}>{t.whosaidit.cardSubtitle}</Text>
+                      </View>
+                      <View style={[styles.entryModeCardBadge, { backgroundColor: WHOSAIDIT_CARD_COLOR + "26", alignSelf: isRtl ? "flex-end" : "flex-start" }]}>
+                        <Text style={[styles.entryModeCardBadgeTxt, { color: WHOSAIDIT_CARD_COLOR }]}>{t.whosaidit.badgeLabel}</Text>
                       </View>
                     </LinearGradient>
                   </TouchableOpacity>

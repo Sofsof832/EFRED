@@ -706,7 +706,7 @@ export const rooms = {
   // inserts a room_participants row, rather than relying solely on the
   // client-side checks each screen's own handleJoin already does after the
   // fact (see supabase/functions/room-actions/index.ts's join_room).
-  join: async (code: string, guest_name?: string, expected_mode?: "party" | "couple") => {
+  join: async (code: string, guest_name?: string, expected_mode?: "party" | "couple" | "whosaidit") => {
     const session = await supabase.auth.getSession();
     // Guests have no session — send the anon key so the Edge Function
     // still gets a well-formed (if unprivileged) bearer token instead of
@@ -1037,6 +1037,82 @@ export const rooms = {
       throw new Error(err.error ?? "Failed to react");
     }
     return res.json() as Promise<{ matched: boolean }>;
+  },
+
+  // "Wer hat das gesagt?" only — host-only: atomically ends the answering
+  // phase and moves the room to 'guessing' (see room-actions/index.ts's
+  // close_answering). hostToken — see startGame above; same no-op-for-
+  // every-other-mode reasoning (whosaidit never has a guest host, so this
+  // is always undefined for it in practice, but the shape matches every
+  // other host action for consistency).
+  closeAnswering: async (room_id: string, hostToken?: string) => {
+    const session = await supabase.auth.getSession();
+    const token = session.data.session?.access_token ?? SUPABASE_ANON_KEY;
+
+    const res = await fetch(`${SUPABASE_URL}/functions/v1/room-actions`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ action: "close_answering", payload: { room_id, host_token: hostToken } }),
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.error ?? "Failed to close answering");
+    }
+    return res.json();
+  },
+
+  // "Wer hat das gesagt?" only — every one of the signed-in player's
+  // guesses for this round, in a single call (see submit_guesses in
+  // supabase/sql/whosaidit_mode.sql). Silently drops anything invalid
+  // (own answer, non-participant target, wrong room/round) server-side —
+  // the guessing screen already excludes all three by construction.
+  submitGuesses: async (
+    room_id: string,
+    round_number: number,
+    guesses: { answer_id: string; guessed_user_id: string }[]
+  ): Promise<void> => {
+    const { error } = await supabase.rpc("submit_guesses", {
+      p_room_id: room_id,
+      p_round_number: round_number,
+      p_guesses: guesses,
+    });
+    if (error) throw error;
+  },
+
+  // "Wer hat das gesagt?" only — host-only: atomically ends the guessing
+  // phase, scores every player's round (+10 per correct attribution, +5 to
+  // an answer's author per wrong guess against them), awards XP, and
+  // returns each scored player's round totals (see close_guessing_round in
+  // supabase/sql/whosaidit_mode.sql) for the reveal screen's scoreboard.
+  closeGuessingRound: async (room_id: string, round_number: number) => {
+    const { data, error } = await supabase.rpc("close_guessing_round", {
+      p_room_id: room_id,
+      p_round_number: round_number,
+    });
+    if (error) throw error;
+    return data ?? [];
+  },
+
+  // "Wer hat das gesagt?" only — raw per-guess rows for a round (every
+  // guesser's pick for every answer), for the reveal screen's per-answer
+  // ✓/✗ breakdown. RLS (answer_guesses_select_participant, see
+  // supabase/sql/whosaidit_mode.sql) already scopes this to rooms the
+  // caller is a participant of — nothing further to filter client-side.
+  getGuessesForRound: async (room_id: string, round_number: number) => {
+    const { data, error } = await supabase
+      .from("answer_guesses")
+      .select(`
+        answer_id, guesser_id, guessed_user_id,
+        guesser:guesser_id ( username, avatar_url ),
+        guessed:guessed_user_id ( username, avatar_url )
+      `)
+      .eq("room_id", room_id)
+      .eq("round_number", round_number);
+    if (error) throw error;
+    return data ?? [];
   },
 };
 
