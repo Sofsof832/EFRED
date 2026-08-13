@@ -313,10 +313,17 @@ export const questions = {
       .not("daily_slot", "is", null)
       .order("daily_slot", { ascending: true });
     if (error) throw error;
-    return (data ?? []) as {
+    // `as unknown as` — question_type has existed on every questions row
+    // since supabase/sql/question_types.sql, but lib/database.types.ts's
+    // hand-maintained `questions` Row type was never regenerated to
+    // include it (same gap admin/index.tsx already works around with its
+    // own local QuestionType-typed interfaces instead of the generated
+    // Row type), so a direct `as` here sees zero structural overlap.
+    return (data ?? []) as unknown as {
       id: string; text_de: string; text_ar: string; text_en: string | null; daily_slot: number;
       submitted_by_user_id: string | null; show_author: boolean;
       submitter: { username: string } | null;
+      question_type: string;
     }[];
   },
 
@@ -706,7 +713,7 @@ export const rooms = {
   // inserts a room_participants row, rather than relying solely on the
   // client-side checks each screen's own handleJoin already does after the
   // fact (see supabase/functions/room-actions/index.ts's join_room).
-  join: async (code: string, guest_name?: string, expected_mode?: "party" | "couple" | "whosaidit" | "impostor") => {
+  join: async (code: string, guest_name?: string, expected_mode?: "party" | "couple" | "whosaidit" | "impostor" | "guessme") => {
     const session = await supabase.auth.getSession();
     // Guests have no session — send the anon key so the Edge Function
     // still gets a well-formed (if unprivileged) bearer token instead of
@@ -1247,6 +1254,126 @@ export const rooms = {
     if (error) throw error;
     return data ?? [];
   },
+
+  // "Errate meine Antwort" only — target-only: atomically ends the
+  // answering phase and moves the room to 'predicting' (see
+  // room-actions/index.ts's close_guessme_answering). No host_token — this
+  // mode has no guest hosts (see join_room's account-required check), and
+  // is authorized by the CALLER being this round's target
+  // (isRoundTarget), not by being the room's host.
+  closeGuessmeAnswering: async (room_id: string) => {
+    const session = await supabase.auth.getSession();
+    const token = session.data.session?.access_token ?? SUPABASE_ANON_KEY;
+
+    const res = await fetch(`${SUPABASE_URL}/functions/v1/room-actions`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ action: "close_guessme_answering", payload: { room_id } }),
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.error ?? "Failed to close answering");
+    }
+    return res.json();
+  },
+
+  // "Errate meine Antwort" only — target-only: atomically ends the
+  // predicting phase and moves the room to 'judging' (see
+  // room-actions/index.ts's close_guessme_predicting). Same
+  // target-authorized shape as closeGuessmeAnswering above.
+  closeGuessmePredicting: async (room_id: string) => {
+    const session = await supabase.auth.getSession();
+    const token = session.data.session?.access_token ?? SUPABASE_ANON_KEY;
+
+    const res = await fetch(`${SUPABASE_URL}/functions/v1/room-actions`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ action: "close_guessme_predicting", payload: { room_id } }),
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.error ?? "Failed to close predicting");
+    }
+    return res.json();
+  },
+
+  // "Errate meine Antwort" only — the calling player's own prediction for
+  // this round (see submit_prediction in supabase/sql/guessme_mode.sql).
+  // Re-calling overwrites the previous prediction, same "change your mind
+  // before judging starts" convention as submitGuesses/submitImpostorVote.
+  submitPrediction: async (room_id: string, round_number: number, text: string): Promise<void> => {
+    const { error } = await supabase.rpc("submit_prediction", {
+      p_room_id: room_id,
+      p_round_number: round_number,
+      p_text: text,
+    });
+    if (error) throw error;
+  },
+
+  // "Errate meine Antwort" only — target-only: atomically ends the judging
+  // phase, applies every hit/miss mark, awards XP (+10 per correct
+  // predictor, +3 per correct prediction to the target), and returns the
+  // reveal data — one row per predictor (see judge_predictions in
+  // supabase/sql/guessme_mode.sql).
+  judgePredictions: async (
+    room_id: string,
+    round_number: number,
+    results: { predictor_id: string; is_correct: boolean }[]
+  ) => {
+    const { data, error } = await supabase.rpc("judge_predictions", {
+      p_room_id: room_id,
+      p_round_number: round_number,
+      p_results: results,
+    });
+    if (error) throw error;
+    return (data ?? []) as {
+      predictor_id: string; predictor_username: string; prediction_text: string; correct: boolean;
+      xp_awarded: number; target_user_id: string; target_username: string; target_answer_id: string | null;
+      target_xp_awarded: number; correct_count: number;
+    }[];
+  },
+
+  // "Errate meine Antwort" only — raw round row (target_user_id +, once
+  // revealed, target_answer_id — see supabase/sql/guessme_mode.sql's RLS,
+  // which keeps target_answer_id null until judge_predictions sets it at
+  // reveal). Used for the waiting screen ("who's answering") at every
+  // phase, and to resolve the target's answer text once phase='scoring'.
+  getGuessmeRound: async (room_id: string, round_number: number) => {
+    const { data, error } = await supabase
+      .from("guessme_rounds")
+      .select("target_user_id, target_answer_id")
+      .eq("room_id", room_id)
+      .eq("round_number", round_number)
+      .maybeSingle();
+    if (error) throw error;
+    return data as { target_user_id: string; target_answer_id: string | null } | null;
+  },
+
+  // "Errate meine Antwort" only — every prediction for a round, joined
+  // with the predictor's username/avatar. RLS
+  // (guessme_predictions_select_own_or_revealed, see
+  // supabase/sql/guessme_mode.sql) only returns the caller's own row
+  // before phase='judging', and every row from 'judging' onward — the
+  // judging screen (target, once phase is already 'judging') and the
+  // reveal screen (everyone) both call this the same way.
+  getGuessmePredictions: async (room_id: string, round_number: number) => {
+    const { data, error } = await supabase
+      .from("guessme_predictions")
+      .select(`
+        predictor_id, prediction_text, is_correct,
+        predictor:predictor_id ( username, avatar_url )
+      `)
+      .eq("room_id", room_id)
+      .eq("round_number", round_number);
+    if (error) throw error;
+    return data ?? [];
+  },
 };
 
 // ── DAILY STATS ──────────────────────────────────────────────
@@ -1719,7 +1846,52 @@ export const admin = {
     const { error } = await supabase.rpc("admin_review_report", { report_id: reportId, action });
     if (error) throw error;
   },
+
+  // "📊 Übersicht" stat grid — see get_admin_stats in
+  // supabase/sql/admin_stats.sql. `as any`/cast — get_admin_stats only
+  // exists once that file has been run and lib/database.types.ts
+  // regenerated (same transitional situation as listQuestions above).
+  // RETURNS TABLE always comes back as an array even for a single row.
+  getAdminStats: async (): Promise<AdminStats | null> => {
+    const { data, error } = await (supabase as any).rpc("get_admin_stats");
+    if (error) throw error;
+    return (data?.[0] as AdminStats) ?? null;
+  },
+
+  // "Neue Registrierungen" list below the stat grid — see
+  // get_recent_signups in supabase/sql/admin_stats.sql.
+  getRecentSignups: async (limit = 20): Promise<RecentSignup[]> => {
+    const { data, error } = await (supabase as any).rpc("get_recent_signups", { p_limit: limit });
+    if (error) throw error;
+    return (data ?? []) as RecentSignup[];
+  },
 };
+
+// "📊 Übersicht" — see get_admin_stats in supabase/sql/admin_stats.sql.
+// answers_today_daily/answers_today_party are split (not one combined
+// count) because a solo daily-question answer and a party-round answer
+// measure very different kinds of engagement.
+export interface AdminStats {
+  total_users: number;
+  new_users_24h: number;
+  new_users_7d: number;
+  active_rooms: number;
+  players_in_rooms: number;
+  answers_today_daily: number;
+  answers_today_party: number;
+  active_users_24h: number;
+}
+
+// See get_recent_signups in supabase/sql/admin_stats.sql.
+export interface RecentSignup {
+  id: string;
+  username: string;
+  avatar_url: string | null;
+  level: number;
+  xp: number;
+  created_at: string;
+  has_answered: boolean;
+}
 
 // ── PUSH TOKENS ──────────────────────────────────────────────
 // See supabase/sql/push_tokens.sql — no server-side sending logic lives

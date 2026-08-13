@@ -68,6 +68,19 @@ export interface Translations {
     // communitySectionTitle).
     discoverSectionTitle: string;
     communitySectionTitle: string;
+    // Question-type pill badge on the daily question card (2026-08 "bring
+    // color back" pass) — distinct, friendlier wording than admin's own
+    // questionTypeLabel/typeX set (that one's editorial-tool phrasing;
+    // this is the user-facing label). Same 8 questions.question_type enum
+    // values (supabase/sql/question_types.sql), mapped 1:1.
+    typeHypothetical: string;
+    typeConfession: string;
+    typeMemory: string;
+    typeDilemma: string;
+    typeHotTake: string;
+    typePrediction: string;
+    typePersuade: string;
+    typeSuperlative: string;
   };
   progress: {
     xpGained: (n: number) => string;
@@ -564,12 +577,95 @@ export interface Translations {
     gameOverTitle: string;
     waitingForHost: string;
   };
+  guessme: {
+    cardTitle: string;
+    cardSubtitle: string;
+    badgeLabel: string;
+    entryTitle: string;
+    entrySub: string;
+    pickCategoryTitle: string;
+    freePlayTitle: string;
+    freePlaySubtitle: string;
+    arenaCardSubtitle: (arenaName: string) => string;
+    orJoin: string;
+    codePlaceholder: string;
+    join: string;
+    invalidCodeTitle: string;
+    invalidCodeMsg: string;
+    wrongModeMsg: string;
+    notLoggedInTitle: string;
+    notLoggedInMsg: string;
+    createFailedTitle: string;
+    createFailedMsg: string;
+    roomCodeLabel: string;
+    shareCode: string;
+    copyCode: string;
+    copiedConfirm: string;
+    shareInvite: string;
+    shareMessage: (code: string) => string;
+    playersReady: (n: number) => string;
+    startGame: string;
+    hostHint: string;
+    // Shown under the disabled Start button whenever the lobby has fewer
+    // than 3 players — see room-actions/index.ts's start_game min-3 check.
+    minPlayersHint: (current: number) => string;
+    leaveLobby: string;
+    roundLabel: (n: number, total: number) => string;
+    placeholder: string;
+    submit: string;
+    // Non-target's waiting screen while the target answers.
+    waitingForTargetLabel: (name: string) => string;
+    yourTurnLabel: string;
+    predictTitle: string;
+    predictSub: (name: string) => string;
+    predictPlaceholder: string;
+    submitPredictionBtn: string;
+    predictionSubmittedWaiting: string;
+    waitingForPredictions: string;
+    startJudgingBtn: string;
+    judgingTitle: string;
+    judgingSub: string;
+    yourAnswerLabel: string;
+    hitLabel: string;
+    missLabel: string;
+    judgingDoneBtn: string;
+    waitingForJudging: string;
+    revealTitle: string;
+    realAnswerLabel: string;
+    correctBadge: string;
+    wrongBadge: string;
+    predictorXpLabel: (xp: number) => string;
+    targetXpLabel: (xp: number) => string;
+    scoreboardTitle: string;
+    continueBtn: string;
+    gameOverTitle: string;
+    waitingForHost: string;
+  };
   admin: {
     title: string;
+    statsTab: string;
     questionsTab: string;
     usersTab: string;
     selfTab: string;
     reportsTab: string;
+    // "📊 Übersicht" — stat-card grid + "Neue Registrierungen" list. See
+    // get_admin_stats/get_recent_signups in supabase/sql/admin_stats.sql.
+    statsSectionTitle: string;
+    refreshBtn: string;
+    statsLoadFailedMsg: string;
+    statTotalUsers: string;
+    statNewUsers24h: string;
+    statNewUsers7d: string;
+    statActiveUsers24h: string;
+    statAnswersToday: string;
+    statAnswersTodayBreakdown: (daily: number, party: number) => string;
+    statActiveRooms: string;
+    statActiveRoomsPlayers: (n: number) => string;
+    signupsTitle: string;
+    signupsEmpty: string;
+    signupsLoadFailedMsg: string;
+    signupAnsweredBadge: string;
+    signupNotAnsweredBadge: string;
     searchQuestionsPlaceholder: string;
     searchByNumberPlaceholder: string;
     numberResultLabel: (n: number) => string;
@@ -858,6 +954,14 @@ export const translations: Record<Lang, Translations> = {
       skipUsedHint: "Heute bereits übersprungen",
       discoverSectionTitle: "Mehr entdecken",
       communitySectionTitle: "Community",
+      typeHypothetical: "Was wäre wenn",
+      typeConfession:   "Geständnis",
+      typeMemory:       "Erinnerung",
+      typeDilemma:      "Zwickmühle",
+      typeHotTake:      "Steile These",
+      typePrediction:   "Vorhersage",
+      typePersuade:     "Überzeuge mich",
+      typeSuperlative:  "Superlativ",
     },
     progress: {
       xpGained:                (n) => `+${n} XP`,
@@ -1309,12 +1413,90 @@ export const translations: Record<Lang, Translations> = {
       gameOverTitle:        "🏁 Spiel beendet",
       waitingForHost:       "Warte auf den Host …",
     },
+    guessme: {
+      cardTitle:                  "🔮 Errate meine Antwort",
+      cardSubtitle:                "Wie gut kennst du mich? Errate, was ich geschrieben habe",
+      badgeLabel:                  "3–8 Spieler",
+      entryTitle:                  "Errate meine Antwort",
+      entrySub:                    "Einer antwortet, alle anderen raten was",
+      pickCategoryTitle:           "Kategorie wählen",
+      freePlayTitle:                "Freies Spiel",
+      freePlaySubtitle:             "Zufällige Fragen aus allen Kategorien",
+      arenaCardSubtitle:            (name) => `Fragen aus dem Bereich ${name}`,
+      orJoin:                       "oder",
+      codePlaceholder:              "6-stelliger Code",
+      join:                         "Los",
+      invalidCodeTitle:             "Ungültiger Code",
+      invalidCodeMsg:               "Bitte gib einen 6-stelligen Code ein.",
+      wrongModeMsg:                 "Das ist kein „Errate meine Antwort“-Raum.",
+      notLoggedInTitle:             "Anmeldung erforderlich",
+      notLoggedInMsg:               "Dieser Modus braucht ein Konto — melde dich an, um mitzuspielen.",
+      createFailedTitle:            "Raum konnte nicht erstellt werden",
+      createFailedMsg:              "Bitte versuche es erneut.",
+      roomCodeLabel:                "Raum-Code",
+      shareCode:                    "Teile diesen Code mit deinen Freunden",
+      copyCode:                     "📋 Code kopieren",
+      copiedConfirm:                "Kopiert!",
+      shareInvite:                  "📤 Teilen",
+      shareMessage:                 (code) => `Spiel mit mir "Errate meine Antwort" bei EFRED! 🔮 Code: ${code} — lade die App und tritt bei: efred.app`,
+      playersReady:                 (n) => `${n} Spieler bereit`,
+      startGame:                    "Spiel starten",
+      hostHint:                     "Nur der Host kann das Spiel starten",
+      minPlayersHint:               (current) => `Mindestens 3 Spieler nötig (aktuell ${current})`,
+      leaveLobby:                   "Lobby verlassen",
+      roundLabel:                   (n, total) => `Runde ${n} von ${total}`,
+      placeholder:                  "Deine Antwort… (max. 80 Zeichen)",
+      submit:                       "Antwort senden",
+      waitingForTargetLabel:        (name) => `${name} schreibt gerade …`,
+      yourTurnLabel:                "Du bist dran! Alle anderen versuchen gleich zu erraten, was du schreibst",
+      predictTitle:                 "Was hat diese Person geschrieben?",
+      predictSub:                   (name) => `Versuch zu erraten, was ${name} geantwortet hat`,
+      predictPlaceholder:           "Deine Vermutung… (max. 80 Zeichen)",
+      submitPredictionBtn:          "Vermutung abschicken",
+      predictionSubmittedWaiting:   "Warte auf die anderen Spieler …",
+      waitingForPredictions:        "Warte auf die Vermutungen der anderen …",
+      startJudgingBtn:              "🔍 Bewertung starten",
+      judgingTitle:                 "Wer lag richtig?",
+      judgingSub:                   "Tippe jede Vermutung an, um sie als richtig oder falsch zu markieren",
+      yourAnswerLabel:              "Deine Antwort",
+      hitLabel:                     "Richtig",
+      missLabel:                    "Falsch",
+      judgingDoneBtn:               "Fertig",
+      waitingForJudging:            "Die Zielperson bewertet gerade die Vermutungen …",
+      revealTitle:                  "Auflösung",
+      realAnswerLabel:              "Die echte Antwort",
+      correctBadge:                 "✓ richtig geraten",
+      wrongBadge:                   "✗ falsch geraten",
+      predictorXpLabel:             (xp) => `+${xp} XP`,
+      targetXpLabel:                (xp) => `+${xp} XP`,
+      scoreboardTitle:              "🏆 Bestenliste",
+      continueBtn:                  "Neue Runde",
+      gameOverTitle:                "🏁 Spiel beendet",
+      waitingForHost:               "Warte auf den Host …",
+    },
     admin: {
       title:                       "Admin",
+      statsTab:                    "📊 Übersicht",
       questionsTab:                "Alle Fragen",
       usersTab:                    "Nutzer-Suche",
       selfTab:                     "Meine Antworten",
       reportsTab:                  "Meldungen",
+      statsSectionTitle:           "Übersicht",
+      refreshBtn:                  "Aktualisieren",
+      statsLoadFailedMsg:          "Statistiken konnten nicht geladen werden.",
+      statTotalUsers:              "Registrierte Nutzer",
+      statNewUsers24h:             "Neu (24 Std.)",
+      statNewUsers7d:              "Neu (7 Tage)",
+      statActiveUsers24h:          "Aktiv (24 Std.)",
+      statAnswersToday:            "Antworten heute",
+      statAnswersTodayBreakdown:   (daily, party) => `${daily} Alltag · ${party} Party`,
+      statActiveRooms:             "Aktive Räume",
+      statActiveRoomsPlayers:      (n) => `${n} Spieler`,
+      signupsTitle:                "🆕 Neue Registrierungen",
+      signupsEmpty:                "Noch keine Registrierungen.",
+      signupsLoadFailedMsg:        "Registrierungen konnten nicht geladen werden.",
+      signupAnsweredBadge:         "Hat geantwortet",
+      signupNotAnsweredBadge:      "Noch keine Antwort",
       searchQuestionsPlaceholder:  "Fragen durchsuchen…",
       searchByNumberPlaceholder:   "# suchen",
       numberResultLabel:           (n) => `Gefunden: #${n}`,
@@ -1589,6 +1771,14 @@ export const translations: Record<Lang, Translations> = {
       skipUsedHint: "لقد استخدمت التخطي اليوم بالفعل",
       discoverSectionTitle: "اكتشف المزيد",
       communitySectionTitle: "المجتمع",
+      typeHypothetical: "ماذا لو",
+      typeConfession:   "اعتراف",
+      typeMemory:       "ذكرى",
+      typeDilemma:      "مأزق",
+      typeHotTake:      "رأي جريء",
+      typePrediction:   "توقع",
+      typePersuade:     "أقنعني",
+      typeSuperlative:  "الأعظم",
     },
     progress: {
       xpGained:                (n) => `+${n} نقطة خبرة`,
@@ -2040,12 +2230,90 @@ export const translations: Record<Lang, Translations> = {
       gameOverTitle:        "🏁 اللعبة خلصت",
       waitingForHost:       "بنستنى الهوست …",
     },
+    guessme: {
+      cardTitle:                    "🔮 خمّن إجابتي",
+      cardSubtitle:                  "عارفني قد إيه؟ خمّن اللي كتبته",
+      badgeLabel:                    "3–8 لاعبين",
+      entryTitle:                    "خمّن إجابتي",
+      entrySub:                      "واحد بيجاوب، والباقي بيخمّنوا هو كتب إيه",
+      pickCategoryTitle:             "اختار الفئة",
+      freePlayTitle:                  "لعب حر",
+      freePlaySubtitle:               "أسئلة عشوائية من كل الفئات",
+      arenaCardSubtitle:              (name) => `أسئلة من ${name}`,
+      orJoin:                         "أو",
+      codePlaceholder:                "كود من 6 أحرف",
+      join:                           "انضم",
+      invalidCodeTitle:               "كود غير صحيح",
+      invalidCodeMsg:                 "من فضلك اكتب كود من 6 أحرف.",
+      wrongModeMsg:                   "دي مش أوضة „خمّن إجابتي“.",
+      notLoggedInTitle:               "لازم تسجل دخول",
+      notLoggedInMsg:                 "الوضع ده محتاج حساب — سجل دخولك عشان تلعب.",
+      createFailedTitle:              "معرفناش نعمل الأوضة",
+      createFailedMsg:                "حاول تاني.",
+      roomCodeLabel:                  "كود الأوضة",
+      shareCode:                      "شارك الكود ده مع أصحابك",
+      copyCode:                       "📋 انسخ الكود",
+      copiedConfirm:                  "اتنسخ!",
+      shareInvite:                    "📤 شارك",
+      shareMessage:                   (code) => `العب معايا "خمّن إجابتي" في EFRED! 🔮 الكود: ${code} — نزّل التطبيق وانضم: efred.app`,
+      playersReady:                   (n) => `${n} لاعب جاهز`,
+      startGame:                      "ابدأ اللعبة",
+      hostHint:                       "الهوست بس هو اللي يقدر يبدأ اللعبة",
+      minPlayersHint:                 (current) => `لازم 3 لاعبين على الأقل (دلوقتي ${current})`,
+      leaveLobby:                     "اخرج من الأوضة",
+      roundLabel:                     (n, total) => `جولة ${n} من ${total}`,
+      placeholder:                    "إجابتك… (حد أقصى 80 حرف)",
+      submit:                         "ابعت الإجابة",
+      waitingForTargetLabel:          (name) => `${name} بيكتب دلوقتي …`,
+      yourTurnLabel:                  "دورك! الباقي هيحاولوا يخمّنوا هتكتب إيه",
+      predictTitle:                   "الشخص ده كتب إيه في رأيك؟",
+      predictSub:                     (name) => `حاول تخمّن ${name} جاوب بإيه`,
+      predictPlaceholder:             "تخمينك… (حد أقصى 80 حرف)",
+      submitPredictionBtn:            "ابعت التخمين",
+      predictionSubmittedWaiting:     "بنستنى باقي اللاعبين …",
+      waitingForPredictions:          "بنستنى تخمينات الباقي …",
+      startJudgingBtn:                "🔍 ابدأ التقييم",
+      judgingTitle:                   "مين كان صح؟",
+      judgingSub:                     "دوس على كل تخمين عشان تحدد صح ولا غلط",
+      yourAnswerLabel:                "إجابتك",
+      hitLabel:                       "صح",
+      missLabel:                      "غلط",
+      judgingDoneBtn:                 "خلصت",
+      waitingForJudging:              "الشخص المستهدف بيقيّم التخمينات دلوقتي …",
+      revealTitle:                    "الحل",
+      realAnswerLabel:                "الإجابة الحقيقية",
+      correctBadge:                   "✓ خمّن صح",
+      wrongBadge:                     "✗ خمّن غلط",
+      predictorXpLabel:               (xp) => `+${xp} XP`,
+      targetXpLabel:                  (xp) => `+${xp} XP`,
+      scoreboardTitle:                "🏆 لوحة النتائج",
+      continueBtn:                    "جولة جديدة",
+      gameOverTitle:                  "🏁 اللعبة خلصت",
+      waitingForHost:                 "بنستنى الهوست …",
+    },
     admin: {
       title:                       "الإدارة",
+      statsTab:                    "📊 نظرة عامة",
       questionsTab:                "كل الأسئلة",
       usersTab:                    "بحث عن مستخدم",
       selfTab:                     "إجاباتي",
       reportsTab:                  "البلاغات",
+      statsSectionTitle:           "نظرة عامة",
+      refreshBtn:                  "تحديث",
+      statsLoadFailedMsg:          "تعذر تحميل الإحصائيات.",
+      statTotalUsers:              "المستخدمون المسجلون",
+      statNewUsers24h:             "جدد (24 ساعة)",
+      statNewUsers7d:              "جدد (7 أيام)",
+      statActiveUsers24h:          "نشطون (24 ساعة)",
+      statAnswersToday:            "إجابات اليوم",
+      statAnswersTodayBreakdown:   (daily, party) => `${daily} يومي · ${party} بارتي`,
+      statActiveRooms:             "غرف نشطة",
+      statActiveRoomsPlayers:      (n) => `${n} لاعب`,
+      signupsTitle:                "🆕 تسجيلات جديدة",
+      signupsEmpty:                "لا توجد تسجيلات بعد.",
+      signupsLoadFailedMsg:        "تعذر تحميل التسجيلات.",
+      signupAnsweredBadge:         "أجاب بالفعل",
+      signupNotAnsweredBadge:      "لسه ما جاوبش",
       searchQuestionsPlaceholder:  "ابحث في الأسئلة…",
       searchByNumberPlaceholder:   "ابحث برقم #",
       numberResultLabel:           (n) => `لقيناها: #${n}`,
@@ -2320,6 +2588,14 @@ export const translations: Record<Lang, Translations> = {
       skipUsedHint: "Already skipped today",
       discoverSectionTitle: "Discover more",
       communitySectionTitle: "Community",
+      typeHypothetical: "What If",
+      typeConfession:   "Confession",
+      typeMemory:       "Memory",
+      typeDilemma:      "Tough Call",
+      typeHotTake:      "Hot Take",
+      typePrediction:   "Prediction",
+      typePersuade:     "Convince Me",
+      typeSuperlative:  "Superlative",
     },
     progress: {
       xpGained:                (n) => `+${n} XP`,
@@ -2771,12 +3047,90 @@ export const translations: Record<Lang, Translations> = {
       gameOverTitle:        "🏁 Game over",
       waitingForHost:       "Waiting for the host …",
     },
+    guessme: {
+      cardTitle:                    "🔮 Guess My Answer",
+      cardSubtitle:                  "How well do you know me? Guess what I wrote",
+      badgeLabel:                    "3–8 players",
+      entryTitle:                    "Guess My Answer",
+      entrySub:                      "One player answers, everyone else guesses what",
+      pickCategoryTitle:             "Pick a category",
+      freePlayTitle:                  "Free Play",
+      freePlaySubtitle:               "Random questions from every category",
+      arenaCardSubtitle:              (name) => `Questions from ${name}`,
+      orJoin:                         "or",
+      codePlaceholder:                "6-digit code",
+      join:                           "Go",
+      invalidCodeTitle:               "Invalid code",
+      invalidCodeMsg:                 "Please enter a 6-digit code.",
+      wrongModeMsg:                   "That's not a \"Guess My Answer\" room.",
+      notLoggedInTitle:               "Sign-in required",
+      notLoggedInMsg:                 "This mode requires an account — sign in to play.",
+      createFailedTitle:              "Couldn't create the room",
+      createFailedMsg:                "Please try again.",
+      roomCodeLabel:                  "Room code",
+      shareCode:                      "Share this code with your friends",
+      copyCode:                       "📋 Copy code",
+      copiedConfirm:                  "Copied!",
+      shareInvite:                    "📤 Share",
+      shareMessage:                   (code) => `Play "Guess My Answer" with me on EFRED! 🔮 Code: ${code} — download the app and join: efred.app`,
+      playersReady:                   (n) => `${n} players ready`,
+      startGame:                      "Start game",
+      hostHint:                       "Only the host can start the game",
+      minPlayersHint:                 (current) => `Need at least 3 players (currently ${current})`,
+      leaveLobby:                     "Leave lobby",
+      roundLabel:                     (n, total) => `Round ${n} of ${total}`,
+      placeholder:                    "Your answer… (max. 80 characters)",
+      submit:                         "Submit answer",
+      waitingForTargetLabel:          (name) => `${name} is writing …`,
+      yourTurnLabel:                  "Your turn! Everyone else will try to guess what you write",
+      predictTitle:                   "What do you think they wrote?",
+      predictSub:                     (name) => `Try to guess what ${name} answered`,
+      predictPlaceholder:             "Your guess… (max. 80 characters)",
+      submitPredictionBtn:            "Submit guess",
+      predictionSubmittedWaiting:     "Waiting for other players …",
+      waitingForPredictions:          "Waiting for everyone's guesses …",
+      startJudgingBtn:                "🔍 Start judging",
+      judgingTitle:                   "Who got it right?",
+      judgingSub:                     "Tap each guess to mark it hit or miss",
+      yourAnswerLabel:                "Your answer",
+      hitLabel:                       "Hit",
+      missLabel:                      "Miss",
+      judgingDoneBtn:                 "Done",
+      waitingForJudging:              "The target is judging the guesses …",
+      revealTitle:                    "Reveal",
+      realAnswerLabel:                "The real answer",
+      correctBadge:                   "✓ guessed right",
+      wrongBadge:                     "✗ guessed wrong",
+      predictorXpLabel:               (xp) => `+${xp} XP`,
+      targetXpLabel:                  (xp) => `+${xp} XP`,
+      scoreboardTitle:                "🏆 Scoreboard",
+      continueBtn:                    "New round",
+      gameOverTitle:                  "🏁 Game over",
+      waitingForHost:                 "Waiting for the host …",
+    },
     admin: {
       title:                       "Admin",
+      statsTab:                    "📊 Overview",
       questionsTab:                "All Questions",
       usersTab:                    "User Search",
       selfTab:                     "My Answers",
       reportsTab:                  "Reports",
+      statsSectionTitle:           "Overview",
+      refreshBtn:                  "Refresh",
+      statsLoadFailedMsg:          "Couldn't load stats.",
+      statTotalUsers:              "Registered users",
+      statNewUsers24h:             "New (24h)",
+      statNewUsers7d:              "New (7d)",
+      statActiveUsers24h:          "Active (24h)",
+      statAnswersToday:            "Answers today",
+      statAnswersTodayBreakdown:   (daily, party) => `${daily} daily · ${party} party`,
+      statActiveRooms:             "Active rooms",
+      statActiveRoomsPlayers:      (n) => `${n} players`,
+      signupsTitle:                "🆕 New Signups",
+      signupsEmpty:                "No signups yet.",
+      signupsLoadFailedMsg:        "Couldn't load signups.",
+      signupAnsweredBadge:         "Has answered",
+      signupNotAnsweredBadge:      "No answer yet",
       searchQuestionsPlaceholder:  "Search questions…",
       searchByNumberPlaceholder:   "Search by #",
       numberResultLabel:           (n) => `Found: #${n}`,

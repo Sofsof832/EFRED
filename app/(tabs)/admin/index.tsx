@@ -11,20 +11,23 @@ import {
   Platform,
   Modal,
   Switch,
+  RefreshControl,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { LinearGradient } from "expo-linear-gradient";
 import { Colors, CoupleColors, Spacing, Typography, BorderRadius, type StyleKey } from "../../../constants/design";
 import { useLangStore, useAuthStore, useProgressStore, type User } from "../../../store";
 import { translations } from "../../../lib/i18n";
 import { flexRow } from "../../../lib/rtl";
-import { social, admin, auth, submissions as submissionsApi, type PendingSubmission, type PendingReport } from "../../../lib/supabase";
+import { social, admin, auth, submissions as submissionsApi, type PendingSubmission, type PendingReport, type AdminStats, type RecentSignup } from "../../../lib/supabase";
 import { Avatar } from "../../../components/Avatar";
 import { Companion, CompanionEgg } from "../../../components/Companion";
 import { companionForStyle, stageForStyleCount } from "../../../lib/companions";
 import { ARENAS } from "../../../lib/arenas";
 import { showAlert, confirmAlert } from "../../../lib/alert";
+import { SectionHeaderLine } from "../../../components/SectionHeaderLine";
 
-type Section = "questions" | "users" | "self" | "reports";
+type Section = "stats" | "questions" | "users" | "self" | "reports";
 
 // Shared by every question shape the inline editor can open — the "Alle
 // Fragen" list rows (AdminQuestion) and the "Tagesfrage" card
@@ -65,6 +68,18 @@ interface DailyQuestion extends EditableQuestion {
 // so this must match however that's compared there.
 function todayStr(): string {
   return new Date().toISOString().split("T")[0];
+}
+
+// "vor 3 Std." on a signup row — same tiering as app/notifications.tsx's
+// own formatRelativeTime, reusing that screen's notificationCenter labels
+// (already localized DE/AR/EN) instead of duplicating them under `admin`.
+function formatRelativeTime(dateStr: string, tc: typeof translations.DE.notificationCenter): string {
+  const minutes = Math.floor((Date.now() - new Date(dateStr).getTime()) / 60000);
+  if (minutes < 1) return tc.justNowLabel;
+  if (minutes < 60) return tc.minutesAgoLabel(minutes);
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return tc.hoursAgoLabel(hours);
+  return tc.daysAgoLabel(Math.floor(hours / 24));
 }
 
 const DAILY_SLOTS = [1, 2, 3] as const;
@@ -139,7 +154,59 @@ export default function AdminScreen() {
   const clearAnsweredQuestionIds = useAuthStore((s) => s.clearAnsweredQuestionIds);
   const removeAnsweredQuestionIds = useAuthStore((s) => s.removeAnsweredQuestionIds);
 
-  const [section, setSection] = useState<Section>("questions");
+  const [section, setSection] = useState<Section>("stats");
+
+  // ── 📊 Übersicht (stat grid + recent signups) ────────────────
+  // Loaded on mount regardless of which tab is active, same as
+  // Vorschläge/Meldungen below — this is the default landing view, so it
+  // shouldn't wait on a tab switch to fetch anything.
+  const [statsData, setStatsData] = useState<AdminStats | null>(null);
+  const [statsLoading, setStatsLoading] = useState(true);
+  const [signups, setSignups] = useState<RecentSignup[]>([]);
+  const [signupsLoading, setSignupsLoading] = useState(true);
+  const [refreshingOverview, setRefreshingOverview] = useState(false);
+
+  const loadStats = async () => {
+    try {
+      const row = await admin.getAdminStats();
+      setStatsData(row);
+    } catch (err) {
+      // Most likely cause: supabase/sql/admin_stats.sql hasn't been run
+      // yet against this DB — logged so that's diagnosable from the
+      // console instead of just the generic failure text on screen.
+      console.error("[Admin] getAdminStats failed:", err);
+      setStatsData(null);
+    }
+  };
+
+  const loadSignups = async () => {
+    try {
+      const rows = await admin.getRecentSignups(20);
+      setSignups(rows);
+    } catch (err) {
+      console.error("[Admin] getRecentSignups failed:", err);
+      setSignups([]);
+    }
+  };
+
+  useEffect(() => {
+    (async () => {
+      setStatsLoading(true);
+      await loadStats();
+      setStatsLoading(false);
+    })();
+    (async () => {
+      setSignupsLoading(true);
+      await loadSignups();
+      setSignupsLoading(false);
+    })();
+  }, []);
+
+  const handleRefreshOverview = async () => {
+    setRefreshingOverview(true);
+    await Promise.all([loadStats(), loadSignups()]);
+    setRefreshingOverview(false);
+  };
 
   // ── Tagesfragen (3 daily slots) ──────────────────────────────
   // Indexed by slot - 1 (slot 1 -> index 0, etc.); null means the admin
@@ -1092,12 +1159,23 @@ export default function AdminScreen() {
         contentContainerStyle={[styles.content, { paddingTop: insets.top + 12, paddingBottom: insets.bottom + 40 }]}
         showsVerticalScrollIndicator={false}
         keyboardShouldPersistTaps="handled"
+        refreshControl={
+          section === "stats"
+            ? <RefreshControl refreshing={refreshingOverview} onRefresh={handleRefreshOverview} tintColor={Colors.accent} />
+            : undefined
+        }
       >
         <Text style={[styles.title, isRtl && styles.rtl]}>🛡️ {t.admin.title}</Text>
 
-        {/* Segmented control */}
-        <View style={[styles.segmentPill, flexRow(isRtl)]}>
-          {(["questions", "users", "self", "reports"] as Section[]).map((s) => (
+        {/* Segmented control — horizontally scrollable, not flex-equal-width:
+            going from 4 to 5 tabs (adding "stats") would otherwise clip
+            "📊 Übersicht"/"Meine Antworten" on narrow screens. */}
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={[styles.segmentPill, flexRow(isRtl)]}
+        >
+          {(["stats", "questions", "users", "self", "reports"] as Section[]).map((s) => (
             <TouchableOpacity
               key={s}
               onPress={() => setSection(s)}
@@ -1105,7 +1183,8 @@ export default function AdminScreen() {
               activeOpacity={0.75}
             >
               <Text style={[styles.segmentTxt, section === s && styles.segmentTxtOn]} numberOfLines={1}>
-                {s === "questions" ? t.admin.questionsTab
+                {s === "stats" ? t.admin.statsTab
+                  : s === "questions" ? t.admin.questionsTab
                   : s === "users" ? t.admin.usersTab
                   : s === "self" ? t.admin.selfTab
                   : t.admin.reportsTab}
@@ -1117,7 +1196,100 @@ export default function AdminScreen() {
               )}
             </TouchableOpacity>
           ))}
-        </View>
+        </ScrollView>
+
+        {/* ── 📊 Übersicht ── */}
+        {section === "stats" && (
+          <View>
+            <View style={[styles.overviewHeaderRow, flexRow(isRtl)]}>
+              <SectionHeaderLine emoji="📊" label={t.admin.statsSectionTitle} color={Colors.purple} isRtl={isRtl} style={styles.overviewHeaderLine} />
+              <TouchableOpacity
+                style={styles.overviewRefreshBtn}
+                onPress={handleRefreshOverview}
+                disabled={refreshingOverview}
+                activeOpacity={0.8}
+              >
+                {refreshingOverview
+                  ? <ActivityIndicator size="small" color={Colors.accent} />
+                  : <Text style={styles.overviewRefreshBtnTxt}>🔄 {t.admin.refreshBtn}</Text>}
+              </TouchableOpacity>
+            </View>
+
+            {statsLoading ? (
+              <ActivityIndicator size="small" color={Colors.accent} style={styles.spinner} />
+            ) : !statsData ? (
+              <Text style={[styles.emptyTxt, isRtl && styles.rtl]}>{t.admin.statsLoadFailedMsg}</Text>
+            ) : (
+              <View style={[styles.overviewGrid, flexRow(isRtl)]}>
+                {([
+                  { icon: "👥", value: statsData.total_users, label: t.admin.statTotalUsers, color: Colors.purple },
+                  { icon: "🆕", value: statsData.new_users_24h, label: t.admin.statNewUsers24h, color: Colors.green },
+                  { icon: "📈", value: statsData.new_users_7d, label: t.admin.statNewUsers7d, color: Colors.teal },
+                  { icon: "🔥", value: statsData.active_users_24h, label: t.admin.statActiveUsers24h, color: Colors.blue },
+                  {
+                    icon: "✍️",
+                    value: statsData.answers_today_daily + statsData.answers_today_party,
+                    label: t.admin.statAnswersToday,
+                    color: Colors.amber,
+                    sub: t.admin.statAnswersTodayBreakdown(statsData.answers_today_daily, statsData.answers_today_party),
+                  },
+                  {
+                    icon: "🎉",
+                    value: statsData.active_rooms,
+                    label: t.admin.statActiveRooms,
+                    color: Colors.pink,
+                    sub: t.admin.statActiveRoomsPlayers(statsData.players_in_rooms),
+                  },
+                ] as const).map((card, i) => (
+                  <LinearGradient
+                    key={i}
+                    colors={[card.color + "33", Colors.surfaceHigh]}
+                    start={{ x: 0, y: 0 }}
+                    end={{ x: 1, y: 1 }}
+                    style={[styles.overviewCard, { borderColor: card.color + "55" }]}
+                  >
+                    <Text style={styles.overviewCardIcon}>{card.icon}</Text>
+                    <Text style={[styles.overviewCardVal, { color: card.color }]}>{card.value}</Text>
+                    <Text style={[styles.overviewCardLabel, isRtl && styles.rtl]}>{card.label}</Text>
+                    {"sub" in card && card.sub && (
+                      <Text style={[styles.overviewCardSub, isRtl && styles.rtl]} numberOfLines={1}>{card.sub}</Text>
+                    )}
+                  </LinearGradient>
+                ))}
+              </View>
+            )}
+
+            <SectionHeaderLine emoji="🆕" label={t.admin.signupsTitle} color={Colors.green} isRtl={isRtl} style={styles.overviewHeaderLine} />
+
+            {signupsLoading ? (
+              <ActivityIndicator size="small" color={Colors.accent} style={styles.spinner} />
+            ) : signups.length === 0 ? (
+              <Text style={[styles.emptyTxt, isRtl && styles.rtl]}>{t.admin.signupsEmpty}</Text>
+            ) : (
+              <View style={styles.list}>
+                {signups.map((u) => (
+                  <View key={u.id} style={[styles.signupRow, flexRow(isRtl)]}>
+                    <Avatar uri={u.avatar_url} label={u.username} size={36} />
+                    <View style={styles.signupMeta}>
+                      <View style={[styles.signupTopRow, flexRow(isRtl)]}>
+                        <Text style={[styles.username, styles.signupUsernameTxt]} numberOfLines={1}>@{u.username}</Text>
+                        <Text style={styles.signupTime}>{formatRelativeTime(u.created_at, t.notificationCenter)}</Text>
+                      </View>
+                      <View style={[styles.signupBottomRow, flexRow(isRtl)]}>
+                        <Text style={styles.signupLevelTxt}>{t.share.levelBadge(u.level)}</Text>
+                        <View style={[styles.signupBadge, u.has_answered ? styles.signupBadgeAnswered : styles.signupBadgeUnanswered]}>
+                          <Text style={[styles.signupBadgeTxt, u.has_answered ? styles.signupBadgeTxtAnswered : styles.signupBadgeTxtUnanswered]}>
+                            {u.has_answered ? t.admin.signupAnsweredBadge : t.admin.signupNotAnsweredBadge}
+                          </Text>
+                        </View>
+                      </View>
+                    </View>
+                  </View>
+                ))}
+              </View>
+            )}
+          </View>
+        )}
 
         {/* ── Alle Fragen ── */}
         {section === "questions" && (
@@ -1810,7 +1982,7 @@ const styles = StyleSheet.create({
     padding: 4,
     gap: 4,
   },
-  segmentBtn: { flex: 1, paddingVertical: 8, borderRadius: BorderRadius.full, alignItems: "center", position: "relative" },
+  segmentBtn: { paddingVertical: 8, paddingHorizontal: Spacing.md, borderRadius: BorderRadius.full, alignItems: "center", position: "relative" },
   segmentBtnOn: { backgroundColor: Colors.accent },
   segmentTxt: { ...Typography.caption, fontWeight: "700", color: Colors.muted },
   segmentTxtOn: { color: "#fff" },
@@ -1820,6 +1992,44 @@ const styles = StyleSheet.create({
   },
   tabBadgeRtl: { right: undefined, left: -4 },
   tabBadgeTxt: { fontSize: 10, fontWeight: "800", color: "#fff" },
+
+  overviewHeaderRow: { alignItems: "center", justifyContent: "space-between", gap: Spacing.sm, marginBottom: Spacing.sm },
+  overviewHeaderLine: { flex: 1, marginBottom: 0 },
+  overviewRefreshBtn: {
+    backgroundColor: Colors.accentDim, borderRadius: BorderRadius.full,
+    borderWidth: 1, borderColor: Colors.accent + "55",
+    paddingHorizontal: Spacing.sm, paddingVertical: 6, minWidth: 40, alignItems: "center", justifyContent: "center",
+  },
+  overviewRefreshBtnTxt: { ...Typography.label, color: Colors.accent, fontWeight: "700" },
+
+  overviewGrid: { flexWrap: "wrap", gap: Spacing.sm, marginBottom: Spacing.lg },
+  overviewCard: {
+    flexBasis: "47%", flexGrow: 1,
+    borderRadius: BorderRadius.lg, borderWidth: 1,
+    padding: Spacing.sm, gap: 2,
+  },
+  overviewCardIcon: { fontSize: 16 },
+  overviewCardVal: { ...Typography.h1, fontSize: 26 },
+  overviewCardLabel: { ...Typography.label, color: Colors.sub, fontWeight: "700" },
+  overviewCardSub: { ...Typography.label, color: Colors.muted, marginTop: 1 },
+
+  signupRow: {
+    alignItems: "center", gap: Spacing.sm,
+    backgroundColor: Colors.surface, borderRadius: BorderRadius.lg,
+    borderWidth: 1, borderColor: Colors.border, padding: Spacing.sm,
+  },
+  signupMeta: { flex: 1, gap: 3 },
+  signupTopRow: { alignItems: "center", justifyContent: "space-between", gap: Spacing.xs },
+  signupUsernameTxt: { flex: 1 },
+  signupTime: { ...Typography.label, color: Colors.muted },
+  signupBottomRow: { alignItems: "center", gap: Spacing.xs },
+  signupLevelTxt: { ...Typography.label, color: Colors.sub, fontWeight: "600" },
+  signupBadge: { borderRadius: BorderRadius.sm, paddingHorizontal: 8, paddingVertical: 2, borderWidth: 1 },
+  signupBadgeAnswered: { backgroundColor: Colors.green + "22", borderColor: Colors.green },
+  signupBadgeUnanswered: { backgroundColor: Colors.surfaceHigh, borderColor: Colors.border },
+  signupBadgeTxt: { ...Typography.label, fontWeight: "700" },
+  signupBadgeTxtAnswered: { color: Colors.green },
+  signupBadgeTxtUnanswered: { color: Colors.muted },
 
   dailyCard: {
     backgroundColor: Colors.accentDim,
