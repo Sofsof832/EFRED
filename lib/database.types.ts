@@ -492,6 +492,104 @@ export type Database = {
           },
         ]
       }
+      impostor_rounds: {
+        Row: {
+          created_at: string
+          id: string
+          impostor_user_id: string
+          pair_id: string
+          room_id: string
+          round_number: number
+        }
+        Insert: {
+          created_at?: string
+          id?: string
+          impostor_user_id: string
+          pair_id: string
+          room_id: string
+          round_number: number
+        }
+        Update: {
+          created_at?: string
+          id?: string
+          impostor_user_id?: string
+          pair_id?: string
+          room_id?: string
+          round_number?: number
+        }
+        Relationships: [
+          {
+            foreignKeyName: "impostor_rounds_impostor_user_id_fkey"
+            columns: ["impostor_user_id"]
+            isOneToOne: false
+            referencedRelation: "users"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "impostor_rounds_pair_id_fkey"
+            columns: ["pair_id"]
+            isOneToOne: false
+            referencedRelation: "question_pairs"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "impostor_rounds_room_id_fkey"
+            columns: ["room_id"]
+            isOneToOne: false
+            referencedRelation: "rooms"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      impostor_votes: {
+        Row: {
+          created_at: string
+          id: string
+          room_id: string
+          round_number: number
+          suspected_user_id: string
+          voter_id: string
+        }
+        Insert: {
+          created_at?: string
+          id?: string
+          room_id: string
+          round_number: number
+          suspected_user_id: string
+          voter_id: string
+        }
+        Update: {
+          created_at?: string
+          id?: string
+          room_id?: string
+          round_number?: number
+          suspected_user_id?: string
+          voter_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "impostor_votes_room_id_fkey"
+            columns: ["room_id"]
+            isOneToOne: false
+            referencedRelation: "rooms"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "impostor_votes_suspected_user_id_fkey"
+            columns: ["suspected_user_id"]
+            isOneToOne: false
+            referencedRelation: "users"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "impostor_votes_voter_id_fkey"
+            columns: ["voter_id"]
+            isOneToOne: false
+            referencedRelation: "users"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       journey_answers: {
         Row: {
           answer_text: string
@@ -779,6 +877,51 @@ export type Database = {
             columns: ["user_id"]
             isOneToOne: false
             referencedRelation: "users"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      question_pairs: {
+        Row: {
+          category: string | null
+          created_at: string
+          difficulty: string
+          id: string
+          is_active: boolean
+          question_a_id: string
+          question_b_id: string
+        }
+        Insert: {
+          category?: string | null
+          created_at?: string
+          difficulty?: string
+          id?: string
+          is_active?: boolean
+          question_a_id: string
+          question_b_id: string
+        }
+        Update: {
+          category?: string | null
+          created_at?: string
+          difficulty?: string
+          id?: string
+          is_active?: boolean
+          question_a_id?: string
+          question_b_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "question_pairs_question_a_id_fkey"
+            columns: ["question_a_id"]
+            isOneToOne: false
+            referencedRelation: "questions"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "question_pairs_question_b_id_fkey"
+            columns: ["question_b_id"]
+            isOneToOne: false
+            referencedRelation: "questions"
             referencedColumns: ["id"]
           },
         ]
@@ -1545,6 +1688,23 @@ export type Database = {
           xp_awarded: number
         }[]
       }
+      close_impostor_round: {
+        Args: { p_room_id: string; p_round_number: number }
+        Returns: {
+          correct: boolean | null
+          impostor_user_id: string
+          is_impostor: boolean
+          pair_id: string
+          question_a_id: string
+          question_b_id: string
+          total_players: number
+          user_id: string
+          username: string
+          voted_for_user_id: string | null
+          votes_against_impostor: number
+          xp_awarded: number
+        }[]
+      }
       couple_love_answer: {
         Args: { p_question_id: string; p_room_id: string; p_user_id: string }
         Returns: {
@@ -1676,6 +1836,15 @@ export type Database = {
           total_xp: number
         }[]
       }
+      get_my_question: {
+        Args: { p_room_id: string; p_round_number: number }
+        Returns: {
+          question_id: string
+          text_ar: string
+          text_de: string
+          text_en: string
+        }[]
+      }
       get_my_time_capsule_entries: {
         Args: never
         Returns: {
@@ -1776,6 +1945,16 @@ export type Database = {
           isSetofReturn: true
         }
       }
+      get_round_answers: {
+        Args: { p_room_id: string; p_round_number: number }
+        Returns: {
+          answer_id: string
+          avatar_url: string | null
+          text: string
+          user_id: string
+          username: string
+        }[]
+      }
       get_style_counts: {
         Args: { p_user_id: string }
         Returns: {
@@ -1852,8 +2031,16 @@ export type Database = {
       }
       show_limit: { Args: never; Returns: number }
       show_trgm: { Args: { "": string }; Returns: string[] }
+      start_impostor_round: {
+        Args: { p_room_id: string; p_round_number: number }
+        Returns: undefined
+      }
       submit_guesses: {
         Args: { p_guesses: Json; p_room_id: string; p_round_number: number }
+        Returns: undefined
+      }
+      submit_impostor_vote: {
+        Args: { p_room_id: string; p_round_number: number; p_suspected_user_id: string }
         Returns: undefined
       }
       submit_journey_answer: {
@@ -1910,6 +2097,7 @@ export type Database = {
         | "live_event"
         | "couple"
         | "whosaidit"
+        | "impostor"
       language_code: "de" | "ar" | "en"
       question_tier: "junior" | "standard" | "adult"
       report_reason:
@@ -2047,7 +2235,7 @@ export const Constants = {
   public: {
     Enums: {
       answer_style: ["funny", "honest", "brave", "empathy"],
-      game_mode: ["solo", "party", "duel", "live_event", "couple", "whosaidit"],
+      game_mode: ["solo", "party", "duel", "live_event", "couple", "whosaidit", "impostor"],
       language_code: ["de", "ar", "en"],
       question_tier: ["junior", "standard", "adult"],
       report_reason: [

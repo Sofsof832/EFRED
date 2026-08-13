@@ -117,6 +117,12 @@ const COUPLE_EMOJI = "💜"; // matches the emoji already embedded in t.couple.c
 const WHOSAIDIT_CARD_COLOR = "#5DCAA5";
 const WHOSAIDIT_EMOJI = "🕵️"; // matches the emoji already embedded in t.whosaidit.cardTitle
 
+// "Der Hochstapler" — hidden-role deduction Party variant, own screen
+// (app/(tabs)/play/impostor.tsx), same navigation-card pattern as
+// whosaidit above (own answering->accusing->reveal phase machine).
+const IMPOSTOR_CARD_COLOR = "#C4453F";
+const IMPOSTOR_EMOJI = "🎭"; // matches the emoji already embedded in t.impostor.cardTitle
+
 // Entry-phase mode cards' background: a subtle diagonal tint of the mode's
 // own color fading into the screen bg, not the old bright 2-color gradient.
 function entryCardGradient(color: string): [string, string] {
@@ -1629,6 +1635,35 @@ export default function PartyScreen() {
                       </View>
                       <View style={[styles.entryModeCardBadge, { backgroundColor: WHOSAIDIT_CARD_COLOR + "26", alignSelf: isRtl ? "flex-end" : "flex-start" }]}>
                         <Text style={[styles.entryModeCardBadgeTxt, { color: WHOSAIDIT_CARD_COLOR }]}>{t.whosaidit.badgeLabel}</Text>
+                      </View>
+                    </LinearGradient>
+                  </TouchableOpacity>
+
+                  {/* "Der Hochstapler" — 6th card, same straight-navigation
+                      pattern as Couple/whosaidit above (t.impostor.cardTitle
+                      already carries its own leading emoji, same reasoning). */}
+                  <TouchableOpacity
+                    onPress={() => router.push("/(tabs)/play/impostor")}
+                    activeOpacity={0.85}
+                    style={styles.modeCardWrap}
+                  >
+                    <LinearGradient
+                      colors={entryCardGradient(IMPOSTOR_CARD_COLOR)}
+                      start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }}
+                      style={[styles.entryModeCard, { borderColor: IMPOSTOR_CARD_COLOR + "40" }]}
+                    >
+                      <Text
+                        style={[styles.entryModeCardEmojiBg, isRtl ? { left: -10 } : { right: -10 }]}
+                        numberOfLines={1}
+                      >
+                        {IMPOSTOR_EMOJI}
+                      </Text>
+                      <View>
+                        <Text style={[styles.entryModeCardTitle, isRtl && styles.rtl]} numberOfLines={1}>{t.impostor.cardTitle}</Text>
+                        <Text style={[styles.entryModeCardSub, isRtl && styles.rtl]} numberOfLines={2}>{t.impostor.cardSubtitle}</Text>
+                      </View>
+                      <View style={[styles.entryModeCardBadge, { backgroundColor: IMPOSTOR_CARD_COLOR + "26", alignSelf: isRtl ? "flex-end" : "flex-start" }]}>
+                        <Text style={[styles.entryModeCardBadgeTxt, { color: IMPOSTOR_CARD_COLOR }]}>{t.impostor.badgeLabel}</Text>
                       </View>
                     </LinearGradient>
                   </TouchableOpacity>

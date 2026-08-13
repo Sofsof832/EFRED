@@ -81,11 +81,15 @@ export interface Room {
   // during the 15s same-question blitz, 'guessing' ("Wer hat das gesagt?"
   // only — every player is assigning authors to anonymous answers; see
   // rooms.closeAnswering/submitGuesses/closeGuessingRound in
+  // lib/supabase.ts), 'accusing' ("Der Hochstapler" only — every player
+  // has answered their own assigned question variant and is now voting on
+  // who they think got the odd one out; see
+  // rooms.closeImpostorAnswering/submitImpostorVote/closeImpostorRound in
   // lib/supabase.ts), 'ended' once the final round's close_round (or its
-  // tie/sudden-death follow-up, or whosaidit's advance_round) has run.
-  // Host-driven only (see rooms.startGame / rooms.closeRound /
+  // tie/sudden-death follow-up, or whosaidit's/impostor's advance_round)
+  // has run. Host-driven only (see rooms.startGame / rooms.closeRound /
   // rooms.resolveTie / rooms.startSuddenDeath in lib/supabase.ts).
-  phase: "lobby" | "playing" | "scoring" | "tie_pending" | "sudden_death" | "guessing" | "ended";
+  phase: "lobby" | "playing" | "scoring" | "tie_pending" | "sudden_death" | "guessing" | "accusing" | "ended";
   // Only set while phase === 'sudden_death' — the 15s blitz deadline,
   // as a real timestamp column (not a bare realtime broadcast) so a
   // late-joining or reconnecting client computes the same countdown.

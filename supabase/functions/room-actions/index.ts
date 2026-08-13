@@ -254,6 +254,7 @@ serve(async (req: Request) => {
     sudden_death: { max: 50, windowSeconds: 3600 },
     couple_reveal: { max: 200, windowSeconds: 3600 },
     close_answering: { max: 50, windowSeconds: 3600 },
+    close_impostor_answering: { max: 50, windowSeconds: 3600 },
   };
   const rateLimit = RATE_LIMITS[action];
   if (rateLimit && user) {
@@ -312,6 +313,14 @@ serve(async (req: Request) => {
       // whatever the client sends, since PARTY_MAX_PLAYERS' validation is
       // scoped to isParty and never runs for this mode.
       const isWhosaidit = mode === "whosaidit";
+      // "Der Hochstapler" — same "mode -> category" flow as whosaidit
+      // above; max_players is likewise forced to 8 below. Unlike every
+      // other mode, this one never picks a shared rooms.question_id at
+      // all (see the firstQuestions block below) — each round's two
+      // question variants are resolved per-round via start_impostor_round/
+      // get_my_question (see supabase/sql/impostor_mode.sql), not via the
+      // single question_id column every other mode relies on.
+      const isImpostor = mode === "impostor";
 
       // Guest duel creation only (see isGuestDuelCreate/the auth gate
       // above — this is the only shape of create_room a null `user` can
@@ -360,11 +369,11 @@ serve(async (req: Request) => {
       // Couple mode always sends max_players:2 itself (see couple.tsx) and
       // is untouched by this change; any other future mode falls back to
       // the pre-existing implicit default of 8 rather than rejecting outright.
-      // whosaidit is fixed at 8 regardless of what the client sends — a
-      // bad/malicious max_players here would otherwise become the room's
-      // join-capacity for its entire lifetime, same reasoning as
-      // PARTY_MAX_PLAYERS above, which doesn't cover this mode.
-      const resolvedMaxPlayers = isParty ? max_players : isWhosaidit ? 8 : (max_players ?? 8);
+      // whosaidit and impostor are both fixed at 8 regardless of what the
+      // client sends — a bad/malicious max_players here would otherwise
+      // become the room's join-capacity for its entire lifetime, same
+      // reasoning as PARTY_MAX_PLAYERS above, which doesn't cover either.
+      const resolvedMaxPlayers = isParty ? max_players : (isWhosaidit || isImpostor) ? 8 : (max_players ?? 8);
 
       // voting_seconds: stored per room, not yet enforced by any client —
       // see the notes accompanying this change for why. null for 2er/2-8er
@@ -424,15 +433,21 @@ serve(async (req: Request) => {
       // the host's chosen Arena (normalizedCategory) or falls back to the
       // existing category='debate' OR tier='standard' pick — the
       // room-level `tier` param no longer narrows that pick; it still gets
-      // stored on the room row for other uses.
-      const firstQuestions = await fetchRandomQuestion(
-        supabase,
-        isCouple
-          ? { exclude_ids: [], p_category: coupleCategoryForRound(startRound), p_sub_level: coupleSubLevelForRound(startRound) }
-          : normalizedCategory
-            ? { exclude_ids: [], p_category: normalizedCategory }
-            : { exclude_ids: [] }
-      );
+      // stored on the room row for other uses. Impostor rooms skip this
+      // entirely — question_id stays null for the room's whole lifetime;
+      // round 1's actual questions are picked once the roster is final, by
+      // start_impostor_round in the start_game handler below (see
+      // supabase/sql/impostor_mode.sql).
+      const firstQuestions = isImpostor
+        ? []
+        : await fetchRandomQuestion(
+            supabase,
+            isCouple
+              ? { exclude_ids: [], p_category: coupleCategoryForRound(startRound), p_sub_level: coupleSubLevelForRound(startRound) }
+              : normalizedCategory
+                ? { exclude_ids: [], p_category: normalizedCategory }
+                : { exclude_ids: [] }
+          );
       const question = firstQuestions?.[0] ?? null;
 
       const { data: room, error } = await supabase
@@ -547,13 +562,15 @@ serve(async (req: Request) => {
         });
       }
 
-      // "Wer hat das gesagt?" requires every player to have a real
-      // users.id — a guest answer (user_id null) could never be correctly
-      // attributed, and a guest guesser has no auth.uid() for
-      // submit_guesses to identify (see supabase/sql/whosaidit_mode.sql's
-      // header comment for the full reasoning). Every other mode is
-      // unaffected — guests can still join Party/Couple exactly as before.
-      if (room.mode === "whosaidit" && !user) {
+      // "Wer hat das gesagt?" and "Der Hochstapler" both require every
+      // player to have a real users.id — a guest answer (user_id null)
+      // could never be correctly attributed, and a guest has no auth.uid()
+      // for submit_guesses/get_my_question/submit_impostor_vote to
+      // identify (see supabase/sql/whosaidit_mode.sql's and
+      // supabase/sql/impostor_mode.sql's header comments for the full
+      // reasoning). Every other mode is unaffected — guests can still join
+      // Party/Couple exactly as before.
+      if ((room.mode === "whosaidit" || room.mode === "impostor") && !user) {
         return new Response(JSON.stringify({ error: "This mode requires an account" }), {
           status: 403,
           headers: { ...corsHeaders, "Content-Type": "application/json" },
@@ -610,7 +627,7 @@ serve(async (req: Request) => {
 
       const { data: room } = await supabase
         .from("rooms")
-        .select("host_id, phase, mode")
+        .select("host_id, phase, mode, round_number")
         .eq("id", room_id)
         .single();
 
@@ -635,6 +652,40 @@ serve(async (req: Request) => {
         if ((participantCount ?? 0) < 3) {
           return new Response(JSON.stringify({ error: "Wer hat das gesagt? needs at least 3 players" }), {
             status: 409,
+            headers: { ...corsHeaders, "Content-Type": "application/json" },
+          });
+        }
+      }
+      // Min 4 players (below that, deduction is trivial — with 3 players
+      // and one impostor, the other two are automatically "the real
+      // question" by elimination). Same enforcement point/reasoning as
+      // whosaidit's min-3 check above, mirrored client-side by a disabled
+      // Start button + hint (see app/(tabs)/play/impostor.tsx).
+      if (room.mode === "impostor") {
+        const { count: participantCount } = await supabase
+          .from("room_participants")
+          .select("id", { count: "exact", head: true })
+          .eq("room_id", room_id);
+        if ((participantCount ?? 0) < 4) {
+          return new Response(JSON.stringify({ error: "Der Hochstapler needs at least 4 players" }), {
+            status: 409,
+            headers: { ...corsHeaders, "Content-Type": "application/json" },
+          });
+        }
+        // Round 1's pair + impostor pick, BEFORE the phase flip below —
+        // so by the time any client observes phase='playing' via the
+        // `rooms` realtime UPDATE, get_my_question already has a row to
+        // serve them. See supabase/sql/impostor_mode.sql's
+        // deliberate-scope-decision #3 for why this RPC is called from
+        // here (service role) rather than by the host's own client.
+        const { error: startRoundError } = await supabase.rpc("start_impostor_round", {
+          p_room_id: room_id,
+          p_round_number: room.round_number,
+        });
+        if (startRoundError) {
+          console.error("[start_game] start_impostor_round failed:", startRoundError);
+          return new Response(JSON.stringify({ error: "Failed to prepare the first round" }), {
+            status: 500,
             headers: { ...corsHeaders, "Content-Type": "application/json" },
           });
         }
@@ -698,6 +749,49 @@ serve(async (req: Request) => {
         }
       }
 
+      // impostor has no shared question_id to advance (see create_room's
+      // isImpostor branch) — advanceRoomRound doesn't apply. Instead:
+      // atomically claim 'scoring'->(next round's 'playing', or 'ended' on
+      // the last round) FIRST, then only on a WON claim call
+      // start_impostor_round for the new round. Claiming first (rather
+      // than picking the round first, as start_game does above) means a
+      // losing concurrent "Continue" tap never triggers a wasted/duplicate
+      // pick — and the on-conflict-do-nothing insert in
+      // start_impostor_round makes a same-round retry harmless either way.
+      // This does leave a brief window between the claim committing and
+      // the pick committing where a fast-reacting client could see
+      // phase='playing' before its round's impostor_rounds row exists —
+      // the client handles that with a short retry on get_my_question
+      // (see app/(tabs)/play/impostor.tsx), not a new sync mechanism.
+      if (room.mode === "impostor" && room.phase === "scoring") {
+        const isLastRound = room.round_number >= room.total_rounds;
+        if (isLastRound) {
+          await supabase
+            .from("rooms")
+            .update({ is_active: false, phase: "ended" })
+            .eq("id", room_id)
+            .eq("phase", "scoring");
+        } else {
+          const nextRound = room.round_number + 1;
+          const { data: claimed } = await supabase
+            .from("rooms")
+            .update({ round_number: nextRound, phase: "playing" })
+            .eq("id", room_id)
+            .eq("phase", "scoring")
+            .select("id")
+            .maybeSingle();
+          if (claimed) {
+            const { error: startRoundError } = await supabase.rpc("start_impostor_round", {
+              p_room_id: room_id,
+              p_round_number: nextRound,
+            });
+            if (startRoundError) {
+              console.error("[advance_round] start_impostor_round failed:", startRoundError);
+            }
+          }
+        }
+      }
+
       const { error } = await supabase
         .from("rooms")
         .update({ round_advanced_at: new Date().toISOString() })
@@ -744,6 +838,51 @@ serve(async (req: Request) => {
       const { data: claimed } = await supabase
         .from("rooms")
         .update({ phase: "guessing" })
+        .eq("id", room_id)
+        .eq("phase", "playing")
+        .select()
+        .single();
+
+      if (!claimed) {
+        return new Response(
+          JSON.stringify({ already_closed: true }),
+          { headers: { ...corsHeaders, "Content-Type": "application/json" } }
+        );
+      }
+
+      return new Response(JSON.stringify({ room: claimed }), {
+        headers: { ...corsHeaders, "Content-Type": "application/json" },
+      });
+    }
+
+    // ── CLOSE ANSWERING (host only) — impostor only ────────
+    // Same shape as close_answering above ('playing' -> a voting-style
+    // phase, atomic claim), targeting 'accusing' instead of 'guessing'.
+    // A separate action rather than reusing close_answering's name because
+    // the two modes' next phase differs (accusing vs guessing) and this
+    // keeps each mode's transition self-contained and easy to grep for.
+    case "close_impostor_answering": {
+      const { room_id, host_token } = payload;
+
+      const { data: room } = await supabase
+        .from("rooms")
+        .select("host_id, mode, phase")
+        .eq("id", room_id)
+        .single();
+
+      if (!room || !(await isRoomHost(supabase, room_id, room.host_id, user, host_token))) {
+        return new Response("Forbidden", { status: 403, headers: corsHeaders });
+      }
+      if (room.mode !== "impostor") {
+        return new Response(JSON.stringify({ error: "Not an impostor room" }), {
+          status: 400,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+
+      const { data: claimed } = await supabase
+        .from("rooms")
+        .update({ phase: "accusing" })
         .eq("id", room_id)
         .eq("phase", "playing")
         .select()

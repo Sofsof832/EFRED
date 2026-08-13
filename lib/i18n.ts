@@ -498,6 +498,72 @@ export interface Translations {
     gameOverTitle: string;
     waitingForHost: string;
   };
+  // "Der Hochstapler" — hidden-role deduction Party variant reached via
+  // its own card on app/(tabs)/play/party.tsx (like couple/whosaidit), own
+  // screen (app/(tabs)/play/impostor.tsx): every player answers their own
+  // assigned question variant (never told which), then everyone sees
+  // every answer with its author's name and votes for who they suspect
+  // got the odd one out.
+  impostor: {
+    cardTitle: string;
+    cardSubtitle: string;
+    badgeLabel: string;
+    entryTitle: string;
+    entrySub: string;
+    pickCategoryTitle: string;
+    freePlayTitle: string;
+    freePlaySubtitle: string;
+    arenaCardSubtitle: (arenaName: string) => string;
+    orJoin: string;
+    codePlaceholder: string;
+    join: string;
+    invalidCodeTitle: string;
+    invalidCodeMsg: string;
+    wrongModeMsg: string;
+    notLoggedInTitle: string;
+    notLoggedInMsg: string;
+    createFailedTitle: string;
+    createFailedMsg: string;
+    roomCodeLabel: string;
+    shareCode: string;
+    copyCode: string;
+    copiedConfirm: string;
+    shareInvite: string;
+    shareMessage: (code: string) => string;
+    playersReady: (n: number) => string;
+    startGame: string;
+    hostHint: string;
+    // Shown under the disabled Start button whenever the lobby has fewer
+    // than 4 players — see room-actions/index.ts's start_game min-4 check.
+    minPlayersHint: (current: number) => string;
+    leaveLobby: string;
+    roundLabel: (n: number, total: number) => string;
+    placeholder: string;
+    submit: string;
+    waitingForOthers: string;
+    startAccusingBtn: string;
+    accusingTitle: string;
+    accusingSub: string;
+    yourAnswerLabel: string;
+    voteConfirmedLabel: (name: string) => string;
+    voteSubmittedWaiting: string;
+    closeAccusingBtn: string;
+    revealTitle: string;
+    variantALabel: string;
+    variantBLabel: string;
+    impostorRevealLabel: (name: string) => string;
+    survivedLabel: string;
+    caughtLabel: string;
+    correctVoteBadge: string;
+    wrongVoteBadge: string;
+    votedForLabel: (suspect: string) => string;
+    didNotVoteLabel: string;
+    roundScoreLabel: (xp: number) => string;
+    scoreboardTitle: string;
+    continueBtn: string;
+    gameOverTitle: string;
+    waitingForHost: string;
+  };
   admin: {
     title: string;
     questionsTab: string;
@@ -534,6 +600,20 @@ export interface Translations {
     tierStandard: string;
     tierAdult: string;
     updateQuestionFailed: string;
+    // question_type picker (inline editor) + filter chip row ("Alle
+    // Fragen") + the small label shown on question rows — see
+    // supabase/sql/question_types.sql. allTypes is the filter row's "no
+    // filter" chip, same role as allCategory above.
+    questionTypeLabel: string;
+    allTypes: string;
+    typeHypothetical: string;
+    typeConfession: string;
+    typeMemory: string;
+    typeDilemma: string;
+    typeHotTake: string;
+    typePrediction: string;
+    typePersuade: string;
+    typeSuperlative: string;
     dailyQuestionTitle: string;
     dailySlotLabel: (slot: number) => string;
     dailyAutoBadge: string;
@@ -1171,6 +1251,64 @@ export const translations: Record<Lang, Translations> = {
       gameOverTitle:        "🏁 Spiel beendet",
       waitingForHost:       "Warte auf den Host …",
     },
+    impostor: {
+      cardTitle:            "🎭 Der Hochstapler",
+      cardSubtitle:         "Einer bekommt eine andere Frage — findet ihn",
+      badgeLabel:           "4–8 Spieler",
+      entryTitle:           "Der Hochstapler",
+      entrySub:             "Einer von euch bekommt eine leicht andere Frage",
+      pickCategoryTitle:    "Kategorie wählen",
+      freePlayTitle:        "Freies Spiel",
+      freePlaySubtitle:     "Zufällige Fragenpaare aus allen Kategorien",
+      arenaCardSubtitle:    (name) => `Fragenpaare aus dem Bereich ${name}`,
+      orJoin:               "oder",
+      codePlaceholder:      "6-stelliger Code",
+      join:                 "Los",
+      invalidCodeTitle:     "Ungültiger Code",
+      invalidCodeMsg:       "Bitte gib einen 6-stelligen Code ein.",
+      wrongModeMsg:         "Das ist kein „Der Hochstapler“-Raum.",
+      notLoggedInTitle:     "Anmeldung erforderlich",
+      notLoggedInMsg:       "Dieser Modus braucht ein Konto — melde dich an, um mitzuspielen.",
+      createFailedTitle:    "Raum konnte nicht erstellt werden",
+      createFailedMsg:      "Bitte versuche es erneut.",
+      roomCodeLabel:        "Raum-Code",
+      shareCode:            "Teile diesen Code mit deinen Freunden",
+      copyCode:             "📋 Code kopieren",
+      copiedConfirm:        "Kopiert!",
+      shareInvite:          "📤 Teilen",
+      shareMessage:         (code) => `Spiel mit mir "Der Hochstapler" bei EFRED! 🎭 Code: ${code} — lade die App und tritt bei: efred.app`,
+      playersReady:         (n) => `${n} Spieler bereit`,
+      startGame:            "Spiel starten",
+      hostHint:             "Nur der Host kann das Spiel starten",
+      minPlayersHint:       (current) => `Mindestens 4 Spieler nötig (aktuell ${current})`,
+      leaveLobby:           "Lobby verlassen",
+      roundLabel:           (n, total) => `Runde ${n} von ${total}`,
+      placeholder:          "Deine Antwort… (max. 80 Zeichen)",
+      submit:               "Antwort senden",
+      waitingForOthers:     "Warte auf die anderen Spieler …",
+      startAccusingBtn:     "🔍 Abstimmung starten",
+      accusingTitle:        "Wer hat eine andere Frage bekommen?",
+      accusingSub:          "Lies alle Antworten — eine Person hat auf eine leicht andere Frage geantwortet",
+      yourAnswerLabel:      "Deine Antwort",
+      voteConfirmedLabel:   (name) => `Du verdächtigst ${name}`,
+      voteSubmittedWaiting: "Warte, bis alle abgestimmt haben …",
+      closeAccusingBtn:     "🏆 Auflösung starten",
+      revealTitle:          "Auflösung",
+      variantALabel:        "Die Frage der Gruppe",
+      variantBLabel:        "Die Frage des Hochstaplers",
+      impostorRevealLabel:  (name) => `🎭 ${name} war der Hochstapler`,
+      survivedLabel:        "Unentdeckt geblieben! +15 XP",
+      caughtLabel:          "Erwischt!",
+      correctVoteBadge:     "✓ richtig verdächtigt",
+      wrongVoteBadge:       "✗ falsch verdächtigt",
+      votedForLabel:        (suspect) => `verdächtigte ${suspect}`,
+      didNotVoteLabel:      "hat nicht abgestimmt",
+      roundScoreLabel:      (xp) => `+${xp} XP`,
+      scoreboardTitle:      "🏆 Bestenliste",
+      continueBtn:          "Neue Runde",
+      gameOverTitle:        "🏁 Spiel beendet",
+      waitingForHost:       "Warte auf den Host …",
+    },
     admin: {
       title:                       "Admin",
       questionsTab:                "Alle Fragen",
@@ -1207,6 +1345,16 @@ export const translations: Record<Lang, Translations> = {
       tierStandard:                "Standard",
       tierAdult:                   "Erwachsene",
       updateQuestionFailed:        "Speichern fehlgeschlagen.",
+      questionTypeLabel:           "Fragetyp",
+      allTypes:                    "Alle Typen",
+      typeHypothetical:            "Hypothetisch",
+      typeConfession:              "Geständnis",
+      typeMemory:                  "Erinnerung",
+      typeDilemma:                 "Dilemma",
+      typeHotTake:                 "Streitfrage",
+      typePrediction:              "Vorhersage",
+      typePersuade:                "Überzeugen",
+      typeSuperlative:             "Superlativ",
       dailyQuestionTitle:          "Tagesfragen",
       dailySlotLabel:              (slot) => `Frage ${slot}`,
       dailyAutoBadge:              "Auto",
@@ -1834,6 +1982,64 @@ export const translations: Record<Lang, Translations> = {
       gameOverTitle:        "🏁 اللعبة خلصت",
       waitingForHost:       "بنستنى الهوست …",
     },
+    impostor: {
+      cardTitle:            "🎭 الدخيل",
+      cardSubtitle:         "واحد بياخد سؤال مختلف — لاقوه",
+      badgeLabel:           "4–8 لاعبين",
+      entryTitle:           "الدخيل",
+      entrySub:             "واحد فيكم هياخد سؤال مختلف شوية",
+      pickCategoryTitle:    "اختار الفئة",
+      freePlayTitle:        "لعب حر",
+      freePlaySubtitle:     "أزواج أسئلة عشوائية من كل الفئات",
+      arenaCardSubtitle:    (name) => `أزواج أسئلة من ${name}`,
+      orJoin:               "أو",
+      codePlaceholder:      "كود من 6 أحرف",
+      join:                 "انضم",
+      invalidCodeTitle:     "كود غير صحيح",
+      invalidCodeMsg:       "من فضلك اكتب كود من 6 أحرف.",
+      wrongModeMsg:         "دي مش أوضة „الدخيل“.",
+      notLoggedInTitle:     "لازم تسجل دخول",
+      notLoggedInMsg:       "الوضع ده محتاج حساب — سجل دخولك عشان تلعب.",
+      createFailedTitle:    "معرفناش نعمل الأوضة",
+      createFailedMsg:      "حاول تاني.",
+      roomCodeLabel:        "كود الأوضة",
+      shareCode:            "شارك الكود ده مع أصحابك",
+      copyCode:             "📋 انسخ الكود",
+      copiedConfirm:        "اتنسخ!",
+      shareInvite:          "📤 شارك",
+      shareMessage:         (code) => `العب معايا "الدخيل" في EFRED! 🎭 الكود: ${code} — نزّل التطبيق وانضم: efred.app`,
+      playersReady:         (n) => `${n} لاعب جاهز`,
+      startGame:            "ابدأ اللعبة",
+      hostHint:             "الهوست بس هو اللي يقدر يبدأ اللعبة",
+      minPlayersHint:       (current) => `لازم 4 لاعبين على الأقل (دلوقتي ${current})`,
+      leaveLobby:           "اخرج من الأوضة",
+      roundLabel:           (n, total) => `جولة ${n} من ${total}`,
+      placeholder:          "إجابتك… (حد أقصى 80 حرف)",
+      submit:               "ابعت الإجابة",
+      waitingForOthers:     "بنستنى باقي اللاعبين …",
+      startAccusingBtn:     "🔍 ابدأ التصويت",
+      accusingTitle:        "مين أخد سؤال مختلف؟",
+      accusingSub:          "اقرا كل الإجابات — واحد جاوب على سؤال مختلف شوية",
+      yourAnswerLabel:      "إجابتك",
+      voteConfirmedLabel:   (name) => `انت متشكك في ${name}`,
+      voteSubmittedWaiting: "بنستنى لحد ما الكل يصوّت …",
+      closeAccusingBtn:     "🏆 ابدأ الحل",
+      revealTitle:          "الحل",
+      variantALabel:        "سؤال المجموعة",
+      variantBLabel:        "سؤال الدخيل",
+      impostorRevealLabel:  (name) => `🎭 ${name} كان الدخيل`,
+      survivedLabel:        "ماتكشفش! +15 XP",
+      caughtLabel:          "اتكشف!",
+      correctVoteBadge:     "✓ شك صح",
+      wrongVoteBadge:       "✗ شك غلط",
+      votedForLabel:        (suspect) => `شك في ${suspect}`,
+      didNotVoteLabel:      "معصوتش",
+      roundScoreLabel:      (xp) => `+${xp} XP`,
+      scoreboardTitle:      "🏆 لوحة النتائج",
+      continueBtn:          "جولة جديدة",
+      gameOverTitle:        "🏁 اللعبة خلصت",
+      waitingForHost:       "بنستنى الهوست …",
+    },
     admin: {
       title:                       "الإدارة",
       questionsTab:                "كل الأسئلة",
@@ -1870,6 +2076,16 @@ export const translations: Record<Lang, Translations> = {
       tierStandard:                "عادي",
       tierAdult:                   "بالغين",
       updateQuestionFailed:        "فشل الحفظ.",
+      questionTypeLabel:           "نوع السؤال",
+      allTypes:                    "كل الأنواع",
+      typeHypothetical:            "افتراضي",
+      typeConfession:              "اعتراف",
+      typeMemory:                  "ذكرى",
+      typeDilemma:                 "معضلة",
+      typeHotTake:                 "رأي مثير للجدل",
+      typePrediction:              "توقع",
+      typePersuade:                "إقناع",
+      typeSuperlative:             "الأكثر/الأسوأ",
       dailyQuestionTitle:          "أسئلة اليوم",
       dailySlotLabel:              (slot) => `السؤال ${slot}`,
       dailyAutoBadge:              "تلقائي",
@@ -2497,6 +2713,64 @@ export const translations: Record<Lang, Translations> = {
       gameOverTitle:        "🏁 Game over",
       waitingForHost:       "Waiting for the host …",
     },
+    impostor: {
+      cardTitle:            "🎭 The Impostor",
+      cardSubtitle:         "One player gets a different question — find them",
+      badgeLabel:           "4–8 players",
+      entryTitle:           "The Impostor",
+      entrySub:             "One of you will get a slightly different question",
+      pickCategoryTitle:    "Pick a category",
+      freePlayTitle:        "Free Play",
+      freePlaySubtitle:     "Random question pairs from every category",
+      arenaCardSubtitle:    (name) => `Question pairs from ${name}`,
+      orJoin:               "or",
+      codePlaceholder:      "6-digit code",
+      join:                 "Go",
+      invalidCodeTitle:     "Invalid code",
+      invalidCodeMsg:       "Please enter a 6-digit code.",
+      wrongModeMsg:         "That's not a \"The Impostor\" room.",
+      notLoggedInTitle:     "Sign-in required",
+      notLoggedInMsg:       "This mode requires an account — sign in to play.",
+      createFailedTitle:    "Couldn't create the room",
+      createFailedMsg:      "Please try again.",
+      roomCodeLabel:        "Room code",
+      shareCode:            "Share this code with your friends",
+      copyCode:             "📋 Copy code",
+      copiedConfirm:        "Copied!",
+      shareInvite:          "📤 Share",
+      shareMessage:         (code) => `Play "The Impostor" with me on EFRED! 🎭 Code: ${code} — download the app and join: efred.app`,
+      playersReady:         (n) => `${n} players ready`,
+      startGame:            "Start game",
+      hostHint:             "Only the host can start the game",
+      minPlayersHint:       (current) => `Need at least 4 players (currently ${current})`,
+      leaveLobby:           "Leave lobby",
+      roundLabel:           (n, total) => `Round ${n} of ${total}`,
+      placeholder:          "Your answer… (max. 80 characters)",
+      submit:               "Submit answer",
+      waitingForOthers:     "Waiting for other players …",
+      startAccusingBtn:     "🔍 Start voting",
+      accusingTitle:        "Who got a different question?",
+      accusingSub:          "Read every answer — one person answered a slightly different question",
+      yourAnswerLabel:      "Your answer",
+      voteConfirmedLabel:   (name) => `You suspect ${name}`,
+      voteSubmittedWaiting: "Waiting for everyone to vote …",
+      closeAccusingBtn:     "🏆 Start reveal",
+      revealTitle:          "Reveal",
+      variantALabel:        "The group's question",
+      variantBLabel:        "The impostor's question",
+      impostorRevealLabel:  (name) => `🎭 ${name} was the impostor`,
+      survivedLabel:        "Survived undetected! +15 XP",
+      caughtLabel:          "Caught!",
+      correctVoteBadge:     "✓ correctly suspected",
+      wrongVoteBadge:       "✗ wrongly suspected",
+      votedForLabel:        (suspect) => `suspected ${suspect}`,
+      didNotVoteLabel:      "didn't vote",
+      roundScoreLabel:      (xp) => `+${xp} XP`,
+      scoreboardTitle:      "🏆 Scoreboard",
+      continueBtn:          "New round",
+      gameOverTitle:        "🏁 Game over",
+      waitingForHost:       "Waiting for the host …",
+    },
     admin: {
       title:                       "Admin",
       questionsTab:                "All Questions",
@@ -2533,6 +2807,16 @@ export const translations: Record<Lang, Translations> = {
       tierStandard:                "Standard",
       tierAdult:                   "Adult",
       updateQuestionFailed:        "Save failed.",
+      questionTypeLabel:           "Question type",
+      allTypes:                    "All types",
+      typeHypothetical:            "Hypothetical",
+      typeConfession:              "Confession",
+      typeMemory:                  "Memory",
+      typeDilemma:                 "Dilemma",
+      typeHotTake:                 "Hot take",
+      typePrediction:              "Prediction",
+      typePersuade:                "Persuade",
+      typeSuperlative:             "Superlative",
       dailyQuestionTitle:          "Daily Questions",
       dailySlotLabel:              (slot) => `Question ${slot}`,
       dailyAutoBadge:              "Auto",

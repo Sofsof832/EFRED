@@ -37,6 +37,7 @@ interface EditableQuestion {
   text_en: string | null;
   category: string | null;
   tier: string;
+  question_type: string;
 }
 
 interface AdminQuestion extends EditableQuestion {
@@ -72,12 +73,19 @@ type DailySlot = (typeof DAILY_SLOTS)[number];
 type QuestionTier = "junior" | "standard" | "adult";
 const QUESTION_TIERS: QuestionTier[] = ["junior", "standard", "adult"];
 
+// question_type — see supabase/sql/question_types.sql. 'hypothetical' first
+// (the original, still by far the largest pool), then the 7 new types in
+// the same order they were introduced in.
+type QuestionType = "hypothetical" | "confession" | "memory" | "dilemma" | "hot_take" | "prediction" | "persuade" | "superlative";
+const QUESTION_TYPES: QuestionType[] = ["hypothetical", "confession", "memory", "dilemma", "hot_take", "prediction", "persuade", "superlative"];
+
 interface QuestionEditForm {
   text_de: string;
   text_ar: string;
   text_en: string;
   category: string;
   tier: QuestionTier;
+  question_type: QuestionType;
 }
 
 // "all" and "couple" are local sentinels, not real questions.category
@@ -252,6 +260,7 @@ export default function AdminScreen() {
   const [hasMoreQuestions, setHasMoreQuestions] = useState(false);
   const [deletingQuestionId, setDeletingQuestionId] = useState<string | null>(null);
   const [categoryFilter, setCategoryFilter] = useState<CategoryFilterId>("all");
+  const [typeFilter, setTypeFilter] = useState<QuestionType | "all">("all");
   const questionDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const [questionSort, setQuestionSort] = useState<QuestionSort>("category");
@@ -490,6 +499,28 @@ export default function AdminScreen() {
     return null;
   };
 
+  // question_type -> translated label, for the edit-form picker, the
+  // filter chip row, and the small type tag on question rows.
+  const QUESTION_TYPE_LABELS: Record<QuestionType, string> = {
+    hypothetical: t.admin.typeHypothetical,
+    confession:   t.admin.typeConfession,
+    memory:       t.admin.typeMemory,
+    dilemma:      t.admin.typeDilemma,
+    hot_take:     t.admin.typeHotTake,
+    prediction:   t.admin.typePrediction,
+    persuade:     t.admin.typePersuade,
+    superlative:  t.admin.typeSuperlative,
+  };
+  // Falls back to the 'hypothetical' label (not the raw value) for any
+  // falsy/unrecognized input — e.g. a just-approved community submission
+  // spread straight from admin_approve_submission's RETURNING columns
+  // (question_submissions.sql, unchanged by this feature) has no
+  // question_type field at all client-side yet, even though the row it
+  // points at already got the DB column's 'hypothetical' default. Falling
+  // back to the raw string would render the literal word "undefined".
+  const questionTypeLabel = (qt: string | undefined | null): string =>
+    QUESTION_TYPE_LABELS[qt as QuestionType] ?? t.admin.typeHypothetical;
+
   // Re-fetches page 1 from scratch whenever the search text or category
   // chip changes — both are server-side filters (lib/supabase.ts's
   // admin.listQuestions), so switching category never has to wait on (or
@@ -503,6 +534,7 @@ export default function AdminScreen() {
         const rows = await admin.listQuestions({
           search: questionQuery,
           category: categoryFilter,
+          question_type: typeFilter,
           sort: questionSort,
           offset: 0,
           limit: QUESTIONS_PAGE_SIZE,
@@ -517,7 +549,7 @@ export default function AdminScreen() {
       }
     }, 300);
     return () => { if (questionDebounceRef.current) clearTimeout(questionDebounceRef.current); };
-  }, [section, questionQuery, categoryFilter, questionSort]);
+  }, [section, questionQuery, categoryFilter, typeFilter, questionSort]);
 
   const handleLoadMoreQuestions = async () => {
     setLoadingMoreQuestions(true);
@@ -525,6 +557,7 @@ export default function AdminScreen() {
       const rows = await admin.listQuestions({
         search: questionQuery,
         category: categoryFilter,
+        question_type: typeFilter,
         sort: questionSort,
         offset: questions.length,
         limit: QUESTIONS_PAGE_SIZE,
@@ -592,6 +625,7 @@ export default function AdminScreen() {
       text_en: q.text_en ?? "",
       category: q.category ?? "general",
       tier: (QUESTION_TIERS as string[]).includes(q.tier) ? (q.tier as QuestionTier) : "standard",
+      question_type: (QUESTION_TYPES as string[]).includes(q.question_type) ? (q.question_type as QuestionType) : "hypothetical",
     });
   };
 
@@ -611,12 +645,16 @@ export default function AdminScreen() {
         text_en,
         category: editForm.category,
         tier: editForm.tier,
+        question_type: editForm.question_type,
       });
       // Patch the row in place instead of re-fetching — a full reload would
       // also reset search/category/pagination state for no reason. Patches
       // both the list and whichever Tagesfragen slot holds this question
       // (or both at once — it's a normal row too).
-      const patch = { text_de: editForm.text_de, text_ar: editForm.text_ar, text_en, category: editForm.category, tier: editForm.tier };
+      const patch = {
+        text_de: editForm.text_de, text_ar: editForm.text_ar, text_en,
+        category: editForm.category, tier: editForm.tier, question_type: editForm.question_type,
+      };
       setQuestions((prev) => prev.map((x) => (x.id === questionId ? { ...x, ...patch } : x)));
       setDailySlots((prev) => prev.map((q) => (q && q.id === questionId ? { ...q, ...patch } : q)));
       setEditingQuestionId(null);
@@ -682,6 +720,27 @@ export default function AdminScreen() {
                 <Text style={[styles.chipTxt, active && { color: a.colors[1] }]} numberOfLines={1}>
                   {a.names[langKey]}
                 </Text>
+              </TouchableOpacity>
+            );
+          })}
+        </ScrollView>
+
+        <Text style={[styles.editLabel, isRtl && styles.rtl]}>{t.admin.questionTypeLabel}</Text>
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={[styles.chipRow, flexRow(isRtl)]}
+        >
+          {QUESTION_TYPES.map((qt) => {
+            const active = editForm.question_type === qt;
+            return (
+              <TouchableOpacity
+                key={qt}
+                style={[styles.tierChip, active && styles.tierChipOn]}
+                onPress={() => setEditForm((f) => (f ? { ...f, question_type: qt } : f))}
+                activeOpacity={0.8}
+              >
+                <Text style={[styles.tierChipTxt, active && styles.tierChipTxtOn]}>{questionTypeLabel(qt)}</Text>
               </TouchableOpacity>
             );
           })}
@@ -789,6 +848,7 @@ export default function AdminScreen() {
                 <View style={styles.tag}><Text style={styles.tagTxt}>{q.category ?? "—"}</Text></View>
               )}
               <View style={styles.tag}><Text style={styles.tagTxt}>{q.tier}</Text></View>
+              <View style={styles.typeTag}><Text style={styles.typeTagTxt}>{questionTypeLabel(q.question_type)}</Text></View>
               {!q.is_active && (
                 <View style={styles.inactiveTag}><Text style={styles.inactiveTagTxt}>{t.admin.inactiveBadge}</Text></View>
               )}
@@ -1217,6 +1277,7 @@ export default function AdminScreen() {
                                 <View style={styles.tag}><Text style={styles.tagTxt}>{q.category ?? "—"}</Text></View>
                               );
                             })()}
+                            <View style={styles.typeTag}><Text style={styles.typeTagTxt}>{questionTypeLabel(q.question_type)}</Text></View>
                           </View>
                         </>
                       ) : (
@@ -1376,6 +1437,32 @@ export default function AdminScreen() {
                     <Text style={[styles.chipTxt, active && { color: chip.colors[1] }]} numberOfLines={1}>
                       {chip.label}
                     </Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </ScrollView>
+
+            {/* question_type filter — a second, independent filter row
+                (combinable with the category chips above), same
+                horizontal-scroll chip idiom, flat (no per-type colors —
+                see typeTag/typeTagTxt) since there's no ARENAS-style color
+                table for types. */}
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={[styles.chipRow, flexRow(isRtl)]}
+            >
+              {(["all", ...QUESTION_TYPES] as (QuestionType | "all")[]).map((qt) => {
+                const active = qt === typeFilter;
+                const label = qt === "all" ? t.admin.allTypes : questionTypeLabel(qt);
+                return (
+                  <TouchableOpacity
+                    key={qt}
+                    style={[styles.tierChip, active && styles.tierChipOn]}
+                    onPress={() => setTypeFilter(qt)}
+                    activeOpacity={0.8}
+                  >
+                    <Text style={[styles.tierChipTxt, active && styles.tierChipTxtOn]} numberOfLines={1}>{label}</Text>
                   </TouchableOpacity>
                 );
               })}
@@ -1927,9 +2014,14 @@ const styles = StyleSheet.create({
   langTxt: { fontSize: 13, lineHeight: 18, color: Colors.text, flex: 1 },
   langTxtMuted: { color: Colors.muted, fontStyle: "italic" },
 
-  tagRow: { gap: Spacing.xs },
+  tagRow: { gap: Spacing.xs, flexWrap: "wrap" },
   tag: { backgroundColor: Colors.surfaceHigh, borderRadius: BorderRadius.sm, paddingHorizontal: 8, paddingVertical: 2 },
   tagTxt: { ...Typography.label, color: Colors.sub },
+  // question_type tag — distinct from the plain category-less `tag` above
+  // via a subtle accent tint, same idea as categoryTag but flat (no
+  // per-type color table like ARENAS has).
+  typeTag: { backgroundColor: Colors.accentDim, borderRadius: BorderRadius.sm, paddingHorizontal: 8, paddingVertical: 2, borderWidth: 1, borderColor: Colors.accent + "40" },
+  typeTagTxt: { ...Typography.label, color: Colors.accent, fontWeight: "600" },
 
   cardActions: { gap: Spacing.xs },
   editBtn: { backgroundColor: Colors.accentDim, borderRadius: BorderRadius.md, paddingHorizontal: Spacing.md, paddingVertical: 8, minWidth: 72, alignItems: "center", borderWidth: 1, borderColor: Colors.accent + "55" },

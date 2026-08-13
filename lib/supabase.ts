@@ -706,7 +706,7 @@ export const rooms = {
   // inserts a room_participants row, rather than relying solely on the
   // client-side checks each screen's own handleJoin already does after the
   // fact (see supabase/functions/room-actions/index.ts's join_room).
-  join: async (code: string, guest_name?: string, expected_mode?: "party" | "couple" | "whosaidit") => {
+  join: async (code: string, guest_name?: string, expected_mode?: "party" | "couple" | "whosaidit" | "impostor") => {
     const session = await supabase.auth.getSession();
     // Guests have no session — send the anon key so the Edge Function
     // still gets a well-formed (if unprivileged) bearer token instead of
@@ -1114,6 +1114,139 @@ export const rooms = {
     if (error) throw error;
     return data ?? [];
   },
+
+  // "Der Hochstapler" only — host-only: atomically ends the answering
+  // phase and moves the room to 'accusing' (see room-actions/index.ts's
+  // close_impostor_answering). Same shape/reasoning as closeAnswering
+  // above, targeting the impostor-specific phase name.
+  closeImpostorAnswering: async (room_id: string, hostToken?: string) => {
+    const session = await supabase.auth.getSession();
+    const token = session.data.session?.access_token ?? SUPABASE_ANON_KEY;
+
+    const res = await fetch(`${SUPABASE_URL}/functions/v1/room-actions`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ action: "close_impostor_answering", payload: { room_id, host_token: hostToken } }),
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.error ?? "Failed to close answering");
+    }
+    return res.json();
+  },
+
+  // "Der Hochstapler" only — the calling player's own assigned question
+  // variant for this round, nothing else (see get_my_question in
+  // supabase/sql/impostor_mode.sql — whether this is variant A or B is
+  // never exposed). Returns null if the round's impostor_rounds row
+  // hasn't been written yet (a brief window right after the host taps
+  // "Continue" — see advance_round's comment in room-actions/index.ts);
+  // the screen retries rather than treating this as a hard error.
+  getMyQuestion: async (room_id: string, round_number: number) => {
+    const { data, error } = await supabase.rpc("get_my_question", {
+      p_room_id: room_id,
+      p_round_number: round_number,
+    });
+    if (error) throw error;
+    return (data?.[0] as { question_id: string; text_de: string; text_ar: string; text_en: string } | undefined) ?? null;
+  },
+
+  // "Der Hochstapler" only — every answer submitted to either of this
+  // round's two question variants, joined with the author's username/
+  // avatar (see get_round_answers in supabase/sql/impostor_mode.sql — the
+  // question text/id is never revealed by this call, only which player
+  // said what).
+  getRoundAnswers: async (room_id: string, round_number: number) => {
+    const { data, error } = await supabase.rpc("get_round_answers", {
+      p_room_id: room_id,
+      p_round_number: round_number,
+    });
+    if (error) throw error;
+    return (data ?? []) as { answer_id: string; user_id: string; username: string; avatar_url: string | null; text: string }[];
+  },
+
+  // "Der Hochstapler" only — accuse one player of being this round's
+  // impostor (see submit_impostor_vote in supabase/sql/impostor_mode.sql).
+  // Re-calling with a different suspected_user_id overwrites the previous
+  // vote, same "change your mind before the host closes it" convention as
+  // submitGuesses.
+  submitImpostorVote: async (room_id: string, round_number: number, suspected_user_id: string): Promise<void> => {
+    const { error } = await supabase.rpc("submit_impostor_vote", {
+      p_room_id: room_id,
+      p_round_number: round_number,
+      p_suspected_user_id: suspected_user_id,
+    });
+    if (error) throw error;
+  },
+
+  // "Der Hochstapler" only — host-only: atomically ends the accusing
+  // phase, tallies votes, awards XP (+10 per correct accusation, +15 to
+  // the impostor if fewer than half the room caught them), and returns
+  // each scored player's round result (see close_impostor_round in
+  // supabase/sql/impostor_mode.sql) for the reveal screen.
+  closeImpostorRound: async (room_id: string, round_number: number) => {
+    const { data, error } = await supabase.rpc("close_impostor_round", {
+      p_room_id: room_id,
+      p_round_number: round_number,
+    });
+    if (error) throw error;
+    return (data ?? []) as {
+      user_id: string; username: string; is_impostor: boolean; voted_for_user_id: string | null;
+      correct: boolean | null; xp_awarded: number; pair_id: string; question_a_id: string;
+      question_b_id: string; impostor_user_id: string; votes_against_impostor: number; total_players: number;
+    }[];
+  },
+
+  // "Der Hochstapler" only — raw round row (pair_id + impostor_user_id),
+  // for a client (host or not) to independently rebuild the reveal screen
+  // once phase='scoring' — RLS (impostor_rounds_select_revealed, see
+  // supabase/sql/impostor_mode.sql) only allows this once the room has
+  // actually reached that phase, so a null result before then is expected,
+  // not an error.
+  getImpostorRound: async (room_id: string, round_number: number) => {
+    const { data, error } = await supabase
+      .from("impostor_rounds")
+      .select("pair_id, impostor_user_id")
+      .eq("room_id", room_id)
+      .eq("round_number", round_number)
+      .maybeSingle();
+    if (error) throw error;
+    return data as { pair_id: string; impostor_user_id: string } | null;
+  },
+
+  // "Der Hochstapler" only — both variants' question ids for a pair, once
+  // revealed (question_pairs_select_revealed, same phase gate as above).
+  getQuestionPair: async (pair_id: string) => {
+    const { data, error } = await supabase
+      .from("question_pairs")
+      .select("question_a_id, question_b_id")
+      .eq("id", pair_id)
+      .maybeSingle();
+    if (error) throw error;
+    return data as { question_a_id: string; question_b_id: string } | null;
+  },
+
+  // "Der Hochstapler" only — every vote cast this round, joined with
+  // voter/suspect username+avatar, for the reveal screen's per-player
+  // breakdown (who accused whom, who was right). Participant-scoped, no
+  // phase gate (impostor_votes_select_participant) — mirrors
+  // getGuessesForRound above.
+  getImpostorVotesForRound: async (room_id: string, round_number: number) => {
+    const { data, error } = await supabase
+      .from("impostor_votes")
+      .select(`
+        voter_id, suspected_user_id,
+        voter:voter_id ( username, avatar_url ),
+        suspected:suspected_user_id ( username, avatar_url )
+      `)
+      .eq("room_id", room_id)
+      .eq("round_number", round_number);
+    if (error) throw error;
+    return data ?? [];
+  },
 };
 
 // ── DAILY STATS ──────────────────────────────────────────────
@@ -1363,17 +1496,27 @@ export const admin = {
   // spread described above), "updated_at" (most recently edited first —
   // see supabase/sql/questions_updated_at_and_display_number.sql), or
   // "created_at" (newest first).
+  // `question_type` — see supabase/sql/question_types.sql — filters
+  // server-side same as `category`; "all"/undefined means no filter, every
+  // other value (a real question_type enum label) is matched exactly. Both
+  // filters can be combined (e.g. "confession" questions in "science").
   listQuestions: async (opts: {
     search?: string;
     category?: string;
+    question_type?: string;
     sort?: "category" | "updated_at" | "created_at";
     offset?: number;
     limit?: number;
   } = {}) => {
-    const { search, category, sort = "category", offset = 0, limit = 100 } = opts;
-    let q = supabase
+    const { search, category, question_type, sort = "category", offset = 0, limit = 100 } = opts;
+    // `as any` — question_type only exists on the generated Database type
+    // once supabase/sql/question_types.sql has been run and
+    // lib/database.types.ts regenerated (same transitional situation as
+    // the whosaidit RPCs before their migration ran). Same reasoning
+    // applies to getQuestionByNumber/getDailyQuestions/updateQuestion below.
+    let q = (supabase as any)
       .from("questions")
-      .select("id, text_de, text_ar, text_en, category, tier, is_active, updated_at, display_number");
+      .select("id, text_de, text_ar, text_en, category, tier, question_type, is_active, updated_at, display_number");
 
     if (sort === "updated_at") q = q.order("updated_at", { ascending: false });
     else if (sort === "created_at") q = q.order("created_at", { ascending: false });
@@ -1384,6 +1527,7 @@ export const admin = {
     if (search?.trim()) q = q.ilike("text_de", `%${search.trim()}%`);
     if (category === "couple") q = q.like("category", "couple_%");
     else if (category && category !== "all") q = q.eq("category", category);
+    if (question_type && question_type !== "all") q = q.eq("question_type", question_type);
 
     const { data, error } = await q;
     if (error) throw error;
@@ -1395,9 +1539,9 @@ export const admin = {
   // unique, so this is at most one row (see
   // supabase/sql/questions_updated_at_and_display_number.sql).
   getQuestionByNumber: async (n: number) => {
-    const { data, error } = await supabase
+    const { data, error } = await (supabase as any)
       .from("questions")
-      .select("id, text_de, text_ar, text_en, category, tier, is_active, updated_at, display_number")
+      .select("id, text_de, text_ar, text_en, category, tier, question_type, is_active, updated_at, display_number")
       .eq("display_number", n)
       .maybeSingle();
     if (error) throw error;
@@ -1413,21 +1557,37 @@ export const admin = {
   },
 
   // Inline editor (app/(tabs)/admin/index.tsx) — updates all three
-  // translations, category, and tier in one call. See
-  // supabase/sql/admin_update_question.sql's admin_update_question.
-  // text_en is nullable (unlike text_de/text_ar) — pass null, not "", for
-  // "no English translation yet".
+  // translations, category, tier, and question_type in one call. See
+  // supabase/sql/question_types.sql's redefinition of
+  // admin_update_question (7 args now — the type param is required, not
+  // optional, so every save carries an explicit type rather than silently
+  // defaulting one for existing callers). text_en is nullable (unlike
+  // text_de/text_ar) — pass null, not "", for "no English translation yet".
   updateQuestion: async (
     questionId: string,
-    fields: { text_de: string; text_ar: string; text_en: string | null; category: string; tier: Enums<"question_tier"> }
+    fields: {
+      text_de: string;
+      text_ar: string;
+      text_en: string | null;
+      category: string;
+      tier: Enums<"question_tier">;
+      // Local string-literal union, not Enums<"question_type"> — the
+      // generated Database type has no question_type enum until
+      // supabase/sql/question_types.sql has run and
+      // lib/database.types.ts is regenerated.
+      question_type: "hypothetical" | "confession" | "memory" | "dilemma" | "hot_take" | "prediction" | "persuade" | "superlative";
+    }
   ) => {
-    const { error } = await supabase.rpc("admin_update_question", {
+    // `as any` — admin_update_question only has this 7-arg shape
+    // (p_question_type added) once question_types.sql has run.
+    const { error } = await (supabase as any).rpc("admin_update_question", {
       question_id: questionId,
       p_text_de: fields.text_de,
       p_text_ar: fields.text_ar,
       p_text_en: fields.text_en,
       p_category: fields.category,
       p_tier: fields.tier,
+      p_question_type: fields.question_type,
     });
     if (error) throw error;
   },
@@ -1442,9 +1602,9 @@ export const admin = {
   // array — the caller indexes by each row's own daily_slot, not array
   // position.
   getDailyQuestions: async () => {
-    const { data, error } = await supabase
+    const { data, error } = await (supabase as any)
       .from("questions")
-      .select("id, text_de, text_ar, text_en, category, tier, daily_slot, daily_date, source, display_number")
+      .select("id, text_de, text_ar, text_en, category, tier, question_type, daily_slot, daily_date, source, display_number")
       .eq("is_daily", true)
       .not("daily_slot", "is", null)
       .order("daily_slot", { ascending: true });
