@@ -31,6 +31,12 @@ export const Colors = {
   purple:      "#6D28D9",
   purpleMid:   "#8B5CF6",
   purpleLight: "#EDE9FE",
+  // Weekly Archive's section header accent only (2026-08 "bring color
+  // back" pass) — every other blue-ish need in the app already has its
+  // own token (teal, accent, etc.), so this stays scoped rather than
+  // becoming a second general-purpose accent.
+  blue:        "#3B82F6",
+  blueDim:     "rgba(59,130,246,0.14)",
 } as const;
 
 // Couple mode's warmer accent — a purple-pink gradient distinct from the

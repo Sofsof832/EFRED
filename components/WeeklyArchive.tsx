@@ -33,6 +33,7 @@ import { questions as questionsApi, answers as answersApi, auth, supabase } from
 import type { Enums } from "../lib/database.types";
 import { useAuthStore, useProgressStore } from "../store";
 import { showAlert } from "../lib/alert";
+import { SectionHeaderLine } from "./SectionHeaderLine";
 
 interface WeeklyArchiveProps {
   lang: Lang;
@@ -224,7 +225,10 @@ export function WeeklyArchive({ lang }: WeeklyArchiveProps) {
     <View style={styles.section}>
       <View style={[styles.headerRow, flexRow(isRtl)]}>
         <View style={styles.headerLeft}>
-          <Text style={[styles.title, isRtl && styles.rtl]}>{t.weeklyArchive.sectionTitle}</Text>
+          {/* marginBottom:0 — headerLeft's own `gap:2` already spaces this
+              from statsLine below it; SectionHeaderLine's default margin
+              would otherwise double up that spacing. */}
+          <SectionHeaderLine emoji="🗓️" label={t.weeklyArchive.sectionTitle} color={Colors.blue} isRtl={isRtl} style={{ marginBottom: 0 }} />
           {!loading && rows.length > 0 && (
             <Text style={[styles.statsLine, isRtl && styles.rtl]}>
               {t.weeklyArchive.statsLine(totalAnswers, totalQuestions)}
@@ -443,7 +447,6 @@ const styles = StyleSheet.create({
 
   headerRow: { alignItems: "flex-start", justifyContent: "space-between" },
   headerLeft: { flex: 1, gap: 2 },
-  title: { ...Typography.label, color: Colors.muted, textTransform: "uppercase", letterSpacing: 1.2 },
   statsLine: { ...Typography.caption, color: Colors.sub },
 
   openPill: {

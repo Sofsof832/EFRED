@@ -89,7 +89,7 @@ export interface Room {
   // tie/sudden-death follow-up, or whosaidit's/impostor's advance_round)
   // has run. Host-driven only (see rooms.startGame / rooms.closeRound /
   // rooms.resolveTie / rooms.startSuddenDeath in lib/supabase.ts).
-  phase: "lobby" | "playing" | "scoring" | "tie_pending" | "sudden_death" | "guessing" | "accusing" | "ended";
+  phase: "lobby" | "playing" | "scoring" | "tie_pending" | "sudden_death" | "guessing" | "accusing" | "predicting" | "judging" | "ended";
   // Only set while phase === 'sudden_death' — the 15s blitz deadline,
   // as a real timestamp column (not a bare realtime broadcast) so a
   // late-joining or reconnecting client computes the same countdown.

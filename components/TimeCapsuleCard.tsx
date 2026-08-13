@@ -27,6 +27,7 @@ import {
   KeyboardAvoidingView,
   Platform,
 } from "react-native";
+import { LinearGradient } from "expo-linear-gradient";
 import { Colors, Spacing, Typography, BorderRadius } from "../constants/design";
 import { useAuthStore } from "../store";
 import { translations, type Lang } from "../lib/i18n";
@@ -36,6 +37,15 @@ import { showAlert } from "../lib/alert";
 import { scheduleTimeCapsuleNotification } from "../lib/notifications";
 
 const MAX_LEN = 500;
+
+// Tile restyle (2026-08 "bring color back" pass) — a distinct amber from
+// Colors.amber, per spec. Gradient is a plain (non-Animated) background,
+// separate from tileGlowBorder's own native-driver-only opacity pulse
+// below (see the file header note — nothing here mixes a JS-driven value
+// into that animation's style array).
+const TIME_CAPSULE_AMBER = "#EF9F27";
+const TIME_CAPSULE_AMBER_LIGHT = "#FFCB80";
+const TIME_CAPSULE_GRADIENT: [string, string] = [TIME_CAPSULE_AMBER + "33", Colors.surface];
 
 function pickText(
   row: { text_de: string; text_ar: string; text_en: string | null } | null,
@@ -170,6 +180,17 @@ export function TimeCapsuleCard({ lang }: { lang: Lang }) {
         onPress={handlePress}
         activeOpacity={isLocked ? 1 : 0.85}
       >
+        <LinearGradient
+          colors={TIME_CAPSULE_GRADIENT}
+          start={{ x: 0, y: 0 }}
+          end={{ x: 1, y: 1 }}
+          style={StyleSheet.absoluteFillObject}
+        />
+        {/* Background flourish — mirrors to the tile's bottom-start corner
+            in RTL, same reasoning as the Heute question card's corner
+            flourish (a fixed screen-side position would sit oddly once
+            the whole layout has mirrored). */}
+        <Text style={[styles.tileFlourish, { [isRtl ? "left" : "right"]: -6 } as any]}>⏳</Text>
         {(isLocked || readyEntry) && (
           <Animated.View
             pointerEvents="none"
@@ -519,7 +540,7 @@ const styles = StyleSheet.create({
     flex: 1,
     borderRadius: BorderRadius.lg,
     borderWidth: 1,
-    borderColor: Colors.border,
+    borderColor: TIME_CAPSULE_AMBER + "59",
     backgroundColor: Colors.surface,
     paddingVertical: Spacing.md,
     alignItems: "center",
@@ -528,6 +549,7 @@ const styles = StyleSheet.create({
   },
   tileLocked: { borderColor: "rgba(217,119,6,0.35)", backgroundColor: "#181410" },
   tileReady: { borderColor: Colors.amber, backgroundColor: "#221a0d" },
+  tileFlourish: { position: "absolute", bottom: -14, fontSize: 56, opacity: 0.15 },
   tileGlowBorder: {
     ...StyleSheet.absoluteFillObject,
     borderRadius: BorderRadius.lg,
@@ -535,8 +557,8 @@ const styles = StyleSheet.create({
   tileGlowBorderLocked: { borderWidth: 1.5, borderColor: Colors.amber },
   tileGlowBorderReady: { borderWidth: 2, borderColor: Colors.amber },
   tileIcon: { fontSize: 22 },
-  tileLabel: { ...Typography.caption, color: Colors.sub, fontWeight: "700" },
-  tileStatus: { ...Typography.label, color: Colors.muted },
+  tileLabel: { ...Typography.caption, color: TIME_CAPSULE_AMBER_LIGHT, fontWeight: "700" },
+  tileStatus: { ...Typography.label, color: TIME_CAPSULE_AMBER + "99" },
   tileStatusReadyTxt: { color: Colors.amber, fontWeight: "700" },
 
   // ── Modals (shared) ──

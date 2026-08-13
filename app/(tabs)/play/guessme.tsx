@@ -1,0 +1,1230 @@
+// app/(tabs)/play/guessme.tsx
+// "Errate meine Antwort" — "how well do you know me" Party variant. Own
+// screen rather than a phase branch inside party.tsx, same precedent as
+// whosaidit.tsx/impostor.tsx: a distinct enough phase machine (answering
+// -> predicting -> judging -> reveal) to not risk bolting it onto an
+// already-large stateful screen.
+//
+// Unlike impostor mode, this DOES reuse a single shared rooms.question_id
+// per round (same as Party/whosaidit) — the thing that varies per round is
+// WHO answers it (guessme_rounds.target_user_id), not the question itself.
+// Answer phase reuses answers.submit unchanged (room_id set, so it stays
+// out of the Feed, same as every other Party/whosaidit answer).
+//
+// See supabase/sql/guessme_mode.sql's header comment (decision #1) for the
+// one security gap this app's own UI cannot fully close on its own: the
+// target's answer text is technically queryable directly against
+// public.answers by anyone who knows the room's question_id, because that
+// table's RLS predates this mode and is shared by every mode that writes
+// into it. This screen never exposes it through any path it controls
+// before reveal (guessme_rounds.target_answer_id itself stays null until
+// then) — see getGuessmeRound/enterReveal below.
+//
+// Every Animated.Value in this file is native-driver-only (opacity/
+// transform) — no width bars, no JS-driven interpolations sharing a style
+// object with a native one. See feedback_animation_rules: mixing native-
+// and JS-driven animation in the same style object has crashed this app
+// three times; the fix here is structural (nothing to mix), same as
+// whosaidit.tsx/impostor.tsx.
+
+import React, { useState, useRef, useEffect, useMemo } from "react";
+import {
+  View,
+  Text,
+  TextInput,
+  TouchableOpacity,
+  ScrollView,
+  StyleSheet,
+  Animated,
+  KeyboardAvoidingView,
+  Platform,
+  ActivityIndicator,
+  Share,
+} from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { LinearGradient } from "expo-linear-gradient";
+import * as Haptics from "expo-haptics";
+import * as Clipboard from "expo-clipboard";
+import { safeImpact, safeNotification } from "../../../lib/haptics";
+import { playSound } from "../../../lib/sound";
+import { Colors, Spacing, Typography, BorderRadius } from "../../../constants/design";
+import { useLangStore, useAuthStore, useRoomStore, type Room } from "../../../store";
+import { rooms as roomsApi, answers as answersApi, questions as questionsApi } from "../../../lib/supabase";
+import type { Enums } from "../../../lib/database.types";
+import { translations, LANGS, type Lang } from "../../../lib/i18n";
+import { flexRow } from "../../../lib/rtl";
+import { Avatar } from "../../../components/Avatar";
+import { ARENAS } from "../../../lib/arenas";
+import { showAlert } from "../../../lib/alert";
+
+type Phase = "entry" | "lobby" | "answering" | "predicting" | "judging" | "reveal" | "ended";
+
+type GuessmeRound = { target_user_id: string; target_answer_id: string | null };
+type PredictionRow = {
+  predictor_id: string;
+  prediction_text: string;
+  is_correct: boolean | null;
+  predictor: { username: string; avatar_url: string | null } | null;
+};
+type RevealPrediction = { predictorId: string; username: string; avatarUrl: string | null; text: string; correct: boolean };
+type RevealInfo = { targetUserId: string | null; targetAnswerText: string; predictions: RevealPrediction[] };
+
+const GUESSME_COLOR = "#8B7FE8";
+const GUESSME_COLOR_DARK = "#5C4FC4";
+const ANSWER_TIME = 45;
+const MIN_PLAYERS = 3;
+const MAX_PLAYERS = 8;
+const MAX_CARDS = 8;
+const ROUND_RETRY_ATTEMPTS = 3;
+const ROUND_RETRY_DELAY_MS = 300;
+
+function entryCardGradient(color: string): [string, string] {
+  return [color + "35", Colors.bg];
+}
+
+function pickText(q: { text_de: string; text_ar: string; text_en: string | null } | null | undefined, lang: Lang): string {
+  if (!q) return "";
+  return lang === "AR" ? q.text_ar : lang === "EN" ? (q.text_en ?? q.text_de) : q.text_de;
+}
+
+async function refetchParticipants() {
+  const room = useRoomStore.getState().room;
+  if (!room) return;
+  try {
+    const rows = await roomsApi.getParticipants(room.id);
+    useRoomStore.getState().setParticipants(
+      (rows ?? []).map((r: any) => ({
+        id: r.id,
+        room_id: r.room_id,
+        user_id: r.user_id,
+        guest_name: r.guest_name,
+        score: r.score,
+        is_ready: r.is_ready,
+        username: r.users?.username ?? null,
+        avatar_url: r.users?.avatar_url ?? null,
+      }))
+    );
+  } catch {
+    // Best-effort; the list just stays as it was.
+  }
+}
+
+export default function GuessmeScreen() {
+  const insets = useSafeAreaInsets();
+  const { lang, setLang } = useLangStore();
+  const t = translations[lang];
+  const langKey = lang.toLowerCase() as "de" | "ar" | "en";
+  const isRtl = lang === "AR";
+  const currentUser = useAuthStore((s) => s.user);
+
+  const { room, participants, isHost, setRoom, setParticipants, setChannel, setIsHost, leaveRoom } = useRoomStore();
+
+  const [phase, setPhase] = useState<Phase>("entry");
+  const [joinInput, setJoinInput] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [pendingArenaId, setPendingArenaId] = useState<string | null>(null);
+  const [codeCopied, setCodeCopied] = useState(false);
+
+  const [input, setInput] = useState("");
+  const [timeLeft, setTimeLeft] = useState(ANSWER_TIME);
+  const [submitted, setSubmitted] = useState(false);
+  const [myAnswerText, setMyAnswerText] = useState("");
+  const [currentQuestion, setCurrentQuestion] = useState<{ text_de: string; text_ar: string; text_en: string } | null>(null);
+  const [guessmeRound, setGuessmeRound] = useState<GuessmeRound | null>(null);
+
+  const [predictionSubmitted, setPredictionSubmitted] = useState(false);
+
+  const [predictions, setPredictions] = useState<PredictionRow[]>([]);
+  const [judgeMarks, setJudgeMarks] = useState<Record<string, boolean>>({});
+
+  const [revealInfo, setRevealInfo] = useState<RevealInfo | null>(null);
+  const [revealLoading, setRevealLoading] = useState(false);
+
+  const lastRoomStateRef = useRef<{ phase: string; round: number } | null>(null);
+  const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+
+  const fadeAnim = useRef(new Animated.Value(1)).current;
+  const cardAnims = useRef(Array.from({ length: MAX_CARDS }, () => new Animated.Value(0))).current;
+  const targetBannerAnim = useRef(new Animated.Value(0)).current;
+
+  // ── Unmount only ─────────────────────────────────────────────
+  useEffect(() => () => {
+    stopTimer();
+    useRoomStore.getState().channel?.unsubscribe();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // ── Single round/phase-transition effect — the whole game loop.
+  // Same stale-fetch guard idiom as whosaidit.tsx/impostor.tsx: tracks the
+  // room's own (phase, round_number) in a ref so a same-value re-delivery
+  // (e.g. a reconnect) never re-dispatches a transition that already ran.
+  useEffect(() => {
+    if (!room) return;
+    const prev = lastRoomStateRef.current;
+    lastRoomStateRef.current = { phase: room.phase, round: room.round_number };
+    if (!prev) return;
+
+    const roundChanged = room.round_number !== prev.round;
+    const phaseChanged = room.phase !== prev.phase;
+    if (!roundChanged && !phaseChanged) return;
+
+    if (room.phase === "ended") {
+      stopTimer();
+      setPhase("ended");
+      return;
+    }
+    if (room.phase === "predicting" && !roundChanged) {
+      enterPredicting();
+      return;
+    }
+    if (room.phase === "judging" && !roundChanged) {
+      enterJudging();
+      return;
+    }
+    if (room.phase === "scoring" && !roundChanged) {
+      enterReveal();
+      return;
+    }
+    if (room.phase === "playing" && roundChanged) {
+      enterAnswering();
+      return;
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [room?.phase, room?.round_number]);
+
+  const startTimer = () => {
+    setTimeLeft(ANSWER_TIME);
+    timerRef.current = setInterval(() => {
+      setTimeLeft((prev) => {
+        if (prev <= 1) {
+          if (timerRef.current) clearInterval(timerRef.current);
+          handleTimeUp();
+          return 0;
+        }
+        const next = prev - 1;
+        if (next <= 5 && next > 0) safeImpact(Haptics.ImpactFeedbackStyle.Light);
+        return next;
+      });
+    }, 1000);
+  };
+  const stopTimer = () => {
+    if (timerRef.current) clearInterval(timerRef.current);
+    timerRef.current = null;
+  };
+  const handleTimeUp = () => {
+    stopTimer();
+    if (input.trim() && !submitted) submitAnswer();
+  };
+
+  // ── Room actions ───────────────────────────────────────────────
+  const enterRoom = (roomRow: Room, host: boolean) => {
+    setRoom(roomRow);
+    setIsHost(host);
+    lastRoomStateRef.current = { phase: roomRow.phase, round: roomRow.round_number };
+    refetchParticipants();
+
+    const channel = roomsApi.subscribeToRoom(roomRow.id, {
+      onParticipantJoin: refetchParticipants,
+      onParticipantUpdate: refetchParticipants,
+      onRoomUpdate: (payload: any) => useRoomStore.getState().setRoom(payload.new as Room),
+    });
+    setChannel(channel);
+
+    if (roomRow.phase === "playing") enterAnswering();
+    else if (roomRow.phase === "predicting") enterPredicting();
+    else if (roomRow.phase === "judging") enterJudging();
+    else if (roomRow.phase === "scoring") enterReveal();
+    else if (roomRow.phase === "ended") setPhase("ended");
+    else setPhase("lobby");
+  };
+
+  const handleCreate = async (arenaId: string) => {
+    if (!currentUser) {
+      showAlert(t.guessme.notLoggedInTitle, t.guessme.notLoggedInMsg);
+      return;
+    }
+    if (busy) return;
+    setBusy(true);
+    setPendingArenaId(arenaId);
+    try {
+      const roomRow = await roomsApi.create({
+        tier: "standard",
+        mode: "guessme",
+        max_players: MAX_PLAYERS,
+        category: arenaId === "mixed" ? undefined : arenaId,
+      });
+      enterRoom(roomRow as Room, true);
+    } catch (err) {
+      console.error("[Guessme] handleCreate failed:", err instanceof Error ? err.message : err);
+      showAlert(t.guessme.createFailedTitle, t.guessme.createFailedMsg);
+    } finally {
+      setPendingArenaId(null);
+      setBusy(false);
+    }
+  };
+
+  const handleJoin = async () => {
+    const code = joinInput.trim().toUpperCase();
+    if (code.length < 6) {
+      showAlert(t.guessme.invalidCodeTitle, t.guessme.invalidCodeMsg);
+      return;
+    }
+    if (!currentUser) {
+      showAlert(t.guessme.notLoggedInTitle, t.guessme.notLoggedInMsg);
+      return;
+    }
+    if (busy) return;
+    setBusy(true);
+    try {
+      const roomRow = await roomsApi.join(code, undefined, "guessme");
+      if (roomRow.mode !== "guessme") {
+        showAlert("", t.guessme.wrongModeMsg);
+        return;
+      }
+      enterRoom(roomRow as Room, roomRow.host_id === currentUser?.id);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "";
+      if (msg.includes("Room mode mismatch")) {
+        showAlert("", t.guessme.wrongModeMsg);
+        return;
+      }
+      if (msg.includes("requires an account")) {
+        showAlert(t.guessme.notLoggedInTitle, t.guessme.notLoggedInMsg);
+        return;
+      }
+      showAlert(t.guessme.invalidCodeTitle, t.guessme.invalidCodeMsg);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleCopyCode = async () => {
+    if (!room) return;
+    await Clipboard.setStringAsync(room.code);
+    safeImpact(Haptics.ImpactFeedbackStyle.Light);
+    setCodeCopied(true);
+    setTimeout(() => setCodeCopied(false), 1500);
+  };
+
+  const handleShareInvite = async () => {
+    if (!room) return;
+    try {
+      await Share.share({ message: t.guessme.shareMessage(room.code) });
+    } catch {
+      // Best-effort — the user may have dismissed the share sheet.
+    }
+  };
+
+  const handleLeave = () => {
+    stopTimer();
+    leaveRoom();
+    setPhase("entry");
+    setJoinInput("");
+    setInput("");
+    setSubmitted(false);
+    setMyAnswerText("");
+    setCurrentQuestion(null);
+    setGuessmeRound(null);
+    setPredictionSubmitted(false);
+    setPredictions([]);
+    setJudgeMarks({});
+    setRevealInfo(null);
+  };
+
+  const handleStartGame = async () => {
+    if (!room || busy || participants.length < MIN_PLAYERS) return;
+    setBusy(true);
+    try {
+      await roomsApi.startGame(room.id);
+    } catch (err) {
+      console.error("[Guessme] startGame failed:", err instanceof Error ? err.message : err);
+      showAlert(t.guessme.createFailedTitle, t.guessme.createFailedMsg);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // ── Answering ────────────────────────────────────────────────
+  // getGuessmeRound tells this client who's answering this round — a short
+  // retry loop covers the (in practice, race-free — see
+  // room-actions/index.ts's advance_round comment for why guessme's
+  // start_guessme_round call is ordered to avoid it entirely) window right
+  // after a round starts, purely as defensive insurance, not because a
+  // known race requires it.
+  const fetchGuessmeRoundWithRetry = async (roomId: string, roundNumber: number): Promise<GuessmeRound | null> => {
+    for (let attempt = 0; attempt < ROUND_RETRY_ATTEMPTS; attempt++) {
+      try {
+        const gr = await roomsApi.getGuessmeRound(roomId, roundNumber);
+        if (gr) return gr;
+      } catch (err) {
+        console.error("[Guessme] getGuessmeRound failed:", err instanceof Error ? err.message : err);
+      }
+      await new Promise((resolve) => setTimeout(resolve, ROUND_RETRY_DELAY_MS));
+    }
+    return null;
+  };
+
+  const enterAnswering = async () => {
+    stopTimer();
+    setInput("");
+    setSubmitted(false);
+    setMyAnswerText("");
+    setCurrentQuestion(null);
+    setGuessmeRound(null);
+    setPredictionSubmitted(false);
+    setPredictions([]);
+    setJudgeMarks({});
+    setRevealInfo(null);
+    setPhase("answering");
+    const currentRoom = useRoomStore.getState().room;
+    if (!currentRoom) return;
+    const [q, gr] = await Promise.all([
+      currentRoom.question_id ? questionsApi.getById(currentRoom.question_id).catch(() => null) : Promise.resolve(null),
+      fetchGuessmeRoundWithRetry(currentRoom.id, currentRoom.round_number),
+    ]);
+    if (q) setCurrentQuestion(q as any);
+    setGuessmeRound(gr);
+    if (gr?.target_user_id === currentUser?.id) startTimer();
+  };
+
+  const submitAnswer = async () => {
+    const currentRoom = useRoomStore.getState().room;
+    if (!input.trim() || busy || !currentRoom?.question_id) return;
+    safeImpact(Haptics.ImpactFeedbackStyle.Medium);
+    playSound("submit");
+    setBusy(true);
+    try {
+      await answersApi.submit({
+        question_id: currentRoom.question_id,
+        text: input.trim(),
+        // No style-pick step in this mode — required only because it
+        // reuses the shared answers.submit path unchanged. Never shown.
+        style: "honest" as Enums<"answer_style">,
+        language: lang.toLowerCase() as Enums<"language_code">,
+        room_id: currentRoom.id,
+      });
+      setMyAnswerText(input.trim());
+      stopTimer();
+      setSubmitted(true);
+      await handleCloseAnswering();
+    } catch (err) {
+      console.error("[Guessme] submitAnswer failed:", err instanceof Error ? err.message : err);
+      showAlert(t.guessme.createFailedTitle, t.guessme.createFailedMsg);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // Self-triggered by the target right after their own submit succeeds —
+  // nothing left for them to decide at this point, unlike
+  // handleStartJudging below. A couple of quiet retries cover a transient
+  // network hiccup; a persistent failure just leaves the target on a
+  // brief spinner, logged, same "best-effort, not a new sync mechanism"
+  // posture as every other close_* action in this app.
+  const handleCloseAnswering = async (attempts = 2) => {
+    const currentRoom = useRoomStore.getState().room;
+    if (!currentRoom) return;
+    for (let i = 0; i < attempts; i++) {
+      try {
+        await roomsApi.closeGuessmeAnswering(currentRoom.id);
+        return;
+      } catch (err) {
+        console.error("[Guessme] closeGuessmeAnswering failed:", err instanceof Error ? err.message : err);
+        if (i < attempts - 1) await new Promise((resolve) => setTimeout(resolve, 400));
+      }
+    }
+  };
+
+  // ── Predicting ───────────────────────────────────────────────
+  const enterPredicting = async () => {
+    stopTimer();
+    setPredictionSubmitted(false);
+    setInput("");
+    setPhase("predicting");
+    const currentRoom = useRoomStore.getState().room;
+    if (!currentRoom) return;
+    const [q, gr] = await Promise.all([
+      currentRoom.question_id ? questionsApi.getById(currentRoom.question_id).catch(() => null) : Promise.resolve(null),
+      roomsApi.getGuessmeRound(currentRoom.id, currentRoom.round_number).catch(() => null),
+    ]);
+    if (q) setCurrentQuestion(q as any);
+    if (gr) setGuessmeRound(gr);
+  };
+
+  const submitPrediction = async () => {
+    const currentRoom = useRoomStore.getState().room;
+    if (!input.trim() || busy || !currentRoom) return;
+    safeImpact(Haptics.ImpactFeedbackStyle.Medium);
+    playSound("submit");
+    setBusy(true);
+    try {
+      await roomsApi.submitPrediction(currentRoom.id, currentRoom.round_number, input.trim());
+      setPredictionSubmitted(true);
+    } catch (err) {
+      console.error("[Guessme] submitPrediction failed:", err instanceof Error ? err.message : err);
+      showAlert(t.guessme.createFailedTitle, t.guessme.createFailedMsg);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleStartJudging = async () => {
+    const currentRoom = useRoomStore.getState().room;
+    if (!currentRoom || busy) return;
+    setBusy(true);
+    try {
+      await roomsApi.closeGuessmePredicting(currentRoom.id);
+    } catch (err) {
+      console.error("[Guessme] closeGuessmePredicting failed:", err instanceof Error ? err.message : err);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // ── Judging ──────────────────────────────────────────────────
+  const enterJudging = async () => {
+    setPhase("judging");
+    const currentRoom = useRoomStore.getState().room;
+    if (!currentRoom) return;
+    let gr: GuessmeRound | null = null;
+    try {
+      gr = await roomsApi.getGuessmeRound(currentRoom.id, currentRoom.round_number);
+    } catch (err) {
+      console.error("[Guessme] getGuessmeRound failed:", err instanceof Error ? err.message : err);
+    }
+    if (gr) setGuessmeRound(gr);
+    if (gr?.target_user_id === currentUser?.id) {
+      // myAnswerText is only ever populated locally by this session's own
+      // submitAnswer — a target who reloads, backgrounds, or joins mid-
+      // round straight into 'judging' (see enterRoom's initial dispatch)
+      // would otherwise see their own pinned answer render blank. This is
+      // the target reading their OWN answer (answers.getOwnForQuestion,
+      // user_id-scoped), unrelated to the reveal-secrecy design above.
+      if (!myAnswerText && currentRoom.question_id) {
+        try {
+          const mine = await answersApi.getOwnForQuestion(currentRoom.question_id, currentUser!.id);
+          if (mine?.text) setMyAnswerText(mine.text);
+        } catch (err) {
+          console.error("[Guessme] getOwnForQuestion failed:", err instanceof Error ? err.message : err);
+        }
+      }
+      try {
+        const preds = await roomsApi.getGuessmePredictions(currentRoom.id, currentRoom.round_number);
+        const rows = preds as unknown as PredictionRow[];
+        setPredictions(rows);
+        const marks: Record<string, boolean> = {};
+        for (const p of rows) marks[p.predictor_id] = false;
+        setJudgeMarks(marks);
+      } catch (err) {
+        console.error("[Guessme] getGuessmePredictions failed:", err instanceof Error ? err.message : err);
+        setPredictions([]);
+      }
+    }
+  };
+
+  const toggleJudgeMark = (predictorId: string) => {
+    safeImpact(Haptics.ImpactFeedbackStyle.Light);
+    setJudgeMarks((prev) => ({ ...prev, [predictorId]: !prev[predictorId] }));
+  };
+
+  const handleFinishJudging = async () => {
+    const currentRoom = useRoomStore.getState().room;
+    if (!currentRoom || busy) return;
+    setBusy(true);
+    try {
+      const results = predictions.map((p) => ({ predictor_id: p.predictor_id, is_correct: !!judgeMarks[p.predictor_id] }));
+      await roomsApi.judgePredictions(currentRoom.id, currentRoom.round_number, results);
+    } catch (err) {
+      console.error("[Guessme] judgePredictions failed:", err instanceof Error ? err.message : err);
+      showAlert(t.guessme.createFailedTitle, t.guessme.createFailedMsg);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // ── Reveal ───────────────────────────────────────────────────
+  const playRevealAnimation = (count: number) => {
+    cardAnims.forEach((v) => v.setValue(0));
+    targetBannerAnim.setValue(0);
+    for (let i = 0; i < Math.min(count, MAX_CARDS); i++) {
+      Animated.sequence([
+        Animated.delay(i * 350),
+        Animated.spring(cardAnims[i], { toValue: 1, friction: 7, useNativeDriver: true }),
+      ]).start();
+    }
+    Animated.sequence([
+      Animated.delay(Math.min(count, MAX_CARDS) * 350 + 300),
+      Animated.spring(targetBannerAnim, { toValue: 1, friction: 6, useNativeDriver: true }),
+    ]).start();
+  };
+
+  // Every client independently rebuilds the reveal from raw RLS-readable
+  // rows once phase='scoring' — same pattern as impostor.tsx's
+  // enterReveal: judge_predictions' RETURNS TABLE only ever reaches the
+  // target who called it, so this is the one path every client (target
+  // included) actually renders from.
+  const enterReveal = async () => {
+    const currentRoom = useRoomStore.getState().room;
+    if (!currentRoom) return;
+    setRevealLoading(true);
+    let predCount = 0;
+    try {
+      const [gr, preds] = await Promise.all([
+        roomsApi.getGuessmeRound(currentRoom.id, currentRoom.round_number),
+        roomsApi.getGuessmePredictions(currentRoom.id, currentRoom.round_number),
+      ]);
+      const rows = preds as unknown as PredictionRow[];
+      predCount = rows.length;
+      let targetAnswerText = "";
+      if (gr?.target_answer_id) {
+        const ans = await answersApi.getById(gr.target_answer_id).catch(() => null);
+        targetAnswerText = (ans as any)?.text ?? "";
+      }
+      if (gr) setGuessmeRound(gr);
+      setRevealInfo({
+        targetUserId: gr?.target_user_id ?? null,
+        targetAnswerText,
+        predictions: rows.map((p) => ({
+          predictorId: p.predictor_id,
+          username: p.predictor?.username ?? "?",
+          avatarUrl: p.predictor?.avatar_url ?? null,
+          text: p.prediction_text,
+          correct: !!p.is_correct,
+        })),
+      });
+    } catch (err) {
+      console.error("[Guessme] enterReveal fetch failed:", err instanceof Error ? err.message : err);
+      setRevealInfo(null);
+    } finally {
+      setRevealLoading(false);
+    }
+    await refetchParticipants();
+    setPhase("reveal");
+    playRevealAnimation(predCount);
+  };
+
+  const handleAdvanceRound = async () => {
+    if (!room || busy) return;
+    setBusy(true);
+    try {
+      await roomsApi.advanceRound(room.id);
+    } catch (err) {
+      console.error("[Guessme] advanceRound failed:", err instanceof Error ? err.message : err);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // is_correct is already server-authoritative (judge_predictions wrote
+  // it) — this is purely a display-side tally, not a recomputation of the
+  // scoring rule itself (unlike impostor.tsx's revealComputed, which does
+  // have to recompute a vote tally client-side).
+  const revealComputed = useMemo(() => {
+    if (!revealInfo) return null;
+    const correctCount = revealInfo.predictions.filter((p) => p.correct).length;
+    return { correctCount, targetXp: correctCount * 3 };
+  }, [revealInfo]);
+
+  const switchLang = (l: Lang) => {
+    if (l === lang) return;
+    Animated.sequence([
+      Animated.timing(fadeAnim, { toValue: 0, duration: 100, useNativeDriver: true }),
+      Animated.timing(fadeAnim, { toValue: 1, duration: 200, useNativeDriver: true }),
+    ]).start();
+    setLang(l);
+  };
+
+  const sortedParticipants = useMemo(
+    () => [...participants].sort((a, b) => (b.score ?? 0) - (a.score ?? 0)),
+    [participants]
+  );
+
+  const isTarget = !!currentUser && guessmeRound?.target_user_id === currentUser.id;
+  const targetParticipant = useMemo(
+    () => participants.find((p) => p.user_id === guessmeRound?.target_user_id) ?? null,
+    [participants, guessmeRound]
+  );
+  const revealTargetParticipant = useMemo(
+    () => participants.find((p) => p.user_id === revealInfo?.targetUserId) ?? null,
+    [participants, revealInfo]
+  );
+
+  return (
+    <KeyboardAvoidingView style={styles.root} behavior={Platform.OS === "ios" ? "padding" : "height"}>
+      <ScrollView
+        contentContainerStyle={[styles.content, { paddingTop: insets.top + 12 }]}
+        showsVerticalScrollIndicator={false}
+        keyboardShouldPersistTaps="handled"
+      >
+        {/* ── Top bar ─────────────────────────────────────── */}
+        <View style={[styles.topBar, flexRow(isRtl)]}>
+          <Text style={styles.wordmark} numberOfLines={1}>
+            {phase === "entry" || !room ? t.guessme.entryTitle : `${t.guessme.entryTitle}  ·  ${room.code}`}
+          </Text>
+          <View style={styles.topRight}>
+            <View style={styles.langPill}>
+              {LANGS.map((l) => (
+                <TouchableOpacity key={l} onPress={() => switchLang(l)}
+                  style={[styles.langBtn, lang === l && styles.langBtnOn]} activeOpacity={0.7}>
+                  <Text style={[styles.langTxt, lang === l && styles.langTxtOn]}>{l}</Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+            {phase !== "entry" && (
+              <TouchableOpacity onPress={handleLeave} style={styles.leaveBtn}>
+                <Text style={styles.leaveTxt}>✕</Text>
+              </TouchableOpacity>
+            )}
+          </View>
+        </View>
+
+        <Animated.View style={{ opacity: fadeAnim }}>
+
+          {/* ══════════════ ENTRY ══════════════ */}
+          {phase === "entry" && (
+            <View style={styles.entryWrap}>
+              <Text style={styles.entryEmoji}>🔮</Text>
+              <Text style={[styles.entryTitle, isRtl && styles.rtl]}>{t.guessme.entryTitle}</Text>
+              <Text style={[styles.entrySub, isRtl && styles.rtl]}>{t.guessme.entrySub}</Text>
+
+              <Text style={[styles.sectionLabel, isRtl && styles.rtl]}>{t.guessme.pickCategoryTitle}</Text>
+              <View style={[styles.modeGrid, flexRow(isRtl)]}>
+                {ARENAS.map((a) => {
+                  const isMixed = a.id === "mixed";
+                  const title = isMixed ? t.guessme.freePlayTitle : a.names[langKey];
+                  const subtitle = isMixed ? t.guessme.freePlaySubtitle : t.guessme.arenaCardSubtitle(a.names[langKey]);
+                  return (
+                    <TouchableOpacity
+                      key={a.id}
+                      onPress={() => handleCreate(a.id)}
+                      activeOpacity={0.85}
+                      disabled={busy}
+                      style={styles.modeCardWrap}
+                    >
+                      <LinearGradient
+                        colors={entryCardGradient(GUESSME_COLOR)}
+                        start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }}
+                        style={[styles.entryModeCard, { borderColor: GUESSME_COLOR + "40" }]}
+                      >
+                        <Text style={styles.entryModeCardEmoji}>{a.icon}</Text>
+                        <Text style={[styles.entryModeCardTitle, isRtl && styles.rtl]} numberOfLines={1}>{title}</Text>
+                        <Text style={[styles.entryModeCardSub, isRtl && styles.rtl]} numberOfLines={2}>{subtitle}</Text>
+                        {pendingArenaId === a.id && <ActivityIndicator color="#fff" />}
+                      </LinearGradient>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+
+              <View style={[styles.dividerRow, flexRow(isRtl)]}>
+                <View style={styles.dividerLine} />
+                <Text style={styles.dividerTxt}>{t.guessme.orJoin}</Text>
+                <View style={styles.dividerLine} />
+              </View>
+
+              <View style={[styles.joinRow, flexRow(isRtl)]}>
+                <TextInput
+                  style={[styles.codeInput, isRtl && styles.rtl]}
+                  placeholder={t.guessme.codePlaceholder}
+                  placeholderTextColor={Colors.muted}
+                  value={joinInput}
+                  onChangeText={(text) => setJoinInput(text.toUpperCase().slice(0, 6))}
+                  autoCapitalize="characters"
+                  maxLength={6}
+                />
+                <TouchableOpacity
+                  style={[styles.joinBtn, (joinInput.trim().length < 6 || busy) && styles.joinBtnOff]}
+                  onPress={handleJoin}
+                  disabled={joinInput.trim().length < 6 || busy}
+                  activeOpacity={0.85}
+                >
+                  <Text style={styles.joinBtnTxt}>{t.guessme.join}</Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+          )}
+
+          {/* ══════════════ LOBBY ══════════════ */}
+          {phase === "lobby" && room && (
+            <View>
+              <LinearGradient
+                colors={[GUESSME_COLOR, GUESSME_COLOR_DARK]}
+                start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }}
+                style={styles.codeCard}
+              >
+                <Text style={styles.codeCardLabel}>{t.guessme.roomCodeLabel}</Text>
+                <Text style={styles.codeCardCode}>{room.code}</Text>
+                <Text style={styles.codeCardHint}>{t.guessme.shareCode}</Text>
+                <View style={[styles.codeActionsRow, flexRow(isRtl)]}>
+                  <TouchableOpacity onPress={handleCopyCode} style={styles.codeActionBtn} activeOpacity={0.8}>
+                    <Text style={styles.codeActionBtnTxt}>{codeCopied ? t.guessme.copiedConfirm : t.guessme.copyCode}</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity onPress={handleShareInvite} style={styles.codeActionBtn} activeOpacity={0.8}>
+                    <Text style={styles.codeActionBtnTxt}>{t.guessme.shareInvite}</Text>
+                  </TouchableOpacity>
+                </View>
+              </LinearGradient>
+
+              <Text style={[styles.playersReadyTxt, isRtl && styles.rtl]}>{t.guessme.playersReady(participants.length)}</Text>
+              <View style={styles.playersGrid}>
+                {participants.map((p) => (
+                  <View key={p.id} style={[styles.playerChip, flexRow(isRtl), p.user_id === currentUser?.id && styles.playerChipYou]}>
+                    <Avatar uri={p.avatar_url} label={p.username ?? "?"} size={26} />
+                    <Text style={styles.playerName}>
+                      {p.username ?? "?"}{p.user_id === room.host_id ? " 👑" : ""}
+                    </Text>
+                  </View>
+                ))}
+              </View>
+
+              {isHost ? (
+                <>
+                  <TouchableOpacity
+                    onPress={handleStartGame}
+                    disabled={busy || participants.length < MIN_PLAYERS}
+                    activeOpacity={0.85}
+                  >
+                    <LinearGradient
+                      colors={[GUESSME_COLOR, GUESSME_COLOR_DARK]}
+                      start={{ x: 0, y: 0 }} end={{ x: 1, y: 0 }}
+                      style={[styles.submitBtn, (busy || participants.length < MIN_PLAYERS) && styles.submitBtnOff]}
+                    >
+                      {busy ? <ActivityIndicator color="#fff" /> : <Text style={styles.submitBtnTxt}>{t.guessme.startGame}</Text>}
+                    </LinearGradient>
+                  </TouchableOpacity>
+                  {participants.length < MIN_PLAYERS && (
+                    <Text style={[styles.minPlayersHint, isRtl && styles.rtl]}>{t.guessme.minPlayersHint(participants.length)}</Text>
+                  )}
+                </>
+              ) : (
+                <Text style={[styles.waitingTxt, isRtl && styles.rtl]}>{t.guessme.hostHint}</Text>
+              )}
+            </View>
+          )}
+
+          {/* ══════════════ ANSWERING ══════════════ */}
+          {phase === "answering" && room && (
+            <View style={styles.answerWrap}>
+              <Text style={[styles.roundLabel, isRtl && styles.rtl]}>{t.guessme.roundLabel(room.round_number, room.total_rounds)}</Text>
+
+              {!currentQuestion || !guessmeRound ? (
+                <ActivityIndicator color={GUESSME_COLOR} style={{ marginVertical: Spacing.lg }} />
+              ) : isTarget ? (
+                <>
+                  <Text style={[styles.yourTurnTxt, { color: GUESSME_COLOR }, isRtl && styles.rtl]}>{t.guessme.yourTurnLabel}</Text>
+                  <Text style={[styles.questionTxt, isRtl && styles.rtl]}>{pickText(currentQuestion, lang)}</Text>
+
+                  {!submitted ? (
+                    <>
+                      <Text style={[styles.timerTxt, { color: timeLeft <= 10 ? Colors.red : GUESSME_COLOR }]}>{timeLeft}s</Text>
+                      <TextInput
+                        style={[styles.answerInput, isRtl && styles.rtl]}
+                        placeholder={t.guessme.placeholder}
+                        placeholderTextColor={Colors.muted}
+                        value={input}
+                        onChangeText={(text) => setInput(text.slice(0, 80))}
+                        multiline
+                        maxLength={80}
+                      />
+                      <TouchableOpacity onPress={submitAnswer} disabled={!input.trim() || busy} activeOpacity={0.85}>
+                        <LinearGradient
+                          colors={[GUESSME_COLOR, GUESSME_COLOR_DARK]}
+                          start={{ x: 0, y: 0 }} end={{ x: 1, y: 0 }}
+                          style={[styles.submitBtn, (!input.trim() || busy) && styles.submitBtnOff]}
+                        >
+                          {busy ? <ActivityIndicator color="#fff" /> : <Text style={styles.submitBtnTxt}>{t.guessme.submit}</Text>}
+                        </LinearGradient>
+                      </TouchableOpacity>
+                    </>
+                  ) : (
+                    <View style={styles.waitingCard}>
+                      <ActivityIndicator color={GUESSME_COLOR} />
+                    </View>
+                  )}
+                </>
+              ) : (
+                <View style={styles.waitingCard}>
+                  <Text style={[styles.questionTxt, isRtl && styles.rtl]}>{pickText(currentQuestion, lang)}</Text>
+                  <Avatar uri={targetParticipant?.avatar_url ?? null} label={targetParticipant?.username ?? "?"} size={40} />
+                  <ActivityIndicator color={GUESSME_COLOR} />
+                  <Text style={[styles.waitingTxt, isRtl && styles.rtl]}>
+                    {t.guessme.waitingForTargetLabel(targetParticipant?.username ?? "?")}
+                  </Text>
+                </View>
+              )}
+            </View>
+          )}
+
+          {/* ══════════════ PREDICTING ══════════════ */}
+          {phase === "predicting" && room && (
+            <View style={styles.answerWrap}>
+              <Text style={[styles.roundLabel, isRtl && styles.rtl]}>{t.guessme.roundLabel(room.round_number, room.total_rounds)}</Text>
+
+              {isTarget ? (
+                <View style={styles.waitingCard}>
+                  <ActivityIndicator color={GUESSME_COLOR} />
+                  <Text style={[styles.waitingTxt, isRtl && styles.rtl]}>{t.guessme.waitingForPredictions}</Text>
+                  <TouchableOpacity onPress={handleStartJudging} disabled={busy} activeOpacity={0.85}>
+                    <View style={[styles.hostBtn, { borderColor: GUESSME_COLOR }]}>
+                      <Text style={[styles.hostBtnTxt, { color: GUESSME_COLOR }]}>{t.guessme.startJudgingBtn}</Text>
+                    </View>
+                  </TouchableOpacity>
+                </View>
+              ) : (
+                <>
+                  <Text style={[styles.questionTxt, isRtl && styles.rtl]}>{pickText(currentQuestion, lang)}</Text>
+                  <Text style={[styles.predictTitleTxt, isRtl && styles.rtl]}>{t.guessme.predictTitle}</Text>
+                  <Text style={[styles.predictSubTxt, isRtl && styles.rtl]}>{t.guessme.predictSub(targetParticipant?.username ?? "?")}</Text>
+
+                  {!predictionSubmitted ? (
+                    <>
+                      <TextInput
+                        style={[styles.answerInput, isRtl && styles.rtl]}
+                        placeholder={t.guessme.predictPlaceholder}
+                        placeholderTextColor={Colors.muted}
+                        value={input}
+                        onChangeText={(text) => setInput(text.slice(0, 80))}
+                        multiline
+                        maxLength={80}
+                      />
+                      <TouchableOpacity onPress={submitPrediction} disabled={!input.trim() || busy} activeOpacity={0.85}>
+                        <LinearGradient
+                          colors={[GUESSME_COLOR, GUESSME_COLOR_DARK]}
+                          start={{ x: 0, y: 0 }} end={{ x: 1, y: 0 }}
+                          style={[styles.submitBtn, (!input.trim() || busy) && styles.submitBtnOff]}
+                        >
+                          {busy ? <ActivityIndicator color="#fff" /> : <Text style={styles.submitBtnTxt}>{t.guessme.submitPredictionBtn}</Text>}
+                        </LinearGradient>
+                      </TouchableOpacity>
+                    </>
+                  ) : (
+                    <View style={styles.waitingCard}>
+                      <ActivityIndicator color={GUESSME_COLOR} />
+                      <Text style={[styles.waitingTxt, isRtl && styles.rtl]}>{t.guessme.predictionSubmittedWaiting}</Text>
+                    </View>
+                  )}
+                </>
+              )}
+            </View>
+          )}
+
+          {/* ══════════════ JUDGING ══════════════ */}
+          {phase === "judging" && room && (
+            <View style={styles.guessWrap}>
+              {isTarget ? (
+                <>
+                  <Text style={[styles.roundLabel, isRtl && styles.rtl]}>{t.guessme.judgingTitle}</Text>
+                  <Text style={[styles.accusingSubTxt, isRtl && styles.rtl]}>{t.guessme.judgingSub}</Text>
+
+                  <View style={[styles.guessCard, styles.guessCardMine]}>
+                    <Text style={styles.yourAnswerLabel}>{t.guessme.yourAnswerLabel}</Text>
+                    <Text style={[styles.guessCardTxt, isRtl && styles.rtl]}>{myAnswerText}</Text>
+                  </View>
+
+                  {predictions.map((p) => {
+                    const hit = !!judgeMarks[p.predictor_id];
+                    return (
+                      <TouchableOpacity
+                        key={p.predictor_id}
+                        onPress={() => toggleJudgeMark(p.predictor_id)}
+                        activeOpacity={0.85}
+                        style={[
+                          styles.voteCard,
+                          hit
+                            ? { borderColor: GUESSME_COLOR, backgroundColor: GUESSME_COLOR + "14" }
+                            : { borderColor: Colors.border },
+                        ]}
+                      >
+                        <View style={[styles.voteCardHeader, flexRow(isRtl)]}>
+                          <Avatar uri={p.predictor?.avatar_url ?? null} label={p.predictor?.username ?? "?"} size={26} />
+                          <Text style={styles.playerName}>{p.predictor?.username ?? "?"}</Text>
+                          <Text style={[styles.judgeMarkTxt, { color: hit ? GUESSME_COLOR : Colors.muted }]}>
+                            {hit ? t.guessme.hitLabel : t.guessme.missLabel}
+                          </Text>
+                        </View>
+                        <Text style={[styles.guessCardTxt, isRtl && styles.rtl]}>{p.prediction_text}</Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+
+                  <TouchableOpacity onPress={handleFinishJudging} disabled={busy} activeOpacity={0.85}>
+                    <LinearGradient
+                      colors={[GUESSME_COLOR, GUESSME_COLOR_DARK]}
+                      start={{ x: 0, y: 0 }} end={{ x: 1, y: 0 }}
+                      style={styles.submitBtn}
+                    >
+                      {busy ? <ActivityIndicator color="#fff" /> : <Text style={styles.submitBtnTxt}>{t.guessme.judgingDoneBtn}</Text>}
+                    </LinearGradient>
+                  </TouchableOpacity>
+                </>
+              ) : (
+                <View style={styles.waitingCard}>
+                  <ActivityIndicator color={GUESSME_COLOR} />
+                  <Text style={[styles.waitingTxt, isRtl && styles.rtl]}>{t.guessme.waitingForJudging}</Text>
+                </View>
+              )}
+            </View>
+          )}
+
+          {/* ══════════════ REVEAL ══════════════ */}
+          {phase === "reveal" && room && (
+            <View style={styles.guessWrap}>
+              <Text style={[styles.roundLabel, isRtl && styles.rtl]}>{t.guessme.revealTitle}</Text>
+
+              {revealLoading || !revealComputed || !revealInfo ? (
+                <ActivityIndicator color={GUESSME_COLOR} style={{ marginTop: Spacing.lg }} />
+              ) : (
+                <>
+                  <View style={[styles.variantCard, { borderColor: GUESSME_COLOR, width: "100%" }]}>
+                    <Text style={[styles.variantLabel, { color: GUESSME_COLOR }]}>{t.guessme.realAnswerLabel}</Text>
+                    <Text style={[styles.variantTxt, isRtl && styles.rtl]}>{revealInfo.targetAnswerText}</Text>
+                  </View>
+
+                  {revealInfo.predictions.map((p, i) => {
+                    const anim = cardAnims[i % MAX_CARDS];
+                    return (
+                      <Animated.View
+                        key={p.predictorId}
+                        style={[
+                          styles.revealCard,
+                          p.correct && { borderColor: GUESSME_COLOR },
+                          { opacity: anim, transform: [{ scale: anim.interpolate({ inputRange: [0, 1], outputRange: [0.9, 1] }) }] },
+                        ]}
+                      >
+                        <View style={[styles.revealCardHeader, flexRow(isRtl)]}>
+                          <Avatar uri={p.avatarUrl} label={p.username} size={24} />
+                          <Text style={styles.playerName}>{p.username}</Text>
+                        </View>
+                        <Text style={[styles.guessCardTxt, isRtl && styles.rtl]}>{p.text}</Text>
+                        <View
+                          style={[
+                            styles.verdictChip,
+                            { borderColor: p.correct ? GUESSME_COLOR : Colors.border, backgroundColor: (p.correct ? GUESSME_COLOR : Colors.border) + "18", alignSelf: "flex-start", marginTop: Spacing.xs },
+                          ]}
+                        >
+                          <Text style={[styles.verdictChipTxt, { color: p.correct ? GUESSME_COLOR : Colors.sub }]}>
+                            {p.correct ? `${t.guessme.correctBadge} ${t.guessme.predictorXpLabel(10)}` : t.guessme.wrongBadge}
+                          </Text>
+                        </View>
+                      </Animated.View>
+                    );
+                  })}
+
+                  <Animated.View
+                    style={[
+                      styles.impostorBanner,
+                      { borderColor: GUESSME_COLOR },
+                      { opacity: targetBannerAnim, transform: [{ scale: targetBannerAnim.interpolate({ inputRange: [0, 1], outputRange: [0.85, 1] }) }] },
+                    ]}
+                  >
+                    <Text style={styles.impostorBannerTitle}>{revealTargetParticipant?.username ?? "?"}</Text>
+                    <Text style={[styles.impostorBannerSub, { color: GUESSME_COLOR }]}>
+                      {t.guessme.targetXpLabel(revealComputed.targetXp)}
+                    </Text>
+                  </Animated.View>
+
+                  <View style={styles.scoreboardWrap}>
+                    <Text style={[styles.sectionLabel, isRtl && styles.rtl]}>{t.guessme.scoreboardTitle}</Text>
+                    {sortedParticipants.map((p) => (
+                      <View key={p.id} style={[styles.scoreRow, flexRow(isRtl)]}>
+                        <View style={[styles.scoreRowLeft, flexRow(isRtl)]}>
+                          <Avatar uri={p.avatar_url} label={p.username ?? "?"} size={26} />
+                          <Text style={styles.playerName}>{p.username ?? "?"}</Text>
+                        </View>
+                        <Text style={[styles.scoreRowRight, isRtl && styles.rtl]}>{p.score ?? 0} XP</Text>
+                      </View>
+                    ))}
+                  </View>
+                </>
+              )}
+
+              {isHost ? (
+                <TouchableOpacity onPress={handleAdvanceRound} disabled={busy} activeOpacity={0.85}>
+                  <LinearGradient
+                    colors={[GUESSME_COLOR, GUESSME_COLOR_DARK]}
+                    start={{ x: 0, y: 0 }} end={{ x: 1, y: 0 }}
+                    style={styles.submitBtn}
+                  >
+                    {busy ? <ActivityIndicator color="#fff" /> : <Text style={styles.submitBtnTxt}>{t.guessme.continueBtn}</Text>}
+                  </LinearGradient>
+                </TouchableOpacity>
+              ) : (
+                <Text style={[styles.waitingTxt, isRtl && styles.rtl]}>{t.guessme.waitingForHost}</Text>
+              )}
+            </View>
+          )}
+
+          {/* ══════════════ ENDED ══════════════ */}
+          {phase === "ended" && (
+            <View style={styles.entryWrap}>
+              <Text style={styles.entryEmoji}>🏁</Text>
+              <Text style={[styles.entryTitle, isRtl && styles.rtl]}>{t.guessme.gameOverTitle}</Text>
+
+              <View style={styles.scoreboardWrap}>
+                {sortedParticipants.map((p, i) => (
+                  <View key={p.id} style={[styles.scoreRow, flexRow(isRtl)]}>
+                    <View style={[styles.scoreRowLeft, flexRow(isRtl)]}>
+                      <Text style={styles.rankTxt}>#{i + 1}</Text>
+                      <Avatar uri={p.avatar_url} label={p.username ?? "?"} size={26} />
+                      <Text style={styles.playerName}>{p.username ?? "?"}</Text>
+                    </View>
+                    <Text style={[styles.scoreRowRight, isRtl && styles.rtl]}>{p.score ?? 0} XP</Text>
+                  </View>
+                ))}
+              </View>
+
+              <TouchableOpacity onPress={handleLeave} activeOpacity={0.85}>
+                <LinearGradient
+                  colors={[GUESSME_COLOR, GUESSME_COLOR_DARK]}
+                  start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }}
+                  style={styles.submitBtn}
+                >
+                  <Text style={styles.submitBtnTxt}>{t.guessme.leaveLobby}</Text>
+                </LinearGradient>
+              </TouchableOpacity>
+            </View>
+          )}
+        </Animated.View>
+      </ScrollView>
+    </KeyboardAvoidingView>
+  );
+}
+
+const styles = StyleSheet.create({
+  root: { flex: 1, backgroundColor: Colors.bg },
+  content: { padding: Spacing.lg, paddingBottom: Spacing.xxl },
+  rtl: { textAlign: "right", writingDirection: "rtl" },
+
+  topBar: { justifyContent: "space-between", alignItems: "center", marginBottom: Spacing.md },
+  wordmark: { ...Typography.h2, color: Colors.text, flexShrink: 1 },
+  topRight: { flexDirection: "row", alignItems: "center", gap: Spacing.sm },
+  langPill: { flexDirection: "row", backgroundColor: Colors.surface, borderRadius: BorderRadius.full, padding: 2 },
+  langBtn: { paddingHorizontal: 10, paddingVertical: 4, borderRadius: BorderRadius.full },
+  langBtnOn: { backgroundColor: GUESSME_COLOR },
+  langTxt: { ...Typography.caption, color: Colors.muted, fontWeight: "700" },
+  langTxtOn: { color: "#fff" },
+  leaveBtn: { width: 30, height: 30, borderRadius: 15, backgroundColor: Colors.surface, alignItems: "center", justifyContent: "center" },
+  leaveTxt: { color: Colors.sub, fontSize: 14, fontWeight: "700" },
+
+  entryWrap: { alignItems: "center", paddingTop: Spacing.lg },
+  entryEmoji: { fontSize: 48, marginBottom: Spacing.sm },
+  entryTitle: { ...Typography.h1, color: Colors.text, textAlign: "center" },
+  entrySub: { ...Typography.body, color: Colors.sub, textAlign: "center", marginTop: Spacing.xs, marginBottom: Spacing.lg },
+  sectionLabel: { ...Typography.label, color: Colors.muted, textTransform: "uppercase", marginBottom: Spacing.sm, alignSelf: "stretch" },
+
+  modeGrid: { flexWrap: "wrap", gap: Spacing.sm, width: 300, marginBottom: Spacing.md },
+  modeCardWrap: { width: "48%" },
+  entryModeCard: {
+    borderRadius: BorderRadius.lg, borderWidth: 1, padding: Spacing.md, minHeight: 100,
+    justifyContent: "center",
+  },
+  entryModeCardEmoji: { fontSize: 24, marginBottom: 4 },
+  entryModeCardTitle: { ...Typography.h3, color: Colors.text },
+  entryModeCardSub: { ...Typography.caption, color: Colors.sub, marginTop: 2 },
+
+  dividerRow: { alignItems: "center", gap: Spacing.sm, marginVertical: Spacing.md, width: 300 },
+  dividerLine: { flex: 1, height: 1, backgroundColor: Colors.border },
+  dividerTxt: { ...Typography.caption, color: Colors.muted },
+
+  joinRow: { gap: Spacing.sm, width: 300 },
+  codeInput: {
+    flex: 1, backgroundColor: Colors.surface, borderRadius: BorderRadius.md,
+    borderWidth: 1, borderColor: Colors.border, padding: Spacing.md, color: Colors.text,
+    letterSpacing: 4, textAlign: "center", fontWeight: "700",
+  },
+  joinBtn: { backgroundColor: GUESSME_COLOR, borderRadius: BorderRadius.md, paddingHorizontal: Spacing.lg, justifyContent: "center" },
+  joinBtnOff: { opacity: 0.4 },
+  joinBtnTxt: { ...Typography.button, color: "#fff" },
+
+  codeCard: { borderRadius: BorderRadius.xl, padding: Spacing.xl, alignItems: "center", marginBottom: Spacing.md },
+  codeCardLabel: { ...Typography.caption, color: "rgba(255,255,255,0.85)" },
+  codeCardCode: { fontSize: 40, fontWeight: "800", letterSpacing: 8, color: "#fff", marginVertical: Spacing.xs },
+  codeCardHint: { ...Typography.caption, color: "rgba(255,255,255,0.85)" },
+  codeActionsRow: { justifyContent: "center", gap: Spacing.sm, marginTop: Spacing.md },
+  codeActionBtn: {
+    flexDirection: "row", alignItems: "center", gap: 6, backgroundColor: "rgba(255,255,255,0.2)",
+    borderRadius: BorderRadius.full, borderWidth: 1, borderColor: "rgba(255,255,255,0.4)",
+    paddingVertical: 8, paddingHorizontal: Spacing.md,
+  },
+  codeActionBtnTxt: { ...Typography.caption, color: "#fff", fontWeight: "700" },
+
+  playersReadyTxt: { ...Typography.body, color: Colors.sub, marginBottom: Spacing.sm },
+  playersGrid: { flexDirection: "row", flexWrap: "wrap", gap: Spacing.sm, marginBottom: Spacing.lg },
+  playerChip: {
+    alignItems: "center", gap: Spacing.xs, backgroundColor: Colors.surface,
+    borderRadius: BorderRadius.full, paddingVertical: 6, paddingHorizontal: Spacing.md,
+    borderWidth: 1, borderColor: Colors.border,
+  },
+  playerChipYou: { borderColor: GUESSME_COLOR },
+  playerName: { ...Typography.caption, color: Colors.text, fontWeight: "600" },
+
+  minPlayersHint: { ...Typography.caption, color: Colors.muted, textAlign: "center", marginTop: Spacing.sm },
+  waitingCard: { alignItems: "center", gap: Spacing.sm, paddingVertical: Spacing.lg },
+  waitingTxt: { ...Typography.body, color: Colors.sub, textAlign: "center" },
+  hostBtn: { marginTop: Spacing.sm, borderWidth: 1.5, borderRadius: BorderRadius.full, paddingVertical: 8, paddingHorizontal: Spacing.lg },
+  hostBtnTxt: { ...Typography.button, fontWeight: "700" },
+
+  answerWrap: { alignItems: "center" },
+  roundLabel: { ...Typography.label, color: Colors.muted, textAlign: "center", marginBottom: Spacing.sm },
+  yourTurnTxt: { ...Typography.caption, fontWeight: "700", textAlign: "center", marginBottom: Spacing.xs },
+  questionTxt: { ...Typography.h1, color: Colors.text, textAlign: "center", marginBottom: Spacing.lg },
+  predictTitleTxt: { ...Typography.h2, color: Colors.text, textAlign: "center" },
+  predictSubTxt: { ...Typography.caption, color: Colors.sub, textAlign: "center", marginBottom: Spacing.md },
+  timerTxt: { fontSize: 22, fontWeight: "800", marginBottom: Spacing.md },
+  answerInput: {
+    width: "100%", minHeight: 90, backgroundColor: Colors.surface, borderRadius: BorderRadius.lg,
+    borderWidth: 1, borderColor: Colors.border, padding: Spacing.md, color: Colors.text,
+    textAlignVertical: "top", marginBottom: Spacing.md,
+  },
+  submitBtn: { borderRadius: BorderRadius.lg, paddingVertical: Spacing.md, paddingHorizontal: Spacing.xl, alignItems: "center", minWidth: 220 },
+  submitBtnOff: { opacity: 0.4 },
+  submitBtnTxt: { ...Typography.button, color: "#fff" },
+
+  guessWrap: { alignItems: "stretch" },
+  accusingSubTxt: { ...Typography.caption, color: Colors.sub, textAlign: "center", marginBottom: Spacing.md },
+  guessCard: {
+    backgroundColor: Colors.surface, borderRadius: BorderRadius.lg, borderWidth: 1, borderColor: Colors.border,
+    padding: Spacing.md, marginBottom: Spacing.sm,
+  },
+  guessCardMine: { borderColor: GUESSME_COLOR, backgroundColor: GUESSME_COLOR + "10" },
+  yourAnswerLabel: { ...Typography.label, color: GUESSME_COLOR, marginBottom: 4, fontWeight: "700" },
+  guessCardTxt: { ...Typography.body, color: Colors.text },
+
+  voteCard: {
+    backgroundColor: Colors.surface, borderRadius: BorderRadius.lg, borderWidth: 1,
+    padding: Spacing.md, marginBottom: Spacing.sm,
+  },
+  voteCardHeader: { alignItems: "center", gap: Spacing.xs, marginBottom: Spacing.xs },
+  judgeMarkTxt: { ...Typography.caption, fontWeight: "800", marginLeft: "auto" },
+
+  revealCard: {
+    backgroundColor: Colors.surface, borderRadius: BorderRadius.lg, borderWidth: 1, borderColor: Colors.border,
+    padding: Spacing.md, marginBottom: Spacing.sm,
+  },
+  revealCardHeader: { alignItems: "center", gap: Spacing.xs, marginBottom: 4 },
+  verdictChip: { borderWidth: 1, borderRadius: BorderRadius.full, paddingVertical: 4, paddingHorizontal: Spacing.sm },
+  verdictChipTxt: { ...Typography.caption, fontWeight: "700" },
+
+  variantCard: {
+    backgroundColor: Colors.surface, borderRadius: BorderRadius.lg,
+    borderWidth: 1.5, padding: Spacing.md, marginBottom: Spacing.md,
+  },
+  variantLabel: { ...Typography.label, fontWeight: "800", marginBottom: 4, textTransform: "uppercase" },
+  variantTxt: { ...Typography.body, color: Colors.text },
+
+  impostorBanner: {
+    alignItems: "center", backgroundColor: Colors.surfaceHigh, borderRadius: BorderRadius.lg,
+    borderWidth: 1, paddingVertical: Spacing.lg, marginVertical: Spacing.md,
+  },
+  impostorBannerTitle: { ...Typography.h2, color: Colors.text, textAlign: "center" },
+  impostorBannerSub: { ...Typography.button, fontWeight: "800", marginTop: Spacing.xs },
+
+  scoreboardWrap: { width: "100%", marginTop: Spacing.md, marginBottom: Spacing.lg },
+  scoreRow: {
+    justifyContent: "space-between", alignItems: "center", paddingVertical: Spacing.sm,
+    borderBottomWidth: 1, borderBottomColor: Colors.border,
+  },
+  scoreRowLeft: { alignItems: "center", gap: Spacing.xs },
+  scoreRowRight: { ...Typography.caption, color: Colors.sub },
+  rankTxt: { ...Typography.body, color: Colors.muted, fontWeight: "800", width: 24 },
+});

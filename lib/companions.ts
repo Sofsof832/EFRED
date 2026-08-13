@@ -188,7 +188,10 @@ export function companionForStyle(style: StyleKey): CompanionDef {
 // once the player has answered at least one question in its style — see
 // components/CompanionShowcase.tsx, which only shows the lock overlay at
 // count === 0.
-const STYLE_COUNT_THRESHOLDS = [10, 25, 50, 100] as const;
+// Exported so a progress-bar UI (app/(tabs)/index.tsx's companion row) can
+// compute "how far into the current band" without duplicating these
+// numbers — nextStyleCountThreshold alone only gives the band's END.
+export const STYLE_COUNT_THRESHOLDS = [10, 25, 50, 100] as const;
 
 export function stageForStyleCount(count: number): CompanionStage {
   if (count >= 100) return 5;

@@ -194,6 +194,29 @@ async function isRoomHost(
   return !!data?.token && data.token === hostToken;
 }
 
+// Authorizes guessme's mid-round transitions (close_guessme_answering,
+// close_guessme_predicting) — driven by the CURRENT round's target, not
+// the room's host (the target is functionally "the host of their own
+// round"). guessme has no guest participants at all (see join_room's
+// account-required check above), so unlike isRoomHost this only ever
+// needs the real-user path — no token fallback.
+async function isRoundTarget(
+  // deno-lint-ignore no-explicit-any
+  supabase: any,
+  roomId: string,
+  roundNumber: number,
+  userId: string | null
+): Promise<boolean> {
+  if (!userId) return false;
+  const { data } = await supabase
+    .from("guessme_rounds")
+    .select("target_user_id")
+    .eq("room_id", roomId)
+    .eq("round_number", roundNumber)
+    .maybeSingle();
+  return !!data && data.target_user_id === userId;
+}
+
 serve(async (req: Request) => {
   if (req.method === "OPTIONS") {
     return new Response("ok", { headers: corsHeaders });
@@ -255,6 +278,8 @@ serve(async (req: Request) => {
     couple_reveal: { max: 200, windowSeconds: 3600 },
     close_answering: { max: 50, windowSeconds: 3600 },
     close_impostor_answering: { max: 50, windowSeconds: 3600 },
+    close_guessme_answering: { max: 50, windowSeconds: 3600 },
+    close_guessme_predicting: { max: 50, windowSeconds: 3600 },
   };
   const rateLimit = RATE_LIMITS[action];
   if (rateLimit && user) {
@@ -321,6 +346,14 @@ serve(async (req: Request) => {
       // get_my_question (see supabase/sql/impostor_mode.sql), not via the
       // single question_id column every other mode relies on.
       const isImpostor = mode === "impostor";
+      // "Errate meine Antwort" — same "mode -> category" flow as
+      // whosaidit/impostor above; max_players is likewise forced to 8
+      // below. Unlike impostor, this mode DOES want the normal
+      // firstQuestions pick at create time (one shared rooms.question_id
+      // per round, same as Party/whosaidit) — round 1's target (not
+      // question) is what needs separate setup, done by start_guessme_round
+      // in the start_game handler below (see supabase/sql/guessme_mode.sql).
+      const isGuessme = mode === "guessme";
 
       // Guest duel creation only (see isGuestDuelCreate/the auth gate
       // above — this is the only shape of create_room a null `user` can
@@ -369,11 +402,12 @@ serve(async (req: Request) => {
       // Couple mode always sends max_players:2 itself (see couple.tsx) and
       // is untouched by this change; any other future mode falls back to
       // the pre-existing implicit default of 8 rather than rejecting outright.
-      // whosaidit and impostor are both fixed at 8 regardless of what the
-      // client sends — a bad/malicious max_players here would otherwise
-      // become the room's join-capacity for its entire lifetime, same
-      // reasoning as PARTY_MAX_PLAYERS above, which doesn't cover either.
-      const resolvedMaxPlayers = isParty ? max_players : (isWhosaidit || isImpostor) ? 8 : (max_players ?? 8);
+      // whosaidit, impostor, and guessme are all fixed at 8 regardless of
+      // what the client sends — a bad/malicious max_players here would
+      // otherwise become the room's join-capacity for its entire lifetime,
+      // same reasoning as PARTY_MAX_PLAYERS above, which doesn't cover any
+      // of them.
+      const resolvedMaxPlayers = isParty ? max_players : (isWhosaidit || isImpostor || isGuessme) ? 8 : (max_players ?? 8);
 
       // voting_seconds: stored per room, not yet enforced by any client —
       // see the notes accompanying this change for why. null for 2er/2-8er
@@ -562,15 +596,17 @@ serve(async (req: Request) => {
         });
       }
 
-      // "Wer hat das gesagt?" and "Der Hochstapler" both require every
-      // player to have a real users.id — a guest answer (user_id null)
-      // could never be correctly attributed, and a guest has no auth.uid()
-      // for submit_guesses/get_my_question/submit_impostor_vote to
-      // identify (see supabase/sql/whosaidit_mode.sql's and
-      // supabase/sql/impostor_mode.sql's header comments for the full
+      // "Wer hat das gesagt?", "Der Hochstapler", and "Errate meine
+      // Antwort" all require every player to have a real users.id — a
+      // guest answer (user_id null) could never be correctly attributed,
+      // and a guest has no auth.uid() for submit_guesses/get_my_question/
+      // submit_impostor_vote/submit_prediction/judge_predictions to
+      // identify (see supabase/sql/whosaidit_mode.sql's,
+      // supabase/sql/impostor_mode.sql's, and
+      // supabase/sql/guessme_mode.sql's header comments for the full
       // reasoning). Every other mode is unaffected — guests can still join
       // Party/Couple exactly as before.
-      if ((room.mode === "whosaidit" || room.mode === "impostor") && !user) {
+      if ((room.mode === "whosaidit" || room.mode === "impostor" || room.mode === "guessme") && !user) {
         return new Response(JSON.stringify({ error: "This mode requires an account" }), {
           status: 403,
           headers: { ...corsHeaders, "Content-Type": "application/json" },
@@ -690,6 +726,38 @@ serve(async (req: Request) => {
           });
         }
       }
+      // Min 3 players (target + 2 guessers — below that there's nobody
+      // left to predict). Same enforcement point/reasoning as whosaidit's
+      // and impostor's checks above, mirrored client-side by a disabled
+      // Start button + hint (see app/(tabs)/play/guessme.tsx).
+      if (room.mode === "guessme") {
+        const { count: participantCount } = await supabase
+          .from("room_participants")
+          .select("id", { count: "exact", head: true })
+          .eq("room_id", room_id);
+        if ((participantCount ?? 0) < 3) {
+          return new Response(JSON.stringify({ error: "Errate meine Antwort needs at least 3 players" }), {
+            status: 409,
+            headers: { ...corsHeaders, "Content-Type": "application/json" },
+          });
+        }
+        // Round 1's target (always the host — see
+        // supabase/sql/guessme_mode.sql decision #6), BEFORE the phase
+        // flip below — so by the time any client observes phase='playing'
+        // via the `rooms` realtime UPDATE, guessme_rounds already has a
+        // row for round 1.
+        const { error: startRoundError } = await supabase.rpc("start_guessme_round", {
+          p_room_id: room_id,
+          p_round_number: room.round_number,
+        });
+        if (startRoundError) {
+          console.error("[start_game] start_guessme_round failed:", startRoundError);
+          return new Response(JSON.stringify({ error: "Failed to prepare the first round" }), {
+            status: 500,
+            headers: { ...corsHeaders, "Content-Type": "application/json" },
+          });
+        }
+      }
 
       const { data: updated, error } = await supabase
         .from("rooms")
@@ -792,6 +860,45 @@ serve(async (req: Request) => {
         }
       }
 
+      // guessme DOES have a shared question_id to advance (unlike
+      // impostor) — advanceRoomRound applies directly, same as whosaidit's
+      // branch above. The one addition: start_guessme_round for the NEXT
+      // round must run first, not after. Reasoning (see
+      // supabase/sql/guessme_mode.sql decision #5): p_round_number is
+      // computed from this handler's own single read of room.round_number,
+      // so a losing concurrent "Continue" tap computes the exact same
+      // value and its own start_guessme_round call is a harmless
+      // on-conflict-do-nothing no-op — there is no "wrong round's target"
+      // outcome to guard against here, unlike impostor's secret-pick case.
+      // Calling it first means that by the time ANY client can observe
+      // phase='playing' via the `rooms` UPDATE (which only
+      // advanceRoomRound performs, strictly after this resolves),
+      // guessme_rounds already has this round's row — no retry-on-read
+      // needed client-side, unlike impostor.
+      if (room.mode === "guessme" && room.phase === "scoring") {
+        const isLastRound = room.round_number >= room.total_rounds;
+        if (!isLastRound) {
+          const { error: startRoundError } = await supabase.rpc("start_guessme_round", {
+            p_room_id: room_id,
+            p_round_number: room.round_number + 1,
+          });
+          if (startRoundError) {
+            console.error("[advance_round] start_guessme_round failed:", startRoundError);
+            return new Response(JSON.stringify({ error: "Failed to prepare the next round" }), {
+              status: 500,
+              headers: { ...corsHeaders, "Content-Type": "application/json" },
+            });
+          }
+        }
+        const { applied } = await advanceRoomRound(supabase, room);
+        if (!applied) {
+          // Another concurrent "Continue" tap already advanced this round.
+          return new Response(JSON.stringify({ already_closed: true }), {
+            headers: { ...corsHeaders, "Content-Type": "application/json" },
+          });
+        }
+      }
+
       const { error } = await supabase
         .from("rooms")
         .update({ round_advanced_at: new Date().toISOString() })
@@ -885,6 +992,114 @@ serve(async (req: Request) => {
         .update({ phase: "accusing" })
         .eq("id", room_id)
         .eq("phase", "playing")
+        .select()
+        .single();
+
+      if (!claimed) {
+        return new Response(
+          JSON.stringify({ already_closed: true }),
+          { headers: { ...corsHeaders, "Content-Type": "application/json" } }
+        );
+      }
+
+      return new Response(JSON.stringify({ room: claimed }), {
+        headers: { ...corsHeaders, "Content-Type": "application/json" },
+      });
+    }
+
+    // ── CLOSE ANSWERING (target only) — guessme only ───────
+    // Answer phase is identical to Party/whosaidit (same submit path,
+    // unchanged) — this leaves it: an atomic 'playing'->'predicting'
+    // claim, same idiom as close_answering/close_impostor_answering above,
+    // but authorized by isRoundTarget (the target's own client calls this
+    // right after their own answer submit succeeds), not isRoomHost. Also
+    // verifies the target actually has an answers row for this round's
+    // question first — same "don't let the phase move on without the
+    // content it depends on" check as skip_question's answerCount guard.
+    case "close_guessme_answering": {
+      const { room_id } = payload;
+
+      const { data: room } = await supabase
+        .from("rooms")
+        .select("mode, phase, round_number, question_id")
+        .eq("id", room_id)
+        .single();
+
+      if (!room || room.mode !== "guessme") {
+        return new Response(JSON.stringify({ error: "Not a guessme room" }), {
+          status: 400,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+      if (!(await isRoundTarget(supabase, room_id, room.round_number, user?.id ?? null))) {
+        return new Response("Forbidden", { status: 403, headers: corsHeaders });
+      }
+
+      const { count: answerCount } = await supabase
+        .from("answers")
+        .select("id", { count: "exact", head: true })
+        .eq("room_id", room_id)
+        .eq("question_id", room.question_id)
+        .eq("user_id", user!.id);
+      if ((answerCount ?? 0) === 0) {
+        return new Response(JSON.stringify({ error: "Submit your answer first" }), {
+          status: 409,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+
+      const { data: claimed } = await supabase
+        .from("rooms")
+        .update({ phase: "predicting" })
+        .eq("id", room_id)
+        .eq("phase", "playing")
+        .select()
+        .single();
+
+      if (!claimed) {
+        return new Response(
+          JSON.stringify({ already_closed: true }),
+          { headers: { ...corsHeaders, "Content-Type": "application/json" } }
+        );
+      }
+
+      return new Response(JSON.stringify({ room: claimed }), {
+        headers: { ...corsHeaders, "Content-Type": "application/json" },
+      });
+    }
+
+    // ── CLOSE PREDICTING (target only) — guessme only ──────
+    // Same shape as close_guessme_answering above, atomic
+    // 'predicting'->'judging' claim. The target taps this whenever they
+    // feel enough predictions are in (no live submitted-count is exposed —
+    // see supabase/sql/guessme_mode.sql's RLS, which deliberately keeps
+    // predictions unreadable to the target until this very transition) —
+    // same "host eyeballs it, no counter" UX as every other mode's
+    // close_* action.
+    case "close_guessme_predicting": {
+      const { room_id } = payload;
+
+      const { data: room } = await supabase
+        .from("rooms")
+        .select("mode, phase, round_number")
+        .eq("id", room_id)
+        .single();
+
+      if (!room || room.mode !== "guessme") {
+        return new Response(JSON.stringify({ error: "Not a guessme room" }), {
+          status: 400,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+      if (!(await isRoundTarget(supabase, room_id, room.round_number, user?.id ?? null))) {
+        return new Response("Forbidden", { status: 403, headers: corsHeaders });
+      }
+
+      const { data: claimed } = await supabase
+        .from("rooms")
+        .update({ phase: "judging" })
+        .eq("id", room_id)
+        .eq("phase", "predicting")
         .select()
         .single();
 

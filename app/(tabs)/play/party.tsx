@@ -122,6 +122,8 @@ const WHOSAIDIT_EMOJI = "🕵️"; // matches the emoji already embedded in t.wh
 // whosaidit above (own answering->accusing->reveal phase machine).
 const IMPOSTOR_CARD_COLOR = "#C4453F";
 const IMPOSTOR_EMOJI = "🎭"; // matches the emoji already embedded in t.impostor.cardTitle
+const GUESSME_CARD_COLOR = "#8B7FE8";
+const GUESSME_EMOJI = "🔮"; // matches the emoji already embedded in t.guessme.cardTitle
 
 // Entry-phase mode cards' background: a subtle diagonal tint of the mode's
 // own color fading into the screen bg, not the old bright 2-color gradient.
@@ -1664,6 +1666,36 @@ export default function PartyScreen() {
                       </View>
                       <View style={[styles.entryModeCardBadge, { backgroundColor: IMPOSTOR_CARD_COLOR + "26", alignSelf: isRtl ? "flex-end" : "flex-start" }]}>
                         <Text style={[styles.entryModeCardBadgeTxt, { color: IMPOSTOR_CARD_COLOR }]}>{t.impostor.badgeLabel}</Text>
+                      </View>
+                    </LinearGradient>
+                  </TouchableOpacity>
+
+                  {/* "Errate meine Antwort" — 7th card, same straight-
+                      navigation pattern as whosaidit/impostor above
+                      (t.guessme.cardTitle already carries its own leading
+                      emoji, same reasoning). */}
+                  <TouchableOpacity
+                    onPress={() => router.push("/(tabs)/play/guessme")}
+                    activeOpacity={0.85}
+                    style={styles.modeCardWrap}
+                  >
+                    <LinearGradient
+                      colors={entryCardGradient(GUESSME_CARD_COLOR)}
+                      start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }}
+                      style={[styles.entryModeCard, { borderColor: GUESSME_CARD_COLOR + "40" }]}
+                    >
+                      <Text
+                        style={[styles.entryModeCardEmojiBg, isRtl ? { left: -10 } : { right: -10 }]}
+                        numberOfLines={1}
+                      >
+                        {GUESSME_EMOJI}
+                      </Text>
+                      <View>
+                        <Text style={[styles.entryModeCardTitle, isRtl && styles.rtl]} numberOfLines={1}>{t.guessme.cardTitle}</Text>
+                        <Text style={[styles.entryModeCardSub, isRtl && styles.rtl]} numberOfLines={2}>{t.guessme.cardSubtitle}</Text>
+                      </View>
+                      <View style={[styles.entryModeCardBadge, { backgroundColor: GUESSME_CARD_COLOR + "26", alignSelf: isRtl ? "flex-end" : "flex-start" }]}>
+                        <Text style={[styles.entryModeCardBadgeTxt, { color: GUESSME_CARD_COLOR }]}>{t.guessme.badgeLabel}</Text>
                       </View>
                     </LinearGradient>
                   </TouchableOpacity>

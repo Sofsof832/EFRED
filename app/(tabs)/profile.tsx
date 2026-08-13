@@ -14,6 +14,7 @@ import {
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
 import * as ImagePicker from "expo-image-picker";
+import { LinearGradient } from "expo-linear-gradient";
 import { Colors, Spacing, Typography, BorderRadius } from "../../constants/design";
 import { auth, supabase, social, answers as answersApi, journeys as journeysApi, type UserBadge } from "../../lib/supabase";
 import { useLangStore, useAuthStore, useProgressStore, type User } from "../../store";
@@ -23,6 +24,7 @@ import { Avatar } from "../../components/Avatar";
 import { CompanionShowcase } from "../../components/CompanionShowcase";
 import { CompanionXPRing } from "../../components/CompanionXPRing";
 import { BadgesShowcase } from "../../components/BadgesShowcase";
+import { SectionHeaderLine } from "../../components/SectionHeaderLine";
 import { rankForLevel } from "../../lib/ranks";
 import { xpForLevel } from "../../lib/leveling";
 import { useOwnCompanion } from "../../lib/useOwnCompanion";
@@ -36,6 +38,19 @@ const HISTORY_STYLE_META: Record<string, { emoji: string; color: string }> = {
   brave:   { emoji: "🔥", color: Colors.red },
   empathy: { emoji: "🤝", color: Colors.accent },
 };
+
+// Sammlung tiles + stat cards restyle (2026-08 "bring color back" pass) —
+// one fixed color per tile, matching the Heute Zeitkapsel/Reisen tile
+// pattern (diagonal gradient, ~35%-opacity border, flourish emoji, light-
+// color label). Kept as plain (non-Animated) LinearGradients — nothing
+// here needs a native/JS-driver-safe treatment since nothing animates.
+const SAMMLUNG_TILES = [
+  { key: "companion",   color: Colors.accent, emoji: "✨" },
+  { key: "badges",      color: Colors.amber,  emoji: "🏅" },
+  { key: "leaderboard", color: Colors.teal,   emoji: "🏆" },
+] as const;
+const XP_STAT_COLOR = Colors.accent;
+const STREAK_STAT_COLOR = Colors.amber;
 
 // ── Types ──────────────────────────────────────────────────────
 type Phase    = "loading" | "auth" | "confirm" | "profile";
@@ -586,6 +601,17 @@ export default function ProfileScreen() {
     >
       {/* ── Header: avatar, identity, rank, bio, follow counts ── */}
       <View style={styles.avatarSection}>
+        {/* Soft radial-ish tint behind the avatar — same plain filled-circle
+            trick as mailGlow below (this file's own auth-confirm screen),
+            just centered/larger and colored from the companion's own
+            accent (same accent CompanionXPRing itself derives:
+            companion.colors[1], the gradient's light end) instead of a
+            fixed purple. Static, not Animated — nothing to keep off the
+            native/JS-driver collision path. */}
+        <View
+          pointerEvents="none"
+          style={[styles.avatarGlow, { backgroundColor: (companion ? companion.colors[1] : Colors.muted) + "26" }]}
+        />
         <View style={[styles.avatarRow, flexRow(isRtl)]}>
           <TouchableOpacity style={styles.avatarRing} onPress={handlePickAvatar} activeOpacity={0.8} disabled={avatarUploading}>
             <View style={styles.avatarCircle}>
@@ -664,34 +690,58 @@ export default function ProfileScreen() {
 
       {/* ── Stats row: XP, Serie ─────────────────────────────── */}
       <View style={[styles.statsRow, flexRow(isRtl)]}>
-        <View style={styles.statCard}>
-          <Text style={styles.statVal}>{totalScore.toLocaleString()}</Text>
+        <LinearGradient
+          colors={[XP_STAT_COLOR + "22", Colors.surface]}
+          start={{ x: 0, y: 0 }}
+          end={{ x: 1, y: 1 }}
+          style={styles.statCard}
+        >
+          <Text style={[styles.statVal, { color: XP_STAT_COLOR }]}>{totalScore.toLocaleString()}</Text>
           <Text style={styles.statLbl}>{t.profile.totalScore}</Text>
-        </View>
-        <View style={styles.statCard}>
-          <Text style={styles.statVal}>{streakDays}</Text>
+        </LinearGradient>
+        <LinearGradient
+          colors={[STREAK_STAT_COLOR + "22", Colors.surface]}
+          start={{ x: 0, y: 0 }}
+          end={{ x: 1, y: 1 }}
+          style={styles.statCard}
+        >
+          <Text style={[styles.statVal, { color: STREAK_STAT_COLOR }]}>{streakDays}</Text>
           <Text style={styles.statLbl}>
             {streakDays === 1 ? t.profile.streakSingular : t.profile.streakPlural}
           </Text>
-        </View>
+        </LinearGradient>
       </View>
 
       {/* ── Sammlung: Begleiter / Abzeichen / Rangliste ─────────── */}
       <View style={styles.sammlungSection}>
-        <Text style={[styles.sectionTitle, isRtl && styles.rtl]}>{t.profile.sammlungSectionTitle}</Text>
+        <SectionHeaderLine emoji="🎒" label={t.profile.sammlungSectionTitle} color={Colors.accent} isRtl={isRtl} />
         <View style={[styles.tileRow, flexRow(isRtl)]}>
-          <TouchableOpacity style={styles.tile} onPress={() => setShowcaseVisible(true)} activeOpacity={0.85}>
-            <Text style={styles.tileIcon}>✨</Text>
-            <Text style={styles.tileLabel} numberOfLines={1}>{t.companion.tileLabel}</Text>
-          </TouchableOpacity>
-          <TouchableOpacity style={styles.tile} onPress={() => setBadgesVisible(true)} activeOpacity={0.85}>
-            <Text style={styles.tileIcon}>🏅</Text>
-            <Text style={styles.tileLabel} numberOfLines={1}>{t.badges.tileLabel}</Text>
-          </TouchableOpacity>
-          <TouchableOpacity style={styles.tile} onPress={() => router.push("/leaderboard")} activeOpacity={0.85}>
-            <Text style={styles.tileIcon}>🏆</Text>
-            <Text style={styles.tileLabel} numberOfLines={1}>{t.leaderboard.tileLabel}</Text>
-          </TouchableOpacity>
+          {(
+            [
+              { tile: SAMMLUNG_TILES[0], onPress: () => setShowcaseVisible(true), label: t.companion.tileLabel },
+              { tile: SAMMLUNG_TILES[1], onPress: () => setBadgesVisible(true), label: t.badges.tileLabel },
+              { tile: SAMMLUNG_TILES[2], onPress: () => router.push("/leaderboard"), label: t.leaderboard.tileLabel },
+            ] as const
+          ).map(({ tile, onPress, label }) => (
+            <TouchableOpacity
+              key={tile.key}
+              style={[styles.tile, { borderColor: tile.color + "59" }]}
+              onPress={onPress}
+              activeOpacity={0.85}
+            >
+              <LinearGradient
+                colors={[tile.color + "33", Colors.surface]}
+                start={{ x: 0, y: 0 }}
+                end={{ x: 1, y: 1 }}
+                style={StyleSheet.absoluteFillObject}
+              />
+              <Text style={[styles.tileFlourish, { [isRtl ? "left" : "right"]: -6 } as any]}>
+                {tile.emoji}
+              </Text>
+              <Text style={styles.tileIcon}>{tile.emoji}</Text>
+              <Text style={[styles.tileLabel, { color: tile.color }]} numberOfLines={1}>{label}</Text>
+            </TouchableOpacity>
+          ))}
         </View>
       </View>
 
@@ -709,7 +759,7 @@ export default function ProfileScreen() {
 
       {/* ── Answer history ───────────────────────────────── */}
       <View style={styles.historySection}>
-        <Text style={[styles.sectionTitle, isRtl && styles.rtl]}>{t.profile.historyTitle}</Text>
+        <SectionHeaderLine emoji="📝" label={t.profile.historyTitle} color={Colors.pink} isRtl={isRtl} />
 
         {ownAnswersLoading ? (
           <ActivityIndicator size="small" color={Colors.accent} style={{ marginVertical: Spacing.md }} />
@@ -827,7 +877,11 @@ const styles = StyleSheet.create({
 
   profileContent: { paddingHorizontal: Spacing.md, paddingBottom: 60, gap: Spacing.lg },
 
-  avatarSection: { alignItems: "center", gap: Spacing.sm, paddingVertical: Spacing.md },
+  avatarSection: { position: "relative", alignItems: "center", gap: Spacing.sm, paddingVertical: Spacing.md },
+  avatarGlow: {
+    position: "absolute", top: -10, alignSelf: "center",
+    width: 220, height: 220, borderRadius: 110,
+  },
   avatarRow:     { alignItems: "center", gap: Spacing.lg },
   avatarRing:    { width: 92, height: 92, borderRadius: 46, padding: 3, backgroundColor: Colors.accent, justifyContent: "center", alignItems: "center", shadowColor: Colors.accent, shadowOffset: { width: 0, height: 8 }, shadowOpacity: 0.4, shadowRadius: 20, elevation: 8 },
   avatarCircle:  { width: 86, height: 86, borderRadius: 43, backgroundColor: Colors.surfaceHigh, justifyContent: "center", alignItems: "center", overflow: "hidden" },
@@ -871,11 +925,10 @@ const styles = StyleSheet.create({
   divider: { height: 1, backgroundColor: Colors.border, marginVertical: Spacing.md },
 
   statsRow: { flexDirection: "row", gap: Spacing.sm },
-  statCard:  { flex: 1, backgroundColor: Colors.surface, borderRadius: BorderRadius.lg, paddingVertical: Spacing.md, alignItems: "center", gap: 2, borderWidth: 1, borderColor: Colors.border },
+  statCard:  { flex: 1, backgroundColor: Colors.surface, borderRadius: BorderRadius.lg, paddingVertical: Spacing.md, alignItems: "center", gap: 2, borderWidth: 1, borderColor: Colors.border, overflow: "hidden" },
   statVal:   { fontSize: 26, fontWeight: "900", color: Colors.text, letterSpacing: -1 },
   statLbl:   { ...Typography.caption, color: Colors.muted, textAlign: "center" },
 
-  sectionTitle: { ...Typography.label, color: Colors.muted, textTransform: "uppercase", letterSpacing: 1.2, marginBottom: Spacing.sm },
 
   sammlungSection: { marginTop: Spacing.lg },
   tileRow: { gap: Spacing.sm },
@@ -888,9 +941,11 @@ const styles = StyleSheet.create({
     paddingVertical: Spacing.md,
     alignItems: "center",
     gap: 4,
+    overflow: "hidden",
   },
+  tileFlourish: { position: "absolute", bottom: -14, fontSize: 48, opacity: 0.15 },
   tileIcon: { fontSize: 22 },
-  tileLabel: { ...Typography.caption, color: Colors.sub, fontWeight: "700" },
+  tileLabel: { ...Typography.caption, fontWeight: "700" },
 
   historySection:    { marginTop: Spacing.lg },
   historyEmptyCard:  { backgroundColor: Colors.surface, borderRadius: BorderRadius.xl, borderWidth: 1, borderColor: Colors.border, padding: Spacing.lg, alignItems: "center" },

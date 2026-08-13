@@ -31,7 +31,7 @@ import { ComboBadge } from "../../components/ComboBadge";
 import { Companion, CompanionEgg, type CompanionHandle } from "../../components/Companion";
 import { CompanionShowcase } from "../../components/CompanionShowcase";
 import { useOwnCompanion } from "../../lib/useOwnCompanion";
-import { nextStyleCountThreshold } from "../../lib/companions";
+import { nextStyleCountThreshold, STYLE_COUNT_THRESHOLDS } from "../../lib/companions";
 import ViewShot from "react-native-view-shot";
 import { ShareCard } from "../../components/ShareCard";
 import {
@@ -49,6 +49,8 @@ import { CommentSection } from "../../components/CommentSection";
 import { TimeCapsuleCard } from "../../components/TimeCapsuleCard";
 import { JourneyCard } from "../../components/JourneyCard";
 import { WeeklyArchive } from "../../components/WeeklyArchive";
+import { SectionHeaderLine } from "../../components/SectionHeaderLine";
+import { LinearGradient } from "expo-linear-gradient";
 
 // Wrap once at module level
 const AnimatedTouchable = Animated.createAnimatedComponent(TouchableOpacity);
@@ -81,6 +83,26 @@ const STYLE_META: { key: Style; emoji: string; color: string }[] = [
   { key: "brave",   emoji: "🔥", color: Colors.red    },
   { key: "empathy", emoji: "🤝", color: Colors.accent },
 ];
+
+// Daily question card restyle (2026-08 "bring color back" pass) — deep
+// violet -> Colors.bg diagonal, and one flourish emoji per
+// questions.question_type (supabase/sql/question_types.sql). Emoji only;
+// the label text is looked up per-render via t.home.typeX (see
+// questionTypeLabel below) since it needs the active language.
+const QUESTION_CARD_GRADIENT: [string, string] = ["#2B1854", Colors.bg];
+// "Antwort des Tages" card background — diagonal amber -> dark, same
+// tinted-toward-surface idiom as WeeklyArchive.tsx's own ANSWERED_GRADIENT.
+const AOTD_GRADIENT: [string, string] = [Colors.amber + "35", Colors.bg];
+const QUESTION_TYPE_EMOJI: Record<string, string> = {
+  hypothetical: "💭",
+  confession:   "🤫",
+  memory:       "📸",
+  dilemma:      "⚖️",
+  hot_take:     "🔥",
+  prediction:   "🔮",
+  persuade:     "🗣️",
+  superlative:  "🏆",
+};
 
 const SEED_ANSWERS: Record<Lang, Omit<Answer, "id">[]> = {
   DE: [
@@ -176,6 +198,16 @@ export default function HomeScreen() {
   // per-companion progress label.
   const companionCount = companion ? styleCounts[companion.style] ?? 0 : 0;
   const companionNextThreshold = nextStyleCountThreshold(companionCount);
+  // Fraction toward the next stage, for the companion row's progress bar
+  // (2026-08 "bring color back" pass) — companionNextThreshold alone is
+  // only the band's END, so the band's START comes from the previous
+  // threshold (0 for the first band). null threshold means stage 5/maxed.
+  const companionBandStart = companionNextThreshold == null
+    ? 0
+    : STYLE_COUNT_THRESHOLDS[STYLE_COUNT_THRESHOLDS.indexOf(companionNextThreshold as typeof STYLE_COUNT_THRESHOLDS[number]) - 1] ?? 0;
+  const companionProgressFraction = companionNextThreshold == null
+    ? 1
+    : Math.max(0, Math.min(1, (companionCount - companionBandStart) / (companionNextThreshold - companionBandStart)));
   const [showcaseVisible, setShowcaseVisible] = useState(false);
 
   // ── Pull-to-refresh ──
@@ -226,6 +258,7 @@ export default function HomeScreen() {
   const [supaQuestion, setSupaQuestion] = useState<{
     id: string; text_de: string; text_ar: string; text_en: string | null;
     submitted_by_user_id?: string | null; show_author?: boolean; submitter?: { username: string } | null;
+    question_type?: string;
   } | null>(null);
   const [questionLoading, setQuestionLoading] = useState(true);
   const backendLiveRef = useRef(false);
@@ -242,6 +275,7 @@ export default function HomeScreen() {
     {
       id: string; text_de: string; text_ar: string; text_en: string | null;
       submitted_by_user_id?: string | null; show_author?: boolean; submitter?: { username: string } | null;
+      question_type?: string;
     }[]
   >([]);
   const [dailyIndex, setDailyIndex] = useState(0);
@@ -316,6 +350,22 @@ export default function HomeScreen() {
   };
 
   const questionText = pickQuestionText(supaQuestion, lang) ?? t.home.question;
+  // Question-type pill badge on the card — see QUESTION_TYPE_EMOJI above
+  // for the emoji half; this is the language-dependent label half, so it
+  // has to live inside the component (needs `t`), not next to that const.
+  const questionTypeLabel = (qt: string | null | undefined): string => {
+    switch (qt) {
+      case "hypothetical": return t.home.typeHypothetical;
+      case "confession":   return t.home.typeConfession;
+      case "memory":        return t.home.typeMemory;
+      case "dilemma":        return t.home.typeDilemma;
+      case "hot_take":        return t.home.typeHotTake;
+      case "prediction":       return t.home.typePrediction;
+      case "persuade":          return t.home.typePersuade;
+      case "superlative":        return t.home.typeSuperlative;
+      default:                    return t.home.typeHypothetical;
+    }
+  };
   // The question flow (style/answering/voting/results) only ever renders
   // once supaQuestion is set (see the dailyNotConfigured render branch
   // below), so "" here is an unreachable-in-practice placeholder, not a
@@ -1662,12 +1712,20 @@ export default function HomeScreen() {
 
           <Animated.View style={{ opacity: fadeAnim }}>
 
-            {/* ── Daily progress: "Frage 1 von 3" ──────────────── */}
+            {/* ── Daily progress: segmented bars, one per daily question —
+                replaces the old "Frage 1 von 3" text pill (2026-08 "bring
+                color back" pass). Static row, no Animated.Value at all. */}
             {dailyQuestions.length > 0 && (
-              <View style={styles.dailyProgressWrap}>
-                <Text style={styles.dailyProgressTxt}>
-                  {t.home.dailyProgress(dailyIndex + 1, dailyQuestions.length)}
-                </Text>
+              <View style={[styles.dailyProgressWrap, flexRow(isRtl)]}>
+                {dailyQuestions.map((_, i) => (
+                  <View
+                    key={i}
+                    style={[
+                      styles.dailyProgressBar,
+                      { backgroundColor: i === dailyIndex ? Colors.accent : Colors.border },
+                    ]}
+                  />
+                ))}
               </View>
             )}
 
@@ -1752,6 +1810,31 @@ export default function HomeScreen() {
                     styles.questionCard,
                     { marginBottom: 0, borderColor: accentColor },
                   ]}>
+                    {/* Card background: fixed diagonal violet -> dark gradient,
+                        deliberately NOT accentColor-driven (that stays reserved
+                        for the border/glow/bar's style-reactive feedback below) —
+                        a plain, non-Animated LinearGradient, so it carries no
+                        native/JS-driver risk. Painted first so every sibling
+                        below (bar, glow, badge, text) layers on top of it. */}
+                    <LinearGradient
+                      colors={QUESTION_CARD_GRADIENT}
+                      start={{ x: 0, y: 0 }}
+                      end={{ x: 1, y: 1 }}
+                      style={StyleSheet.absoluteFillObject}
+                    />
+                    {/* Background flourish: this question's type, huge and
+                        faint, in the corner reading direction naturally ends
+                        toward (top-right LTR, top-left RTL) — purely
+                        decorative, sits behind the type badge/question text
+                        painted after it. No pointerEvents prop needed: a
+                        bare Text with no onPress never enters the touch
+                        responder chain, so it can't intercept anything
+                        underneath regardless. */}
+                    <Text
+                      style={[styles.cardTypeFlourish, { [isRtl ? "left" : "right"]: -8 } as any]}
+                    >
+                      {QUESTION_TYPE_EMOJI[supaQuestion?.question_type ?? "hypothetical"] ?? "💭"}
+                    </Text>
                     {/* Animated accent bar */}
                     <Animated.View style={[styles.accentBar, { backgroundColor: accentColor }]} />
                     {/* Ambient glow: always-on gentle breathing, opacity-only overlay
@@ -1792,6 +1875,13 @@ export default function HomeScreen() {
                       </View>
                     ) : (
                       <>
+                        {!!supaQuestion?.question_type && (
+                          <View style={[styles.typeBadge, { alignSelf: isRtl ? "flex-end" : "flex-start" }]}>
+                            <Text style={styles.typeBadgeTxt}>
+                              {QUESTION_TYPE_EMOJI[supaQuestion.question_type] ?? "💭"} {questionTypeLabel(supaQuestion.question_type)}
+                            </Text>
+                          </View>
+                        )}
                         <Text style={[styles.qText, isRtl && styles.rtl]}>{questionText}</Text>
                         {supaQuestion?.show_author && supaQuestion?.submitted_by_user_id && supaQuestion?.submitter?.username && (
                           <TouchableOpacity
@@ -1908,7 +1998,7 @@ export default function HomeScreen() {
                       ]}
                     >
                       <TouchableOpacity
-                        style={[styles.styleCard, { borderColor: color + "55" }]}
+                        style={[styles.styleCard, { backgroundColor: color + "14", borderColor: color + "55" }]}
                         onPress={() => handleStyleSelect(key)}
                         onPressIn={() => handleChipPressIn(key)}
                         onPressOut={() => handleChipPressOut(key)}
@@ -1917,7 +2007,7 @@ export default function HomeScreen() {
                         <View style={[styles.styleIconWrap, { backgroundColor: color + "22" }]}>
                           <Text style={styles.styleIcon}>{emoji}</Text>
                         </View>
-                        <Text style={[styles.styleCardLabel, { color: Colors.text }]}>{t.common.styles[key]}</Text>
+                        <Text style={[styles.styleCardLabel, { color }]}>{t.common.styles[key]}</Text>
                         <Text style={[styles.styleCardSub, { color: Colors.muted }]}>{t.solo.timer45}</Text>
                       </TouchableOpacity>
                     </Animated.View>
@@ -2044,7 +2134,7 @@ export default function HomeScreen() {
                       disabled={!!a.isOwn || voted !== null}
                     >
                       <View style={[styles.answerTop, flexRow(isRtl)]}>
-                        <View style={[styles.styleBadge, { backgroundColor: m.color + "22" }]}>
+                        <View style={[styles.styleBadge, { backgroundColor: m.color + "22", borderColor: m.color + "55" }]}>
                           <Text style={styles.styleBadgeEmoji}>{m.emoji}</Text>
                           <Text style={[styles.styleBadgeTxt, { color: m.color }]}>{t.common.styles[a.style]}</Text>
                         </View>
@@ -2123,7 +2213,7 @@ export default function HomeScreen() {
                       const m = STYLE_META.find((s) => s.key === winner.style)!;
                       return (
                         <>
-                          <View style={[styles.styleBadge, { backgroundColor: m.color + "22", marginBottom: Spacing.sm }]}>
+                          <View style={[styles.styleBadge, { backgroundColor: m.color + "22", borderColor: m.color + "55", marginBottom: Spacing.sm }]}>
                             <Text style={styles.styleBadgeEmoji}>{m.emoji}</Text>
                             <Text style={[styles.styleBadgeTxt, { color: m.color }]}>{t.common.styles[winner.style]}</Text>
                           </View>
@@ -2174,7 +2264,7 @@ export default function HomeScreen() {
                       <Text style={styles.rank}>#{i + 1}</Text>
                       <View style={styles.resultBody}>
                         <View style={[styles.answerTop, flexRow(isRtl), { marginBottom: 4 }]}>
-                          <View style={[styles.styleBadge, { backgroundColor: m.color + "22" }]}>
+                          <View style={[styles.styleBadge, { backgroundColor: m.color + "22", borderColor: m.color + "55" }]}>
                             <Text style={styles.styleBadgeEmoji}>{m.emoji}</Text>
                             <Text style={[styles.styleBadgeTxt, { color: m.color }]}>{t.common.styles[a.style]}</Text>
                           </View>
@@ -2287,7 +2377,7 @@ export default function HomeScreen() {
 
             {/* ── Mehr entdecken: Zeitkapsel / Reisen compact tiles ──── */}
             <View style={styles.discoverSection}>
-              <Text style={[styles.sectionLabel, isRtl && styles.rtl]}>{t.home.discoverSectionTitle}</Text>
+              <SectionHeaderLine emoji="🧭" label={t.home.discoverSectionTitle} color={Colors.accent} isRtl={isRtl} />
               <View style={[styles.discoverTileRow, flexRow(isRtl)]}>
                 <TimeCapsuleCard lang={lang} key={`tc-${refreshKey}`} />
                 <JourneyCard lang={lang} key={`jc-${refreshKey}`} />
@@ -2304,14 +2394,19 @@ export default function HomeScreen() {
               const m = STYLE_META.find((s) => s.key === answerOfTheDay.style);
               return (
                 <View style={styles.communitySection}>
-                  <Text style={[styles.sectionLabel, isRtl && styles.rtl]}>{t.home.communitySectionTitle}</Text>
-                  <View style={styles.aotdCard}>
+                  <SectionHeaderLine emoji="🎙️" label={t.home.communitySectionTitle} color={Colors.amber} isRtl={isRtl} />
+                  <LinearGradient
+                    colors={AOTD_GRADIENT}
+                    start={{ x: 0, y: 0 }}
+                    end={{ x: 1, y: 1 }}
+                    style={styles.aotdCard}
+                  >
                     <Text style={[styles.aotdTitle, isRtl && styles.centerRtl]}>{t.answerOfTheDay.title}</Text>
                     <Text style={[styles.aotdSubtitle, isRtl && styles.centerRtl]}>{t.answerOfTheDay.subtitle}</Text>
                     <Text style={[styles.aotdQuestion, isRtl && styles.rtl]} numberOfLines={2}>{aotdQuestionText}</Text>
 
                     {m && (
-                      <View style={[styles.styleBadge, { backgroundColor: m.color + "22", alignSelf: isRtl ? "flex-end" : "flex-start" }]}>
+                      <View style={[styles.styleBadge, { backgroundColor: m.color + "22", borderColor: m.color + "55", alignSelf: isRtl ? "flex-end" : "flex-start" }]}>
                         <Text style={styles.styleBadgeEmoji}>{m.emoji}</Text>
                         <Text style={[styles.styleBadgeTxt, { color: m.color }]}>{t.common.styles[m.key]}</Text>
                       </View>
@@ -2329,7 +2424,7 @@ export default function HomeScreen() {
                       isRtl={isRtl}
                       isOwn={answerOfTheDay.user_id != null && answerOfTheDay.user_id === currentUser?.id}
                     />
-                  </View>
+                  </LinearGradient>
                 </View>
               );
             })()}
@@ -2344,18 +2439,32 @@ export default function HomeScreen() {
               onPress={() => setShowcaseVisible(true)}
               activeOpacity={0.7}
             >
-              {companion ? (
-                <Companion type={companion.id} stage={companionStage} size={32} />
-              ) : (
-                <CompanionEgg size={32} />
-              )}
-              <Text style={[styles.companionRowTxt, isRtl && styles.rtl]} numberOfLines={1}>
-                {companion
-                  ? (companionNextThreshold != null
-                    ? t.companion.progressLabel(companionCount, companionNextThreshold, companionStage + 1)
-                    : t.companion.maxStageLabel)
-                  : t.companion.eggHint}
-              </Text>
+              <View style={[styles.companionIconWrap, { backgroundColor: (companion ? companion.colors[1] : Colors.muted) + "26" }]}>
+                {companion ? (
+                  <Companion type={companion.id} stage={companionStage} size={32} />
+                ) : (
+                  <CompanionEgg size={32} />
+                )}
+              </View>
+              <View style={styles.companionRowBody}>
+                <Text style={[styles.companionRowTxt, isRtl && styles.rtl]} numberOfLines={1}>
+                  {companion
+                    ? (companionNextThreshold != null
+                      ? t.companion.progressLabel(companionCount, companionNextThreshold, companionStage + 1)
+                      : t.companion.maxStageLabel)
+                    : t.companion.eggHint}
+                </Text>
+                {/* Static width percentage, no Animated.Value — nothing to
+                    keep off the native/JS-driver collision path here. */}
+                <View style={[styles.companionProgressTrack, isRtl && { transform: [{ scaleX: -1 }] }]}>
+                  <LinearGradient
+                    colors={[Colors.accent, Colors.pink]}
+                    start={{ x: 0, y: 0 }}
+                    end={{ x: 1, y: 0 }}
+                    style={[styles.companionProgressFill, { width: `${Math.round(companionProgressFraction * 100)}%` }]}
+                  />
+                </View>
+              </View>
               <Text style={styles.companionRowChevron}>{isRtl ? "‹" : "›"}</Text>
             </TouchableOpacity>
 
@@ -2947,20 +3056,11 @@ const styles = StyleSheet.create({
   langTxt:   { ...Typography.label, color: Colors.muted, fontWeight: "700" },
   langTxtOn: { color: "#fff" },
 
-  // Daily progress pill — always centered regardless of language (no
-  // isRtl-driven textAlign flip; see the centerRtl style comment below).
-  dailyProgressWrap: { alignItems: "center", marginBottom: Spacing.sm },
-  dailyProgressTxt: {
-    ...Typography.label,
-    color: Colors.accent,
-    fontWeight: "800",
-    letterSpacing: 1,
-    backgroundColor: Colors.accentDim,
-    borderRadius: BorderRadius.full,
-    paddingHorizontal: 12,
-    paddingVertical: 4,
-    overflow: "hidden",
-  },
+  // Daily progress — segmented bars, centered regardless of language (row
+  // order itself flips via flexRow(isRtl) in the JSX; no further RTL
+  // handling needed since a bar has no directional content of its own).
+  dailyProgressWrap: { justifyContent: "center", alignItems: "center", gap: 6, marginBottom: Spacing.md },
+  dailyProgressBar: { width: 28, height: 4, borderRadius: 2 },
 
   // "Coming soon" state — admin hasn't confirmed today's 3 questions yet.
   comingSoonCard: {
@@ -3032,10 +3132,18 @@ const styles = StyleSheet.create({
     paddingHorizontal: Spacing.md,
     marginBottom: Spacing.lg,
   },
-  companionRowTxt: { ...Typography.caption, color: Colors.sub, fontWeight: "600", flex: 1 },
+  companionIconWrap: { width: 44, height: 44, borderRadius: 22, alignItems: "center", justifyContent: "center" },
+  companionRowBody: { flex: 1, gap: 6 },
+  companionRowTxt: { ...Typography.caption, color: Colors.sub, fontWeight: "600" },
+  companionProgressTrack: { height: 4, borderRadius: 2, backgroundColor: Colors.border, overflow: "hidden" },
+  companionProgressFill: { height: "100%", borderRadius: 2 },
   companionRowChevron: { fontSize: 18, color: Colors.muted },
 
   // "Antwort des Tages" — yesterday's featured top-voted answer.
+  // backgroundColor here is just the pre-gradient fallback (LinearGradient
+  // paints over it) — borderRadius/borderWidth/borderColor/padding/gap are
+  // what the LinearGradient itself actually renders with (passed as its
+  // own `style` in the JSX above).
   aotdCard: {
     backgroundColor: Colors.amberDim,
     borderRadius: BorderRadius.xl,
@@ -3048,16 +3156,21 @@ const styles = StyleSheet.create({
   aotdTitle: { fontSize: 16, fontWeight: "800", color: Colors.amber, textAlign: "center" },
   aotdSubtitle: { ...Typography.caption, color: Colors.muted, textAlign: "center", marginBottom: Spacing.xs },
   aotdQuestion: { ...Typography.body, color: Colors.sub, fontWeight: "600", marginBottom: 2 },
-  aotdAnswerTxt: { ...Typography.body, color: Colors.text, fontWeight: "700", lineHeight: 21, marginTop: 4 },
+  aotdAnswerTxt: { ...Typography.body, color: Colors.text, fontStyle: "italic", fontWeight: "400", lineHeight: 21, marginTop: 4 },
   aotdAuthorRow: { alignItems: "center", gap: Spacing.xs, marginTop: Spacing.xs },
-  aotdAuthor: { ...Typography.caption, color: Colors.text, fontWeight: "700", flex: 1 },
+  aotdAuthor: { ...Typography.caption, color: Colors.amber + "99", fontWeight: "700", flex: 1 },
   aotdVotes: { ...Typography.caption, color: Colors.amber, fontWeight: "700" },
 
   questionCard: { backgroundColor: Colors.surface, borderRadius: BorderRadius.xl, padding: Spacing.lg, marginBottom: Spacing.lg, borderWidth: 1, borderColor: Colors.border, overflow: "hidden" },
   // Shadow wrapper for questionCard — kept separate (see the Animated.View
   // usage above) and deliberately has NO overflow:hidden, unlike
   // questionCard itself.
-  questionCardShadow: { position: "relative", borderRadius: BorderRadius.xl, shadowOffset: { width: 0, height: 0 }, shadowRadius: 20, shadowOpacity: 0.2, elevation: 8 },
+  // borderWidth/borderColor here are a fixed, always-on violet ring (~35%
+  // opacity) — separate from questionCard's own INNER border below, which
+  // stays fully dynamic (animates to the picked answer style's color).
+  // This View is plain (not Animated), so adding a static border carries
+  // none of the native/JS-driver risk documented throughout this file.
+  questionCardShadow: { position: "relative", borderRadius: BorderRadius.xl, borderWidth: 1, borderColor: Colors.accent + "59", shadowOffset: { width: 0, height: 0 }, shadowRadius: 20, shadowOpacity: 0.2, elevation: 8 },
   // Companion mascot "presenting" the question — peeks above the card's
   // top corner, on the questionCardShadow layer (no overflow:hidden there)
   // so it isn't clipped by questionCard's rounded corners below it.
@@ -3077,6 +3190,14 @@ const styles = StyleSheet.create({
   qText:        { fontSize: 23, fontWeight: "700", color: Colors.text, lineHeight: 31, letterSpacing: -0.2 },
   questionCredit: { ...Typography.caption, color: Colors.accent, fontWeight: "700", marginTop: 6 },
   qLoadingWrap: { flexDirection: "row", alignItems: "center", gap: Spacing.sm, marginVertical: 6 },
+
+  // Question-type pill + background flourish (2026-08 "bring color back").
+  cardTypeFlourish: { position: "absolute", top: -14, fontSize: 92, opacity: 0.13 },
+  typeBadge: {
+    backgroundColor: Colors.accentDim, borderRadius: BorderRadius.full,
+    paddingHorizontal: 10, paddingVertical: 3, marginBottom: Spacing.xs,
+  },
+  typeBadgeTxt: { ...Typography.caption, color: Colors.purpleLight, fontWeight: "700" },
 
   // World Pulse Teaser — pre-answer FOMO strip.
   worldPulse:     { alignItems: "center", gap: Spacing.sm, marginBottom: Spacing.lg, marginTop: -Spacing.xs },
@@ -3164,7 +3285,7 @@ const styles = StyleSheet.create({
   answerCardOwn:   { borderColor: Colors.accent, backgroundColor: "rgba(109,40,217,0.08)" },
   answerCardVoted: { borderColor: "#BE185D", backgroundColor: "rgba(190,24,93,0.07)" },
   answerTop:       { flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
-  styleBadge:      { flexDirection: "row", alignItems: "center", gap: 4, borderRadius: BorderRadius.full, paddingHorizontal: 10, paddingVertical: 4 },
+  styleBadge:      { flexDirection: "row", alignItems: "center", gap: 4, borderRadius: BorderRadius.full, paddingHorizontal: 10, paddingVertical: 4, borderWidth: 1 },
   styleBadgeEmoji: { fontSize: 13 },
   styleBadgeTxt:   { ...Typography.caption, fontWeight: "600" },
   // Author label shown on every answer (renderAuthorLabel) — plain text

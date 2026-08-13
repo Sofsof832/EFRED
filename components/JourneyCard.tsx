@@ -24,6 +24,7 @@ import {
   Platform,
 } from "react-native";
 import { useFocusEffect } from "@react-navigation/native";
+import { LinearGradient } from "expo-linear-gradient";
 import { Colors, Spacing, Typography, BorderRadius } from "../constants/design";
 import { useAuthStore } from "../store";
 import { translations, type Lang } from "../lib/i18n";
@@ -32,6 +33,13 @@ import { journeys as journeysApi, type Journey, type JourneyQuestion, type Journ
 import { showAlert } from "../lib/alert";
 
 const MAX_LEN = 500;
+
+// Tile restyle (2026-08 "bring color back" pass) — same treatment as
+// TimeCapsuleCard.tsx's tile, teal instead of amber. Static gradient/
+// flourish, no Animated.Value involved.
+const JOURNEY_TEAL = "#5DCAA5";
+const JOURNEY_TEAL_LIGHT = "#B8F0DD";
+const JOURNEY_GRADIENT: [string, string] = [JOURNEY_TEAL + "33", Colors.surface];
 
 function pickLang(de: string, ar: string, en: string | null, lang: Lang): string {
   if (lang === "DE") return de;
@@ -119,6 +127,13 @@ export function JourneyCard({ lang }: { lang: Lang }) {
   return (
     <View style={styles.tileWrap}>
       <TouchableOpacity style={styles.tile} onPress={() => setListVisible(true)} activeOpacity={0.85}>
+        <LinearGradient
+          colors={JOURNEY_GRADIENT}
+          start={{ x: 0, y: 0 }}
+          end={{ x: 1, y: 1 }}
+          style={StyleSheet.absoluteFillObject}
+        />
+        <Text style={[styles.tileFlourish, { [isRtl ? "left" : "right"]: -6 } as any]}>🗺️</Text>
         <Text style={styles.tileIcon}>🗺️</Text>
         <Text style={[styles.tileLabel, isRtl && styles.rtl]} numberOfLines={1}>{t.journeys.tileLabel}</Text>
         <Text style={[styles.tileStatus, isRtl && styles.rtl]} numberOfLines={1}>
@@ -387,15 +402,17 @@ const styles = StyleSheet.create({
     flex: 1,
     borderRadius: BorderRadius.lg,
     borderWidth: 1,
-    borderColor: Colors.border,
+    borderColor: JOURNEY_TEAL + "59",
     backgroundColor: Colors.surface,
     paddingVertical: Spacing.md,
     alignItems: "center",
     gap: 4,
+    overflow: "hidden",
   },
+  tileFlourish: { position: "absolute", bottom: -14, fontSize: 56, opacity: 0.15 },
   tileIcon: { fontSize: 22 },
-  tileLabel: { ...Typography.caption, color: Colors.sub, fontWeight: "700" },
-  tileStatus: { ...Typography.label, color: Colors.muted },
+  tileLabel: { ...Typography.caption, color: JOURNEY_TEAL_LIGHT, fontWeight: "700" },
+  tileStatus: { ...Typography.label, color: JOURNEY_TEAL + "99" },
 
   // ── List-picker modal, opened from the tile ──
   listModalCard: {

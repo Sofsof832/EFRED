@@ -102,6 +102,9 @@ export default function TabLayout() {
       <Tabs.Screen name="play/fanstage" options={{ href: null }} />
       <Tabs.Screen name="play/starduell" options={{ href: null }} />
       <Tabs.Screen name="play/couple" options={{ href: null }} />
+      <Tabs.Screen name="play/whosaidit" options={{ href: null }} />
+      <Tabs.Screen name="play/impostor" options={{ href: null }} />
+      <Tabs.Screen name="play/guessme" options={{ href: null }} />
     </Tabs>
   );
 }

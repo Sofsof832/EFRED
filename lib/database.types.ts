@@ -492,6 +492,100 @@ export type Database = {
           },
         ]
       }
+      guessme_predictions: {
+        Row: {
+          created_at: string
+          id: string
+          is_correct: boolean | null
+          predictor_id: string
+          prediction_text: string
+          room_id: string
+          round_number: number
+        }
+        Insert: {
+          created_at?: string
+          id?: string
+          is_correct?: boolean | null
+          predictor_id: string
+          prediction_text: string
+          room_id: string
+          round_number: number
+        }
+        Update: {
+          created_at?: string
+          id?: string
+          is_correct?: boolean | null
+          predictor_id?: string
+          prediction_text?: string
+          room_id?: string
+          round_number?: number
+        }
+        Relationships: [
+          {
+            foreignKeyName: "guessme_predictions_predictor_id_fkey"
+            columns: ["predictor_id"]
+            isOneToOne: false
+            referencedRelation: "users"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "guessme_predictions_room_id_fkey"
+            columns: ["room_id"]
+            isOneToOne: false
+            referencedRelation: "rooms"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      guessme_rounds: {
+        Row: {
+          created_at: string
+          id: string
+          room_id: string
+          round_number: number
+          target_answer_id: string | null
+          target_user_id: string
+        }
+        Insert: {
+          created_at?: string
+          id?: string
+          room_id: string
+          round_number: number
+          target_answer_id?: string | null
+          target_user_id: string
+        }
+        Update: {
+          created_at?: string
+          id?: string
+          room_id?: string
+          round_number?: number
+          target_answer_id?: string | null
+          target_user_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "guessme_rounds_room_id_fkey"
+            columns: ["room_id"]
+            isOneToOne: false
+            referencedRelation: "rooms"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "guessme_rounds_target_answer_id_fkey"
+            columns: ["target_answer_id"]
+            isOneToOne: false
+            referencedRelation: "answers"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "guessme_rounds_target_user_id_fkey"
+            columns: ["target_user_id"]
+            isOneToOne: false
+            referencedRelation: "users"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       impostor_rounds: {
         Row: {
           created_at: string
@@ -2003,6 +2097,21 @@ export type Database = {
         }[]
       }
       is_admin: { Args: never; Returns: boolean }
+      judge_predictions: {
+        Args: { p_results: Json; p_room_id: string; p_round_number: number }
+        Returns: {
+          correct: boolean
+          correct_count: number
+          predictor_id: string
+          predictor_username: string
+          prediction_text: string
+          target_answer_id: string
+          target_user_id: string
+          target_username: string
+          target_xp_awarded: number
+          xp_awarded: number
+        }[]
+      }
       mark_notifications_read: { Args: never; Returns: undefined }
       post_comment: {
         Args: { p_answer_id: string; p_text: string }
@@ -2031,6 +2140,10 @@ export type Database = {
       }
       show_limit: { Args: never; Returns: number }
       show_trgm: { Args: { "": string }; Returns: string[] }
+      start_guessme_round: {
+        Args: { p_room_id: string; p_round_number: number }
+        Returns: undefined
+      }
       start_impostor_round: {
         Args: { p_room_id: string; p_round_number: number }
         Returns: undefined
@@ -2055,6 +2168,10 @@ export type Database = {
           new_index: number
           xp_awarded: boolean
         }[]
+      }
+      submit_prediction: {
+        Args: { p_room_id: string; p_round_number: number; p_text: string }
+        Returns: undefined
       }
       submit_question: {
         Args: {
@@ -2098,6 +2215,7 @@ export type Database = {
         | "couple"
         | "whosaidit"
         | "impostor"
+        | "guessme"
       language_code: "de" | "ar" | "en"
       question_tier: "junior" | "standard" | "adult"
       report_reason:
@@ -2235,7 +2353,7 @@ export const Constants = {
   public: {
     Enums: {
       answer_style: ["funny", "honest", "brave", "empathy"],
-      game_mode: ["solo", "party", "duel", "live_event", "couple", "whosaidit", "impostor"],
+      game_mode: ["solo", "party", "duel", "live_event", "couple", "whosaidit", "impostor", "guessme"],
       language_code: ["de", "ar", "en"],
       question_tier: ["junior", "standard", "adult"],
       report_reason: [
