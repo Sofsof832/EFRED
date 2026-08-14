@@ -754,15 +754,6 @@ export const rooms = {
     return JSON.parse(bodyText).room;
   },
 
-  // Re-fetch a room's current row directly — used on mount/resume so a
-  // client always starts from ground truth rather than trusting only
-  // whatever create()/join() returned earlier in the session.
-  getRoom: async (room_id: string) => {
-    const { data, error } = await supabase.from("rooms").select("*").eq("id", room_id).maybeSingle();
-    if (error) throw error;
-    return data;
-  },
-
   // Current participant list, joined with username/avatar for display —
   // the initial snapshot; subscribeToRoom's onParticipantJoin/Update
   // callbacks are for what changes *after* this.

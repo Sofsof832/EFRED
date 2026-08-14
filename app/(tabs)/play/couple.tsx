@@ -532,6 +532,19 @@ export default function CoupleScreen() {
         showAlert("", t.couple.wrongModeNotCoupleMsg);
         return;
       }
+      // join_room now rejects a guest joining Couple — see
+      // supabase/functions/room-actions/index.ts's join_room and
+      // supabase/sql/rls_answer_visibility.sql for why (RLS now scopes
+      // Couple's rooms/participants/answers to real participants only, so
+      // admitting a guest here would have left them looking at a
+      // permanently empty room instead of a clear rejection). Same string
+      // pair handleCreate above already uses for the create-without-an-
+      // account case — one message covers both now that its wording isn't
+      // create-specific.
+      if (err instanceof Error && err.message.includes("requires an account")) {
+        showAlert(t.couple.notLoggedInTitle, t.couple.notLoggedInMsg);
+        return;
+      }
       showAlert(t.couple.invalidCodeTitle, t.couple.invalidCodeMsg);
     } finally {
       setBusy(false);

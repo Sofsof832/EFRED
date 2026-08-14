@@ -604,9 +604,25 @@ serve(async (req: Request) => {
       // identify (see supabase/sql/whosaidit_mode.sql's,
       // supabase/sql/impostor_mode.sql's, and
       // supabase/sql/guessme_mode.sql's header comments for the full
-      // reasoning). Every other mode is unaffected — guests can still join
-      // Party/Couple exactly as before.
-      if ((room.mode === "whosaidit" || room.mode === "impostor" || room.mode === "guessme") && !user) {
+      // reasoning). Party is still unaffected — guests can join a Party
+      // room of any size exactly as before.
+      //
+      // Couple joined this block for a different reason: not an
+      // attribution/identity problem like the other three, but
+      // supabase/sql/rls_answer_visibility.sql now scopes
+      // answers/rooms/room_participants SELECT to real participants only,
+      // and a Couple guest (user_id null) can never match auth.uid() —
+      // see that file's is_room_participant() and its guest branch, which
+      // deliberately does NOT cover Couple (0 guest participants across
+      // 16 rooms in the snapshot checked before that decision). Before
+      // this line, a Couple guest would still have been let in here and
+      // then hit a silently blank room — no participant list, no
+      // realtime updates, no error anywhere. Rejecting the join outright
+      // is the honest version of the same outcome: guest duel creation
+      // (`isGuestDuelCreate` above) never covered Couple either, so this
+      // makes join_room consistent with create_room instead of the one
+      // remaining place a Couple guest could still get partway in.
+      if ((room.mode === "whosaidit" || room.mode === "impostor" || room.mode === "guessme" || room.mode === "couple") && !user) {
         return new Response(JSON.stringify({ error: "This mode requires an account" }), {
           status: 403,
           headers: { ...corsHeaders, "Content-Type": "application/json" },
