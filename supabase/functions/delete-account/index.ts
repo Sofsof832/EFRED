@@ -21,6 +21,16 @@
 //   7. user_achievements
 //   8. auth.admin.deleteUser — cascades public.users (schema FK) and,
 //      from there, follows in both directions (has ON DELETE CASCADE).
+//
+// Deliberately absent from the list above: questions.submitted_by_user_id
+// (set on approved community submissions — see supabase/sql/
+// question_submissions.sql). It doesn't need explicit cleanup here because
+// its FK is ON DELETE SET NULL (supabase/sql/question_attribution_fk_fix.sql)
+// — the question survives with the credit line simply gone, handled by
+// Postgres as part of step 8's cascade, not by this function. Before that
+// fix shipped, this FK had no ON DELETE action at all, and step 8 failed
+// outright for any account with an approved, attributed question — a live
+// bug that hit all three real users, not a hypothetical one.
 
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
