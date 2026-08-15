@@ -629,6 +629,13 @@ export interface Translations {
     missLabel: string;
     judgingDoneBtn: string;
     waitingForJudging: string;
+    // Host force-advance (see MULTIPLAYER_EDGE_CASES.md §4 and the brief
+    // that scoped this) — only ever shown to the host, after a 30s delay,
+    // when whoever was supposed to act (the round's target) isn't around.
+    forceSkipBtn: string;
+    forceSkipWarning: string;
+    forceCloseBtn: string;
+    forceCloseWarning: string;
     revealTitle: string;
     realAnswerLabel: string;
     correctBadge: string;
@@ -1488,6 +1495,10 @@ export const translations: Record<Lang, Translations> = {
       missLabel:                    "Falsch",
       judgingDoneBtn:               "Fertig",
       waitingForJudging:            "Die Zielperson bewertet gerade die Vermutungen …",
+      forceSkipBtn:                 "Runde überspringen",
+      forceSkipWarning:             "Niemand bekommt Punkte für diese Runde.",
+      forceCloseBtn:                "Runde beenden",
+      forceCloseWarning:            "Nicht abgegebene Antworten zählen als falsch.",
       revealTitle:                  "Auflösung",
       realAnswerLabel:              "Die echte Antwort",
       correctBadge:                 "✓ richtig geraten",
@@ -1680,7 +1691,7 @@ export const translations: Record<Lang, Translations> = {
       reasonLabel:         "Warum ist das eine gute EFRED-Frage?",
       reasonPlaceholder:   "Warum ist das eine gute EFRED-Frage? (optional)",
       showAuthorLabel:     "Meinen Namen bei der Frage anzeigen",
-      showAuthorHint:      "Wenn nicht ausgewählt, erscheint sie als „Von einem Spieler".",
+      showAuthorHint:      "Wenn nicht ausgewählt, erscheint sie als „Von einem Spieler“.",
       submitBtn:           "Vorschlag senden",
       successTitle:        "Danke! Dein Vorschlag wird geprüft 🙏",
       successHint:         "Wir informieren dich nicht automatisch — schau einfach ab und zu vorbei, ob deine Frage live ist.",
@@ -2317,6 +2328,10 @@ export const translations: Record<Lang, Translations> = {
       missLabel:                      "غلط",
       judgingDoneBtn:                 "خلصت",
       waitingForJudging:              "الشخص المستهدف بيقيّم التخمينات دلوقتي …",
+      forceSkipBtn:                   "تخطي الجولة",
+      forceSkipWarning:               "محدش هياخد نقط في الجولة دي.",
+      forceCloseBtn:                  "إنهاء الجولة",
+      forceCloseWarning:              "الإجابات اللي مانفعتش تتبعت هتتحسب غلط.",
       revealTitle:                    "الحل",
       realAnswerLabel:                "الإجابة الحقيقية",
       correctBadge:                   "✓ خمّن صح",
@@ -3146,6 +3161,10 @@ export const translations: Record<Lang, Translations> = {
       missLabel:                      "Miss",
       judgingDoneBtn:                 "Done",
       waitingForJudging:              "The target is judging the guesses …",
+      forceSkipBtn:                   "Skip round",
+      forceSkipWarning:               "Nobody scores for this round.",
+      forceCloseBtn:                  "End round",
+      forceCloseWarning:              "Unanswered entries count as wrong.",
       revealTitle:                    "Reveal",
       realAnswerLabel:                "The real answer",
       correctBadge:                   "✓ guessed right",

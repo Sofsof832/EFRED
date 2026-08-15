@@ -116,7 +116,12 @@ async function fetchRandomQuestion(
 async function advanceRoomRound(
   // deno-lint-ignore no-explicit-any
   supabase: any,
-  room: { id: string; round_number: number; total_rounds: number; used_question_ids: string[] | null; mode?: string; category?: string | null }
+  room: { id: string; round_number: number; total_rounds: number; used_question_ids: string[] | null; mode?: string; category?: string | null },
+  // Every existing caller advances out of 'scoring' (the default below).
+  // host_force_skip_guessme_round is the one exception — it advances out
+  // of 'playing' instead, since the round being skipped never reached
+  // scoring at all (see that case's comment for the full reasoning).
+  fromPhase: string = "scoring"
 ): Promise<{ isLastRound: boolean; applied: boolean }> {
   const isLastRound = room.round_number >= room.total_rounds;
 
@@ -125,7 +130,7 @@ async function advanceRoomRound(
       .from("rooms")
       .update({ is_active: false, phase: "ended", sudden_death_deadline: null, sudden_death_eligible_user_ids: null })
       .eq("id", room.id)
-      .eq("phase", "scoring")
+      .eq("phase", fromPhase)
       .select("id")
       .maybeSingle();
     return { isLastRound, applied: !!updated };
@@ -157,7 +162,7 @@ async function advanceRoomRound(
         sudden_death_eligible_user_ids: null,
       })
       .eq("id", room.id)
-      .eq("phase", "scoring")
+      .eq("phase", fromPhase)
       .select("id")
       .maybeSingle();
     return { isLastRound, applied: !!updated };
@@ -1127,6 +1132,123 @@ serve(async (req: Request) => {
       }
 
       return new Response(JSON.stringify({ room: claimed }), {
+        headers: { ...corsHeaders, "Content-Type": "application/json" },
+      });
+    }
+
+    // ── HOST FORCE CLOSE PREDICTING (host only) — guessme only ─
+    // Escape hatch for a predicting phase stuck because the target left
+    // after answering but before ever tapping "start judging" (see
+    // MULTIPLAYER_EDGE_CASES.md §4, finding #2). Identical atomic
+    // 'predicting'->'judging' claim to close_guessme_predicting above —
+    // the only difference is isRoomHost instead of isRoundTarget. Every
+    // prediction already submitted just proceeds into judging normally;
+    // nothing here scores anything.
+    case "host_force_close_guessme_predicting": {
+      const { room_id, host_token } = payload;
+
+      const { data: room } = await supabase
+        .from("rooms")
+        .select("host_id, mode, phase")
+        .eq("id", room_id)
+        .single();
+
+      if (!room || !(await isRoomHost(supabase, room_id, room.host_id, user, host_token))) {
+        return new Response("Forbidden", { status: 403, headers: corsHeaders });
+      }
+      if (room.mode !== "guessme") {
+        return new Response(JSON.stringify({ error: "Not a guessme room" }), {
+          status: 400,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+
+      const { data: claimed } = await supabase
+        .from("rooms")
+        .update({ phase: "judging" })
+        .eq("id", room_id)
+        .eq("phase", "predicting")
+        .select()
+        .single();
+
+      if (!claimed) {
+        return new Response(
+          JSON.stringify({ already_closed: true }),
+          { headers: { ...corsHeaders, "Content-Type": "application/json" } }
+        );
+      }
+
+      return new Response(JSON.stringify({ room: claimed }), {
+        headers: { ...corsHeaders, "Content-Type": "application/json" },
+      });
+    }
+
+    // ── HOST FORCE SKIP ROUND (host only) — guessme only ───────
+    // Escape hatch for the answering phase stuck because the target never
+    // answered at all (MULTIPLAYER_EDGE_CASES.md §4, finding #3) — the
+    // lowest-cost stall to fix, since nothing was ever submitted for this
+    // round to score. Rather than routing through predicting/judging with
+    // nothing in them, this skips straight to the next round: same
+    // ordering as advance_round's guessme branch (start_guessme_round for
+    // the NEXT round runs first, so no client ever observes the new
+    // phase='playing' before that round's guessme_rounds row exists —
+    // see that branch's comment for the full race reasoning, identical
+    // here), then advanceRoomRound with its claim source parametrized to
+    // 'playing' instead of the default 'scoring', since this round never
+    // reached scoring. The skipped round's own guessme_rounds row is left
+    // exactly as it is (target set, target_answer_id forever null) — that
+    // null is also the signal start_guessme_round's rotation now checks
+    // to avoid re-targeting this same absent player (see
+    // multiplayer_stall_hardening.sql).
+    case "host_force_skip_guessme_round": {
+      const { room_id, host_token } = payload;
+
+      const { data: room } = await supabase
+        .from("rooms")
+        .select("host_id, mode, phase, round_number, total_rounds, used_question_ids, category")
+        .eq("id", room_id)
+        .single();
+
+      if (!room || !(await isRoomHost(supabase, room_id, room.host_id, user, host_token))) {
+        return new Response("Forbidden", { status: 403, headers: corsHeaders });
+      }
+      if (room.mode !== "guessme") {
+        return new Response(JSON.stringify({ error: "Not a guessme room" }), {
+          status: 400,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+      if (room.phase !== "playing") {
+        return new Response(
+          JSON.stringify({ already_closed: true }),
+          { headers: { ...corsHeaders, "Content-Type": "application/json" } }
+        );
+      }
+
+      const isLastRound = room.round_number >= room.total_rounds;
+      if (!isLastRound) {
+        const { error: startRoundError } = await supabase.rpc("start_guessme_round", {
+          p_room_id: room_id,
+          p_round_number: room.round_number + 1,
+        });
+        if (startRoundError) {
+          console.error("[host_force_skip_guessme_round] start_guessme_round failed:", startRoundError);
+          return new Response(JSON.stringify({ error: "Failed to prepare the next round" }), {
+            status: 500,
+            headers: { ...corsHeaders, "Content-Type": "application/json" },
+          });
+        }
+      }
+
+      const { applied } = await advanceRoomRound(supabase, room, "playing");
+      if (!applied) {
+        return new Response(
+          JSON.stringify({ already_closed: true }),
+          { headers: { ...corsHeaders, "Content-Type": "application/json" } }
+        );
+      }
+
+      return new Response(JSON.stringify({ skipped: true }), {
         headers: { ...corsHeaders, "Content-Type": "application/json" },
       });
     }

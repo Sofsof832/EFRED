@@ -78,6 +78,7 @@ const MAX_PLAYERS = 8;
 const MAX_CARDS = 8;
 const ROUND_RETRY_ATTEMPTS = 3;
 const ROUND_RETRY_DELAY_MS = 300;
+const FORCE_ADVANCE_DELAY_MS = 30_000;
 
 function entryCardGradient(color: string): [string, string] {
   return [color + "35", Colors.bg];
@@ -144,6 +145,19 @@ export default function GuessmeScreen() {
   const [revealInfo, setRevealInfo] = useState<RevealInfo | null>(null);
   const [revealLoading, setRevealLoading] = useState(false);
 
+  // Host force-advance: gates the "Runde beenden"/"Runde überspringen"
+  // buttons behind FORCE_ADVANCE_DELAY_MS so they're never a first-resort
+  // tap (see MULTIPLAYER_EDGE_CASES.md §4 and the brief that scoped this).
+  // Keyed off phase-entry (armForceAdvanceTimer, called from
+  // enterAnswering/enterPredicting/enterJudging), not mount — a host who
+  // reconnects mid-phase still gets a fresh 30s wait rather than an
+  // instant button, since there's no per-phase server timestamp to derive
+  // "how long has this actually been stuck" from. Known, accepted
+  // imprecision for this minimal pass, not a functional problem: the
+  // round was already stuck before they reconnected either way.
+  const [forceAdvanceReady, setForceAdvanceReady] = useState(false);
+  const forceAdvanceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
   const lastRoomStateRef = useRef<{ phase: string; round: number } | null>(null);
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
@@ -154,9 +168,16 @@ export default function GuessmeScreen() {
   // ── Unmount only ─────────────────────────────────────────────
   useEffect(() => () => {
     stopTimer();
+    if (forceAdvanceTimerRef.current) clearTimeout(forceAdvanceTimerRef.current);
     useRoomStore.getState().channel?.unsubscribe();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  const armForceAdvanceTimer = () => {
+    if (forceAdvanceTimerRef.current) clearTimeout(forceAdvanceTimerRef.current);
+    setForceAdvanceReady(false);
+    forceAdvanceTimerRef.current = setTimeout(() => setForceAdvanceReady(true), FORCE_ADVANCE_DELAY_MS);
+  };
 
   // ── Single round/phase-transition effect — the whole game loop.
   // Same stale-fetch guard idiom as whosaidit.tsx/impostor.tsx: tracks the
@@ -321,6 +342,8 @@ export default function GuessmeScreen() {
 
   const handleLeave = () => {
     stopTimer();
+    if (forceAdvanceTimerRef.current) clearTimeout(forceAdvanceTimerRef.current);
+    setForceAdvanceReady(false);
     leaveRoom();
     setPhase("entry");
     setJoinInput("");
@@ -370,6 +393,7 @@ export default function GuessmeScreen() {
 
   const enterAnswering = async () => {
     stopTimer();
+    armForceAdvanceTimer();
     setInput("");
     setSubmitted(false);
     setMyAnswerText("");
@@ -439,9 +463,29 @@ export default function GuessmeScreen() {
     }
   };
 
+  // Host-only escape hatch, only reachable after forceAdvanceReady flips
+  // (see armForceAdvanceTimer) — the target never answered this round at
+  // all, so there's nothing to score; this skips straight to the next
+  // round with a new target (see room-actions/index.ts's
+  // host_force_skip_guessme_round).
+  const handleForceSkipRound = async () => {
+    const currentRoom = useRoomStore.getState().room;
+    if (!currentRoom || busy) return;
+    setBusy(true);
+    try {
+      await roomsApi.hostForceSkipGuessmeRound(currentRoom.id);
+    } catch (err) {
+      console.error("[Guessme] hostForceSkipGuessmeRound failed:", err instanceof Error ? err.message : err);
+      showAlert(t.guessme.createFailedTitle, t.guessme.createFailedMsg);
+    } finally {
+      setBusy(false);
+    }
+  };
+
   // ── Predicting ───────────────────────────────────────────────
   const enterPredicting = async () => {
     stopTimer();
+    armForceAdvanceTimer();
     setPredictionSubmitted(false);
     setInput("");
     setPhase("predicting");
@@ -485,8 +529,27 @@ export default function GuessmeScreen() {
     }
   };
 
+  // Host-only escape hatch, only reachable after forceAdvanceReady flips —
+  // the target answered but left before ever tapping "start judging"
+  // (handleStartJudging above). Whatever predictions already came in just
+  // proceed into judging normally; nothing here scores anything (see
+  // room-actions/index.ts's host_force_close_guessme_predicting).
+  const handleForceClosePredicting = async () => {
+    const currentRoom = useRoomStore.getState().room;
+    if (!currentRoom || busy) return;
+    setBusy(true);
+    try {
+      await roomsApi.hostForceCloseGuessmePredicting(currentRoom.id);
+    } catch (err) {
+      console.error("[Guessme] hostForceCloseGuessmePredicting failed:", err instanceof Error ? err.message : err);
+    } finally {
+      setBusy(false);
+    }
+  };
+
   // ── Judging ──────────────────────────────────────────────────
   const enterJudging = async () => {
+    armForceAdvanceTimer();
     setPhase("judging");
     const currentRoom = useRoomStore.getState().room;
     if (!currentRoom) return;
@@ -540,6 +603,27 @@ export default function GuessmeScreen() {
       await roomsApi.judgePredictions(currentRoom.id, currentRoom.round_number, results);
     } catch (err) {
       console.error("[Guessme] judgePredictions failed:", err instanceof Error ? err.message : err);
+      showAlert(t.guessme.createFailedTitle, t.guessme.createFailedMsg);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // Host-only escape hatch, only reachable after forceAdvanceReady flips —
+  // the target left during judging itself, the worst stall in
+  // MULTIPLAYER_EDGE_CASES.md (§4). Reuses judge_predictions' own
+  // unmarked-defaults-to-miss path via an empty result set, same as
+  // handleFinishJudging above but without needing the target's own marks
+  // (see supabase/sql/multiplayer_stall_hardening.sql's
+  // host_force_judge_predictions).
+  const handleForceJudging = async () => {
+    const currentRoom = useRoomStore.getState().room;
+    if (!currentRoom || busy) return;
+    setBusy(true);
+    try {
+      await roomsApi.hostForceJudgePredictions(currentRoom.id, currentRoom.round_number);
+    } catch (err) {
+      console.error("[Guessme] hostForceJudgePredictions failed:", err instanceof Error ? err.message : err);
       showAlert(t.guessme.createFailedTitle, t.guessme.createFailedMsg);
     } finally {
       setBusy(false);
@@ -866,6 +950,16 @@ export default function GuessmeScreen() {
                   <Text style={[styles.waitingTxt, isRtl && styles.rtl]}>
                     {t.guessme.waitingForTargetLabel(targetParticipant?.username ?? "?")}
                   </Text>
+                  {isHost && forceAdvanceReady && (
+                    <View style={styles.forceAdvanceWrap}>
+                      <Text style={[styles.forceAdvanceWarning, isRtl && styles.rtl]}>{t.guessme.forceSkipWarning}</Text>
+                      <TouchableOpacity onPress={handleForceSkipRound} disabled={busy} activeOpacity={0.85}>
+                        <View style={styles.forceAdvanceBtn}>
+                          <Text style={styles.forceAdvanceBtnTxt}>{t.guessme.forceSkipBtn}</Text>
+                        </View>
+                      </TouchableOpacity>
+                    </View>
+                  )}
                 </View>
               )}
             </View>
@@ -923,6 +1017,17 @@ export default function GuessmeScreen() {
                     <View style={styles.waitingCard}>
                       <ActivityIndicator color={GUESSME_COLOR} />
                       <Text style={[styles.waitingTxt, isRtl && styles.rtl]}>{t.guessme.predictionSubmittedWaiting}</Text>
+                    </View>
+                  )}
+
+                  {isHost && forceAdvanceReady && (
+                    <View style={styles.forceAdvanceWrap}>
+                      <Text style={[styles.forceAdvanceWarning, isRtl && styles.rtl]}>{t.guessme.forceCloseWarning}</Text>
+                      <TouchableOpacity onPress={handleForceClosePredicting} disabled={busy} activeOpacity={0.85}>
+                        <View style={styles.forceAdvanceBtn}>
+                          <Text style={styles.forceAdvanceBtnTxt}>{t.guessme.forceCloseBtn}</Text>
+                        </View>
+                      </TouchableOpacity>
                     </View>
                   )}
                 </>
@@ -983,6 +1088,16 @@ export default function GuessmeScreen() {
                 <View style={styles.waitingCard}>
                   <ActivityIndicator color={GUESSME_COLOR} />
                   <Text style={[styles.waitingTxt, isRtl && styles.rtl]}>{t.guessme.waitingForJudging}</Text>
+                  {isHost && forceAdvanceReady && (
+                    <View style={styles.forceAdvanceWrap}>
+                      <Text style={[styles.forceAdvanceWarning, isRtl && styles.rtl]}>{t.guessme.forceCloseWarning}</Text>
+                      <TouchableOpacity onPress={handleForceJudging} disabled={busy} activeOpacity={0.85}>
+                        <View style={styles.forceAdvanceBtn}>
+                          <Text style={styles.forceAdvanceBtnTxt}>{t.guessme.forceCloseBtn}</Text>
+                        </View>
+                      </TouchableOpacity>
+                    </View>
+                  )}
                 </View>
               )}
             </View>
@@ -1185,6 +1300,11 @@ const styles = StyleSheet.create({
   waitingTxt: { ...Typography.body, color: Colors.sub, textAlign: "center" },
   hostBtn: { marginTop: Spacing.sm, borderWidth: 1.5, borderRadius: BorderRadius.full, paddingVertical: 8, paddingHorizontal: Spacing.lg },
   hostBtnTxt: { ...Typography.button, fontWeight: "700" },
+
+  forceAdvanceWrap: { marginTop: Spacing.lg, paddingTop: Spacing.md, borderTopWidth: 1, borderTopColor: Colors.border, alignItems: "center", gap: Spacing.xs, width: "100%" },
+  forceAdvanceWarning: { ...Typography.caption, color: Colors.amber, textAlign: "center" },
+  forceAdvanceBtn: { borderWidth: 1.5, borderColor: Colors.amber, borderRadius: BorderRadius.full, paddingVertical: 8, paddingHorizontal: Spacing.lg },
+  forceAdvanceBtnTxt: { ...Typography.button, fontWeight: "700", color: Colors.amber },
 
   answerWrap: { alignItems: "center" },
   roundLabel: { ...Typography.label, color: Colors.muted, textAlign: "center", marginBottom: Spacing.sm },

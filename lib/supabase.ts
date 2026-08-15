@@ -1311,6 +1311,56 @@ export const rooms = {
     return res.json();
   },
 
+  // "Errate meine Antwort" only — host-only escape hatch for a predicting
+  // phase stuck because the target left after answering but before
+  // starting judging (see room-actions/index.ts's
+  // host_force_close_guessme_predicting, and MULTIPLAYER_EDGE_CASES.md §4
+  // finding #2). Same atomic claim as closeGuessmePredicting above, just
+  // host- instead of target-authorized — the UI only surfaces this after
+  // a delay, framed as a deliberate override, not a first-resort button.
+  hostForceCloseGuessmePredicting: async (room_id: string, hostToken?: string) => {
+    const session = await supabase.auth.getSession();
+    const token = session.data.session?.access_token ?? SUPABASE_ANON_KEY;
+
+    const res = await fetch(`${SUPABASE_URL}/functions/v1/room-actions`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ action: "host_force_close_guessme_predicting", payload: { room_id, host_token: hostToken } }),
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.error ?? "Failed to force-close predicting");
+    }
+    return res.json();
+  },
+
+  // "Errate meine Antwort" only — host-only escape hatch for an answering
+  // phase stuck because the target never answered at all (see
+  // room-actions/index.ts's host_force_skip_guessme_round, and
+  // MULTIPLAYER_EDGE_CASES.md §4 finding #3). Nothing to score — this
+  // skips the round outright and starts the next one with a new target.
+  hostForceSkipGuessmeRound: async (room_id: string, hostToken?: string) => {
+    const session = await supabase.auth.getSession();
+    const token = session.data.session?.access_token ?? SUPABASE_ANON_KEY;
+
+    const res = await fetch(`${SUPABASE_URL}/functions/v1/room-actions`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ action: "host_force_skip_guessme_round", payload: { room_id, host_token: hostToken } }),
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.error ?? "Failed to skip round");
+    }
+    return res.json();
+  },
+
   // "Errate meine Antwort" only — the calling player's own prediction for
   // this round (see submit_prediction in supabase/sql/guessme_mode.sql).
   // Re-calling overwrites the previous prediction, same "change your mind
@@ -1338,6 +1388,31 @@ export const rooms = {
       p_room_id: room_id,
       p_round_number: round_number,
       p_results: results,
+    });
+    if (error) throw error;
+    return (data ?? []) as {
+      predictor_id: string; predictor_username: string; prediction_text: string; correct: boolean;
+      xp_awarded: number; target_user_id: string; target_username: string; target_answer_id: string | null;
+      target_xp_awarded: number; correct_count: number;
+    }[];
+  },
+
+  // "Errate meine Antwort" only — host-only escape hatch for a judging
+  // phase stuck because the target left (see
+  // supabase/sql/multiplayer_stall_hardening.sql's
+  // host_force_judge_predictions, and MULTIPLAYER_EDGE_CASES.md §4's
+  // worst finding). Reuses judge_predictions' own scoring path with an
+  // empty result set — every prediction resolves via the same
+  // unmarked-defaults-to-miss rule judge_predictions already had, not a
+  // second scoring mechanism.
+  // `as any` — host_force_judge_predictions only exists on the generated
+  // Database type once multiplayer_stall_hardening.sql has been run and
+  // lib/database.types.ts regenerated (same transitional situation noted
+  // on getQuestions above).
+  hostForceJudgePredictions: async (room_id: string, round_number: number) => {
+    const { data, error } = await (supabase as any).rpc("host_force_judge_predictions", {
+      p_room_id: room_id,
+      p_round_number: round_number,
     });
     if (error) throw error;
     return (data ?? []) as {
