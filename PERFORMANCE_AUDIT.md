@@ -315,6 +315,12 @@ correct pattern elsewhere in the same codebase.
 
 ### 3.4 Images — bundled companion artwork is fine; user avatar photos are the real finding
 
+**Status: Resolved, commit `5d2601a`.** Upload path now resizes to a 512px
+longest edge (JPEG, 0.8 quality) before upload; read path requests a sized
+Storage transform variant at every `Avatar` call site, which also covers
+avatars uploaded before this fix. Finding left as-written below for the
+reasoning.
+
 No "party hero banner" asset exists separately from `assets/companions/
 efred_universe.png` (1200×900, 278KB) — that's the image used as `party.tsx`'s
 lobby `ImageBackground` (`party.tsx:1848`) and, per the original architecture
