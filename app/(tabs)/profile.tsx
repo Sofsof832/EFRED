@@ -14,6 +14,7 @@ import {
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
 import * as ImagePicker from "expo-image-picker";
+import { ImageManipulator, SaveFormat } from "expo-image-manipulator";
 import { LinearGradient } from "expo-linear-gradient";
 import { Colors, Spacing, Typography, BorderRadius } from "../../constants/design";
 import { auth, supabase, social, answers as answersApi, journeys as journeysApi, type UserBadge } from "../../lib/supabase";
@@ -353,6 +354,13 @@ export default function ProfileScreen() {
   };
 
   // ── Avatar upload ────────────────────────────────────────────
+  // Downscaled before upload — the picker's own `quality: 0.7` only
+  // compresses, it doesn't touch pixel dimensions, so a straight-from-camera
+  // photo (easily 3000px+ per side even after the 1:1 crop below) used to go
+  // out exactly as full-res as it came in, decoded at that size everywhere
+  // Avatar renders it (26-80px circles). Longest edge capped at 512 — well
+  // past every current display size, leaving headroom for a future larger
+  // use without needing to touch this path again.
   const handlePickAvatar = async () => {
     if (!profile?.id || avatarUploading) return;
     try {
@@ -363,15 +371,20 @@ export default function ProfileScreen() {
         mediaTypes: ["images"],
         allowsEditing: true,
         aspect: [1, 1],
-        quality: 0.7,
-        base64: true,
       });
       if (result.canceled) return;
-      const base64 = result.assets?.[0]?.base64;
-      if (!base64) return;
+      const asset = result.assets?.[0];
+      if (!asset) return;
 
       setAvatarUploading(true);
-      const url = await auth.uploadAvatar(profile.id, base64);
+      const longEdge = asset.width >= asset.height ? "width" : "height";
+      const resized = await ImageManipulator.manipulate(asset.uri)
+        .resize({ [longEdge]: 512 })
+        .renderAsync();
+      const saved = await resized.saveAsync({ compress: 0.8, format: SaveFormat.JPEG, base64: true });
+      if (!saved.base64) return;
+
+      const url = await auth.uploadAvatar(profile.id, saved.base64);
       setProfile((prev) => (prev ? { ...prev, avatar_url: url } : prev));
       const current = useAuthStore.getState().user;
       if (current) useAuthStore.getState().setUser({ ...current, avatar_url: url });
