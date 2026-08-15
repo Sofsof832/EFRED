@@ -1,6 +1,10 @@
 // app/submit-question.tsx
-// Community question submission form — reached from the "💡 Frage
-// vorschlagen" button on app/(tabs)/profile.tsx. Submissions land in
+// Community question submission form — reached from two places on
+// app/(tabs)/index.tsx (Heute): the "💡 Frage vorschlagen" tile in "Mehr
+// entdecken" (components/SubmitQuestionTile.tsx) and the end-of-day
+// invitation shown once all three daily questions are answered
+// (components/SubmitQuestionPrompt.tsx). Previously a settings.tsx entry;
+// moved here 2026-08 since nobody found it there. Submissions land in
 // question_submissions (supabase/sql/question_submissions.sql) as
 // 'pending' and only ever become a real, live public.questions row once
 // an admin approves it from the "💡 Vorschläge" section of

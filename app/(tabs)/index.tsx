@@ -48,6 +48,8 @@ import { ReportModal } from "../../components/ReportModal";
 import { CommentSection } from "../../components/CommentSection";
 import { TimeCapsuleCard } from "../../components/TimeCapsuleCard";
 import { JourneyCard } from "../../components/JourneyCard";
+import { SubmitQuestionTile } from "../../components/SubmitQuestionTile";
+import { SubmitQuestionPrompt } from "../../components/SubmitQuestionPrompt";
 import { WeeklyArchive } from "../../components/WeeklyArchive";
 import { SectionHeaderLine } from "../../components/SectionHeaderLine";
 import { LinearGradient } from "expo-linear-gradient";
@@ -2369,18 +2371,34 @@ export default function HomeScreen() {
                   )}
                 </View>
 
-                {!hasMoreDaily && <CliffhangerCard lang={lang} />}
+                {!hasMoreDaily && (
+                  <>
+                    <CliffhangerCard lang={lang} />
+                    <SubmitQuestionPrompt lang={lang} key={`sqp-${refreshKey}`} />
+                  </>
+                )}
               </View>
             )}
               </>
             )}
 
-            {/* ── Mehr entdecken: Zeitkapsel / Reisen compact tiles ──── */}
+            {/* ── Mehr entdecken: Zeitkapsel / Reisen / Frage vorschlagen ──
+                Two tiles side by side plus a full-width third one below,
+                not three across — "Frage vorschlagen" runs meaningfully
+                longer than "Zeitkapsel"/"Reisen" (17 chars vs. 10/6), and a
+                three-way split of a narrow-phone content width leaves each
+                tile only ~100-110px, not enough room for that label plus a
+                status line to both stay legible at this type scale. The two
+                short-labeled tiles fit that width fine, which is why they
+                keep the side-by-side row. */}
             <View style={styles.discoverSection}>
               <SectionHeaderLine emoji="🧭" label={t.home.discoverSectionTitle} color={Colors.accent} isRtl={isRtl} />
               <View style={[styles.discoverTileRow, flexRow(isRtl)]}>
                 <TimeCapsuleCard lang={lang} key={`tc-${refreshKey}`} />
                 <JourneyCard lang={lang} key={`jc-${refreshKey}`} />
+              </View>
+              <View style={styles.discoverTileFullRow}>
+                <SubmitQuestionTile lang={lang} key={`sqt-${refreshKey}`} />
               </View>
             </View>
 
@@ -3114,6 +3132,7 @@ const styles = StyleSheet.create({
   // "Mehr entdecken" — compact Zeitkapsel/Reisen tiles side by side.
   discoverSection: { marginBottom: Spacing.lg },
   discoverTileRow: { gap: Spacing.sm },
+  discoverTileFullRow: { marginTop: Spacing.sm },
 
   // "Community" — wraps the "Antwort des Tages" card (moved here from
   // just under the slogan, see the restructure note above).

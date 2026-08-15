@@ -236,7 +236,6 @@ export interface Translations {
     deleteAccountConfirmBtn: string;
     deleteAccountCancelBtn: string;
     deleteAccountFailedMsg: string;
-    submitQuestionBtn: string;
     settingsSectionTitle: string;
     sammlungSectionTitle: string;
   };
@@ -829,6 +828,26 @@ export interface Translations {
     limitReachedMsg: string;
     submitFailedMsg: string;
     notLoggedInMsg: string;
+    // components/SubmitQuestionTile.tsx's full-width "MEHR ENTDECKEN" tile
+    // — tileLabel mirrors `title` above (icon rendered separately by the
+    // tile, same convention as timeCapsule.tileLabel/journeys.tileLabel).
+    // tileStatusDefault/SubmittedToday/LimitReached are the three status
+    // states (see hasSubmittedToday/getMyPendingCount in lib/supabase.ts).
+    tileLabel: string;
+    tileStatusDefault: string;
+    tileStatusSubmittedToday: string;
+    tileStatusLimitReached: string;
+    // components/SubmitQuestionPrompt.tsx — the end-of-day card shown once
+    // all three daily questions are answered (app/(tabs)/index.tsx's
+    // !hasMoreDaily block, alongside CliffhangerCard). Same three states as
+    // the tile above; promptLimitTitle pairs with the existing
+    // limitReachedMsg as its body rather than a new duplicate string.
+    promptTitle: string;
+    promptBody: string;
+    promptBtn: string;
+    promptSubmittedTitle: string;
+    promptSubmittedBody: string;
+    promptLimitTitle: string;
   };
   questionCredit: {
     by: (username: string) => string;
@@ -1104,7 +1123,6 @@ export const translations: Record<Lang, Translations> = {
       deleteAccountConfirmBtn:   "Löschen",
       deleteAccountCancelBtn:    "Abbrechen",
       deleteAccountFailedMsg:    "Konto konnte nicht gelöscht werden. Bitte versuch es erneut.",
-      submitQuestionBtn:         "💡 Frage vorschlagen",
       settingsSectionTitle:      "⚙️ Einstellungen",
       sammlungSectionTitle:      "Sammlung",
     },
@@ -1662,6 +1680,16 @@ export const translations: Record<Lang, Translations> = {
       limitReachedMsg:     "Du hast schon 3 offene Vorschläge. Warte, bis einer davon geprüft wurde.",
       submitFailedMsg:     "Senden fehlgeschlagen. Bitte versuch es erneut.",
       notLoggedInMsg:      "Bitte melde dich an, um eine Frage vorzuschlagen.",
+      tileLabel:                "Frage vorschlagen",
+      tileStatusDefault:        "vorschlagen",
+      tileStatusSubmittedToday: "heute erledigt ✓",
+      tileStatusLimitReached:   "in Prüfung",
+      promptTitle:              "Hast du eine bessere Frage? 💡",
+      promptBody:               "Schlag sie vor – vielleicht spielt morgen ganz EFRED deine Frage.",
+      promptBtn:                "Frage vorschlagen",
+      promptSubmittedTitle:     "Danke für deine Frage! 🙏",
+      promptSubmittedBody:      "Wir prüfen sie – schau bald wieder vorbei.",
+      promptLimitTitle:         "Deine Ideen sind schon unterwegs 💡",
     },
     questionCredit: {
       by: (username) => `💡 von @${username}`,
@@ -1921,7 +1949,6 @@ export const translations: Record<Lang, Translations> = {
       deleteAccountConfirmBtn:   "حذف",
       deleteAccountCancelBtn:    "إلغاء",
       deleteAccountFailedMsg:    "تعذر حذف الحساب. حاول مرة أخرى.",
-      submitQuestionBtn:         "💡 اقترح سؤالاً",
       settingsSectionTitle:      "⚙️ الإعدادات",
       sammlungSectionTitle:      "المقتنيات",
     },
@@ -2479,6 +2506,16 @@ export const translations: Record<Lang, Translations> = {
       limitReachedMsg:     "لديك بالفعل 3 اقتراحات معلقة. انتظر حتى تتم مراجعة أحدها.",
       submitFailedMsg:     "فشل الإرسال. حاول مرة أخرى.",
       notLoggedInMsg:      "الرجاء تسجيل الدخول لاقتراح سؤال.",
+      tileLabel:                "اقتراح سؤال",
+      tileStatusDefault:        "اقترح",
+      tileStatusSubmittedToday: "أُرسل اليوم ✓",
+      tileStatusLimitReached:   "قيد المراجعة",
+      promptTitle:              "عندك سؤال أفضل؟ 💡",
+      promptBody:               "اقترحه – ربما يلعب EFRED كله سؤالك غداً.",
+      promptBtn:                "اقتراح سؤال",
+      promptSubmittedTitle:     "شكراً على سؤالك! 🙏",
+      promptSubmittedBody:      "نراجعه الآن – تحقق مرة أخرى قريباً.",
+      promptLimitTitle:         "أفكارك في الطريق بالفعل 💡",
     },
     questionCredit: {
       by: (username) => `💡 من @${username}`,
@@ -2738,7 +2775,6 @@ export const translations: Record<Lang, Translations> = {
       deleteAccountConfirmBtn:   "Delete",
       deleteAccountCancelBtn:    "Cancel",
       deleteAccountFailedMsg:    "Failed to delete account. Please try again.",
-      submitQuestionBtn:         "💡 Suggest a question",
       settingsSectionTitle:      "⚙️ Settings",
       sammlungSectionTitle:      "Collection",
     },
@@ -3296,6 +3332,16 @@ export const translations: Record<Lang, Translations> = {
       limitReachedMsg:     "You already have 3 pending suggestions. Wait for one to be reviewed first.",
       submitFailedMsg:     "Failed to send. Please try again.",
       notLoggedInMsg:      "Please sign in to suggest a question.",
+      tileLabel:                "Suggest a question",
+      tileStatusDefault:        "suggest",
+      tileStatusSubmittedToday: "sent today ✓",
+      tileStatusLimitReached:   "under review",
+      promptTitle:              "Got a better question? 💡",
+      promptBody:               "Suggest it – tomorrow all of EFRED might be playing your question.",
+      promptBtn:                "Suggest a question",
+      promptSubmittedTitle:     "Thanks for your question! 🙏",
+      promptSubmittedBody:      "We're reviewing it – check back soon.",
+      promptLimitTitle:         "Your ideas are already on their way 💡",
     },
     questionCredit: {
       by: (username) => `💡 by @${username}`,

@@ -2152,6 +2152,28 @@ export const submissions = {
     return count ?? 0;
   },
 
+  // Same idea as getMyPendingCount, different question — this is for the
+  // two Heute entry points (components/SubmitQuestionTile.tsx,
+  // components/SubmitQuestionPrompt.tsx) to acknowledge a submission
+  // instead of inviting another one, not an enforcement boundary. Any
+  // status counts (pending/approved/rejected all mean "they submitted
+  // today"), unlike getMyPendingCount which only counts open ones.
+  // "Today" is the device's local calendar day — same convention
+  // TimeCapsuleCard's startOfMonth already uses.
+  hasSubmittedToday: async (): Promise<boolean> => {
+    const { data: { user } } = await supabase.auth.getUser();
+    if (!user) return false;
+    const startOfToday = new Date();
+    startOfToday.setHours(0, 0, 0, 0);
+    const { count, error } = await supabase
+      .from("question_submissions")
+      .select("id", { count: "exact", head: true })
+      .eq("user_id", user.id)
+      .gte("created_at", startOfToday.toISOString());
+    if (error) throw error;
+    return (count ?? 0) > 0;
+  },
+
   // Admin-only — see get_pending_submissions in question_submissions.sql.
   getPending: async (): Promise<PendingSubmission[]> => {
     const { data, error } = await supabase.rpc("get_pending_submissions");

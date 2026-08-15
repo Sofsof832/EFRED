@@ -217,15 +217,6 @@ export default function SettingsScreen() {
           </View>
         </View>
 
-        {/* ── Suggest a question ──────────────────────────────── */}
-        <TouchableOpacity
-          style={styles.actionBtn}
-          onPress={() => router.push("/submit-question")}
-          activeOpacity={0.85}
-        >
-          <Text style={styles.actionBtnTxt}>{t.profile.submitQuestionBtn}</Text>
-        </TouchableOpacity>
-
         {/* ── Logout ───────────────────────────────────────── */}
         <TouchableOpacity style={styles.logoutBtn} onPress={handleLogout} activeOpacity={0.8} disabled={loggingOut}>
           {loggingOut
@@ -271,16 +262,6 @@ const styles = StyleSheet.create({
   langBtnOn: { backgroundColor: Colors.accent, borderColor: Colors.accent },
   langTxt: { ...Typography.label, color: Colors.muted, fontWeight: "700" },
   langTxtOn: { color: "#fff" },
-
-  actionBtn: {
-    backgroundColor: Colors.surface,
-    borderRadius: BorderRadius.lg,
-    borderWidth: 1,
-    borderColor: Colors.border,
-    paddingVertical: 14,
-    alignItems: "center",
-  },
-  actionBtnTxt: { ...Typography.button, color: Colors.text, fontWeight: "800" },
 
   logoutBtn: { backgroundColor: Colors.redDim, borderRadius: BorderRadius.lg, paddingVertical: 14, alignItems: "center", borderWidth: 1, borderColor: Colors.red + "44", marginTop: Spacing.sm },
   logoutTxt: { ...Typography.button, color: Colors.red },
