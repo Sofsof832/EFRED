@@ -821,6 +821,10 @@ export interface Translations {
     reasonLabel: string;
     reasonPlaceholder: string;
     showAuthorLabel: string;
+    // Short line beneath the toggle above, explaining what the unchecked
+    // state actually looks like once the question goes live — see
+    // questionCredit.anonymous, same wording.
+    showAuthorHint: string;
     submitBtn: string;
     successTitle: string;
     successHint: string;
@@ -849,8 +853,11 @@ export interface Translations {
     promptSubmittedBody: string;
     promptLimitTitle: string;
   };
+  // components/QuestionAttribution.tsx's three states.
   questionCredit: {
     by: (username: string) => string;
+    anonymous: string;
+    ownQuestion: string;
   };
   // app/(tabs)/index.tsx's Zeitkapsel card — solo mode, seal an answer for
   // 6 months, reveal it alongside a fresh one. See components/TimeCapsuleCard.tsx.
@@ -1673,6 +1680,7 @@ export const translations: Record<Lang, Translations> = {
       reasonLabel:         "Warum ist das eine gute EFRED-Frage?",
       reasonPlaceholder:   "Warum ist das eine gute EFRED-Frage? (optional)",
       showAuthorLabel:     "Meinen Namen bei der Frage anzeigen",
+      showAuthorHint:      "Wenn nicht ausgewählt, erscheint sie als „Von einem Spieler".",
       submitBtn:           "Vorschlag senden",
       successTitle:        "Danke! Dein Vorschlag wird geprüft 🙏",
       successHint:         "Wir informieren dich nicht automatisch — schau einfach ab und zu vorbei, ob deine Frage live ist.",
@@ -1693,6 +1701,8 @@ export const translations: Record<Lang, Translations> = {
     },
     questionCredit: {
       by: (username) => `💡 von @${username}`,
+      anonymous:  "💡 Von einem Spieler",
+      ownQuestion:"💡 Deine Frage!",
     },
     timeCapsule: {
       modalPlaceholder:   "Deine Antwort… (max. 500 Zeichen)",
@@ -2499,6 +2509,7 @@ export const translations: Record<Lang, Translations> = {
       reasonLabel:         "لماذا هذا سؤال جيد لـ EFRED؟",
       reasonPlaceholder:   "لماذا هذا سؤال جيد لـ EFRED؟ (اختياري)",
       showAuthorLabel:     "إظهار اسمي مع السؤال",
+      showAuthorHint:      "إذا لم يُحدد، ستظهر باسم «من أحد اللاعبين».",
       submitBtn:           "إرسال الاقتراح",
       successTitle:        "شكراً! سيتم مراجعة اقتراحك 🙏",
       successHint:         "لن نُشعرك تلقائياً — تحقق بين الحين والآخر إذا أصبح سؤالك مُفعّلاً.",
@@ -2519,6 +2530,8 @@ export const translations: Record<Lang, Translations> = {
     },
     questionCredit: {
       by: (username) => `💡 من @${username}`,
+      anonymous:  "💡 من أحد اللاعبين",
+      ownQuestion:"💡 سؤالك أنت!",
     },
     timeCapsule: {
       modalPlaceholder:   "إجابتك… (٥٠٠ حرف كحد أقصى)",
@@ -3325,6 +3338,7 @@ export const translations: Record<Lang, Translations> = {
       reasonLabel:         "Why is this a good EFRED question?",
       reasonPlaceholder:   "Why is this a good EFRED question? (optional)",
       showAuthorLabel:     "Show my name on the question",
+      showAuthorHint:      "If unchecked, it appears as \"From a player\".",
       submitBtn:           "Send suggestion",
       successTitle:        "Thanks! Your suggestion is being reviewed 🙏",
       successHint:         "We won't notify you automatically — check back to see if your question is live.",
@@ -3345,6 +3359,8 @@ export const translations: Record<Lang, Translations> = {
     },
     questionCredit: {
       by: (username) => `💡 by @${username}`,
+      anonymous:  "💡 From a player",
+      ownQuestion:"💡 Your question!",
     },
     timeCapsule: {
       modalPlaceholder:   "Your answer… (max. 500 characters)",

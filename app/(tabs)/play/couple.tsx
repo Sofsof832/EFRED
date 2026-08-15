@@ -42,6 +42,7 @@ import type { Enums } from "../../../lib/database.types";
 import { translations, LANGS, type Lang } from "../../../lib/i18n";
 import { flexRow } from "../../../lib/rtl";
 import { Avatar } from "../../../components/Avatar";
+import { QuestionAttribution } from "../../../components/QuestionAttribution";
 import { showAlert } from "../../../lib/alert";
 import { COUPLE_LEVELS, coupleLevelIndexForRound, COUPLE_TOTAL_ROUNDS } from "../../../lib/couple";
 
@@ -237,6 +238,9 @@ export default function CoupleScreen() {
   const [input, setInput] = useState("");
   const [timeLeft, setTimeLeft] = useState(ANSWER_TIME);
   const [questionText, setQuestionText] = useState("");
+  const [questionCredit, setQuestionCredit] = useState<{
+    submittedByUserId: string; showAuthor: boolean; submitterUsername: string | null;
+  } | null>(null);
   const [submitted, setSubmitted] = useState(false);
   const [iTapped, setITapped] = useState(false);
   const [partnerTapped, setPartnerTapped] = useState(false);
@@ -278,15 +282,24 @@ export default function CoupleScreen() {
   // ── Question text for the room's current question_id ──────────
   useEffect(() => {
     let cancelled = false;
-    if (!room?.question_id) { setQuestionText(""); return; }
+    if (!room?.question_id) { setQuestionText(""); setQuestionCredit(null); return; }
     (async () => {
       try {
         const q = await questionsApi.getById(room.question_id!);
         if (cancelled) return;
         const text = !q ? null : lang === "AR" ? q.text_ar : lang === "EN" ? (q.text_en ?? q.text_de) : q.text_de;
         setQuestionText(text ?? "");
+        setQuestionCredit(
+          q?.submitted_by_user_id
+            ? {
+                submittedByUserId: q.submitted_by_user_id as string,
+                showAuthor: !!q.show_author,
+                submitterUsername: (q.submitter?.username as string | undefined) ?? null,
+              }
+            : null
+        );
       } catch {
-        if (!cancelled) setQuestionText("");
+        if (!cancelled) { setQuestionText(""); setQuestionCredit(null); }
       }
     })();
     return () => { cancelled = true; };
@@ -826,6 +839,12 @@ export default function CoupleScreen() {
                 {t.couple.roundLabel(room.round_number, room.total_rounds ?? COUPLE_TOTAL_ROUNDS)}
               </Text>
               <Text style={[styles.questionTxt, isRtl && styles.rtl]}>{questionText}</Text>
+              <QuestionAttribution
+                lang={lang}
+                submittedByUserId={questionCredit?.submittedByUserId}
+                showAuthor={questionCredit?.showAuthor}
+                submitterUsername={questionCredit?.submitterUsername}
+              />
 
               {!submitted ? (
                 <>

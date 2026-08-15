@@ -50,6 +50,7 @@ import { TimeCapsuleCard } from "../../components/TimeCapsuleCard";
 import { JourneyCard } from "../../components/JourneyCard";
 import { SubmitQuestionTile } from "../../components/SubmitQuestionTile";
 import { SubmitQuestionPrompt } from "../../components/SubmitQuestionPrompt";
+import { QuestionAttribution } from "../../components/QuestionAttribution";
 import { WeeklyArchive } from "../../components/WeeklyArchive";
 import { SectionHeaderLine } from "../../components/SectionHeaderLine";
 import { LinearGradient } from "expo-linear-gradient";
@@ -314,6 +315,9 @@ export default function HomeScreen() {
     question_text_de: string;
     question_text_ar: string;
     question_text_en: string | null;
+    question_submitted_by_user_id: string | null;
+    question_show_author: boolean;
+    question_submitter_username: string | null;
   } | null>(null);
 
   const fetchAnswerOfTheDay = async (isCancelled: () => boolean = () => false) => {
@@ -1885,16 +1889,12 @@ export default function HomeScreen() {
                           </View>
                         )}
                         <Text style={[styles.qText, isRtl && styles.rtl]}>{questionText}</Text>
-                        {supaQuestion?.show_author && supaQuestion?.submitted_by_user_id && supaQuestion?.submitter?.username && (
-                          <TouchableOpacity
-                            onPress={() => router.push(`/player/${supaQuestion.submitted_by_user_id}`)}
-                            activeOpacity={0.7}
-                          >
-                            <Text style={[styles.questionCredit, isRtl && styles.rtl]}>
-                              {t.questionCredit.by(supaQuestion.submitter.username)}
-                            </Text>
-                          </TouchableOpacity>
-                        )}
+                        <QuestionAttribution
+                          lang={lang}
+                          submittedByUserId={supaQuestion?.submitted_by_user_id}
+                          showAuthor={supaQuestion?.show_author}
+                          submitterUsername={supaQuestion?.submitter?.username}
+                        />
                       </>
                     )}
                   </Animated.View>
@@ -2422,6 +2422,13 @@ export default function HomeScreen() {
                     <Text style={[styles.aotdTitle, isRtl && styles.centerRtl]}>{t.answerOfTheDay.title}</Text>
                     <Text style={[styles.aotdSubtitle, isRtl && styles.centerRtl]}>{t.answerOfTheDay.subtitle}</Text>
                     <Text style={[styles.aotdQuestion, isRtl && styles.rtl]} numberOfLines={2}>{aotdQuestionText}</Text>
+                    <QuestionAttribution
+                      lang={lang}
+                      submittedByUserId={answerOfTheDay.question_submitted_by_user_id}
+                      showAuthor={answerOfTheDay.question_show_author}
+                      submitterUsername={answerOfTheDay.question_submitter_username}
+                      style={styles.aotdQuestionCredit}
+                    />
 
                     {m && (
                       <View style={[styles.styleBadge, { backgroundColor: m.color + "22", borderColor: m.color + "55", alignSelf: isRtl ? "flex-end" : "flex-start" }]}>
@@ -3175,6 +3182,7 @@ const styles = StyleSheet.create({
   aotdTitle: { fontSize: 16, fontWeight: "800", color: Colors.amber, textAlign: "center" },
   aotdSubtitle: { ...Typography.caption, color: Colors.muted, textAlign: "center", marginBottom: Spacing.xs },
   aotdQuestion: { ...Typography.body, color: Colors.sub, fontWeight: "600", marginBottom: 2 },
+  aotdQuestionCredit: { marginTop: 0, marginBottom: 4 },
   aotdAnswerTxt: { ...Typography.body, color: Colors.text, fontStyle: "italic", fontWeight: "400", lineHeight: 21, marginTop: 4 },
   aotdAuthorRow: { alignItems: "center", gap: Spacing.xs, marginTop: Spacing.xs },
   aotdAuthor: { ...Typography.caption, color: Colors.amber + "99", fontWeight: "700", flex: 1 },
@@ -3207,7 +3215,6 @@ const styles = StyleSheet.create({
   liveDot:      { width: 6, height: 6, borderRadius: 3 },
   liveBadgeTxt: { ...Typography.label, color: Colors.text, fontWeight: "700", letterSpacing: 1 },
   qText:        { fontSize: 23, fontWeight: "700", color: Colors.text, lineHeight: 31, letterSpacing: -0.2 },
-  questionCredit: { ...Typography.caption, color: Colors.accent, fontWeight: "700", marginTop: 6 },
   qLoadingWrap: { flexDirection: "row", alignItems: "center", gap: Spacing.sm, marginVertical: 6 },
 
   // Question-type pill + background flourish (2026-08 "bring color back").

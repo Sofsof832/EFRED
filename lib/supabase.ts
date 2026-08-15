@@ -378,6 +378,9 @@ export const questions = {
       question_text_de: string;
       question_text_ar: string;
       question_text_en: string | null;
+      question_submitted_by_user_id: string | null;
+      question_show_author: boolean;
+      question_submitter_username: string | null;
     } | null;
   },
 
@@ -409,6 +412,9 @@ export const questions = {
       top_answer_votes: number | null;
       my_answer_id: string | null;
       my_answer_text: string | null;
+      submitted_by_user_id: string | null;
+      show_author: boolean;
+      submitter_username: string | null;
     }[];
   },
 };
@@ -466,13 +472,21 @@ export const answers = {
   // notification tap (app/notifications.tsx). answers_read_all
   // (database/schema.sql) is `using (true)`, so this works regardless of
   // whether the caller follows the answer's author.
+  // questions' submitter fields, same embedded-username join as
+  // questions.getById/getDaily above — resolved at read time, not
+  // denormalized. Nested under the questions:question_id(...) embed
+  // (PostgREST's syntax for "a join within a join"), not a second
+  // top-level select.
   getById: async (id: string) => {
     const { data, error } = await supabase
       .from("answers")
       .select(`
         *,
         users:user_id (username, avatar_url, level),
-        questions:question_id (text_de, text_ar, text_en)
+        questions:question_id (
+          text_de, text_ar, text_en, submitted_by_user_id, show_author,
+          submitter:submitted_by_user_id (username)
+        )
       `)
       .eq("id", id)
       .maybeSingle();
@@ -1149,7 +1163,10 @@ export const rooms = {
       p_round_number: round_number,
     });
     if (error) throw error;
-    return (data?.[0] as { question_id: string; text_de: string; text_ar: string; text_en: string } | undefined) ?? null;
+    return (data?.[0] as {
+      question_id: string; text_de: string; text_ar: string; text_en: string;
+      submitted_by_user_id: string | null; show_author: boolean; submitter_username: string | null;
+    } | undefined) ?? null;
   },
 
   // "Der Hochstapler" only — every answer submitted to either of this

@@ -54,6 +54,7 @@ import type { Enums } from "../../../lib/database.types";
 import { translations, LANGS, type Lang } from "../../../lib/i18n";
 import { flexRow } from "../../../lib/rtl";
 import { Avatar } from "../../../components/Avatar";
+import { QuestionAttribution } from "../../../components/QuestionAttribution";
 import { ARENAS } from "../../../lib/arenas";
 import { showAlert } from "../../../lib/alert";
 
@@ -129,7 +130,10 @@ export default function GuessmeScreen() {
   const [timeLeft, setTimeLeft] = useState(ANSWER_TIME);
   const [submitted, setSubmitted] = useState(false);
   const [myAnswerText, setMyAnswerText] = useState("");
-  const [currentQuestion, setCurrentQuestion] = useState<{ text_de: string; text_ar: string; text_en: string } | null>(null);
+  const [currentQuestion, setCurrentQuestion] = useState<{
+    text_de: string; text_ar: string; text_en: string;
+    submitted_by_user_id?: string | null; show_author?: boolean; submitter?: { username: string } | null;
+  } | null>(null);
   const [guessmeRound, setGuessmeRound] = useState<GuessmeRound | null>(null);
 
   const [predictionSubmitted, setPredictionSubmitted] = useState(false);
@@ -813,6 +817,12 @@ export default function GuessmeScreen() {
                 <>
                   <Text style={[styles.yourTurnTxt, { color: GUESSME_COLOR }, isRtl && styles.rtl]}>{t.guessme.yourTurnLabel}</Text>
                   <Text style={[styles.questionTxt, isRtl && styles.rtl]}>{pickText(currentQuestion, lang)}</Text>
+                  <QuestionAttribution
+                    lang={lang}
+                    submittedByUserId={currentQuestion?.submitted_by_user_id}
+                    showAuthor={currentQuestion?.show_author}
+                    submitterUsername={currentQuestion?.submitter?.username}
+                  />
 
                   {!submitted ? (
                     <>
@@ -845,6 +855,12 @@ export default function GuessmeScreen() {
               ) : (
                 <View style={styles.waitingCard}>
                   <Text style={[styles.questionTxt, isRtl && styles.rtl]}>{pickText(currentQuestion, lang)}</Text>
+                  <QuestionAttribution
+                    lang={lang}
+                    submittedByUserId={currentQuestion?.submitted_by_user_id}
+                    showAuthor={currentQuestion?.show_author}
+                    submitterUsername={currentQuestion?.submitter?.username}
+                  />
                   <Avatar uri={targetParticipant?.avatar_url ?? null} label={targetParticipant?.username ?? "?"} size={40} />
                   <ActivityIndicator color={GUESSME_COLOR} />
                   <Text style={[styles.waitingTxt, isRtl && styles.rtl]}>
@@ -873,6 +889,12 @@ export default function GuessmeScreen() {
               ) : (
                 <>
                   <Text style={[styles.questionTxt, isRtl && styles.rtl]}>{pickText(currentQuestion, lang)}</Text>
+                  <QuestionAttribution
+                    lang={lang}
+                    submittedByUserId={currentQuestion?.submitted_by_user_id}
+                    showAuthor={currentQuestion?.show_author}
+                    submitterUsername={currentQuestion?.submitter?.username}
+                  />
                   <Text style={[styles.predictTitleTxt, isRtl && styles.rtl]}>{t.guessme.predictTitle}</Text>
                   <Text style={[styles.predictSubTxt, isRtl && styles.rtl]}>{t.guessme.predictSub(targetParticipant?.username ?? "?")}</Text>
 

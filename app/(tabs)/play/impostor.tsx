@@ -47,13 +47,17 @@ import type { Enums } from "../../../lib/database.types";
 import { translations, LANGS, type Lang } from "../../../lib/i18n";
 import { flexRow } from "../../../lib/rtl";
 import { Avatar } from "../../../components/Avatar";
+import { QuestionAttribution } from "../../../components/QuestionAttribution";
 import { ARENAS } from "../../../lib/arenas";
 import { showAlert } from "../../../lib/alert";
 
 type Phase = "entry" | "lobby" | "answering" | "accusing" | "reveal" | "ended";
 
 type RoundAnswer = { answer_id: string; user_id: string; username: string; avatar_url: string | null; text: string };
-type MyQuestion = { question_id: string; text_de: string; text_ar: string; text_en: string };
+type MyQuestion = {
+  question_id: string; text_de: string; text_ar: string; text_en: string;
+  submitted_by_user_id: string | null; show_author: boolean; submitter_username: string | null;
+};
 type ImpostorVoteRow = {
   voter_id: string;
   suspected_user_id: string;
@@ -765,6 +769,12 @@ export default function ImpostorScreen() {
               ) : (
                 <>
                   <Text style={[styles.questionTxt, isRtl && styles.rtl]}>{pickText(myQuestion, lang)}</Text>
+                  <QuestionAttribution
+                    lang={lang}
+                    submittedByUserId={myQuestion.submitted_by_user_id}
+                    showAuthor={myQuestion.show_author}
+                    submitterUsername={myQuestion.submitter_username}
+                  />
 
                   {!submitted ? (
                     <>

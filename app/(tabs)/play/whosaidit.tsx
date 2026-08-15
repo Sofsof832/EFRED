@@ -48,6 +48,7 @@ import type { Enums } from "../../../lib/database.types";
 import { translations, LANGS, type Lang } from "../../../lib/i18n";
 import { flexRow } from "../../../lib/rtl";
 import { Avatar } from "../../../components/Avatar";
+import { QuestionAttribution } from "../../../components/QuestionAttribution";
 import { ARENAS } from "../../../lib/arenas";
 import { showAlert } from "../../../lib/alert";
 
@@ -156,6 +157,9 @@ export default function WhoSaidItScreen() {
   const [timeLeft, setTimeLeft] = useState(ANSWER_TIME);
   const [submitted, setSubmitted] = useState(false);
   const [questionText, setQuestionText] = useState("");
+  const [questionCredit, setQuestionCredit] = useState<{
+    submittedByUserId: string; showAuthor: boolean; submitterUsername: string | null;
+  } | null>(null);
 
   const [guessOrder, setGuessOrder] = useState<string[]>([]);
   const [guesses, setGuesses] = useState<Record<string, string>>({});
@@ -183,15 +187,24 @@ export default function WhoSaidItScreen() {
   // ── Question text for the room's current question_id ──────────
   useEffect(() => {
     let cancelled = false;
-    if (!room?.question_id) { setQuestionText(""); return; }
+    if (!room?.question_id) { setQuestionText(""); setQuestionCredit(null); return; }
     (async () => {
       try {
         const q = await questionsApi.getById(room.question_id!);
         if (cancelled) return;
         const text = !q ? null : lang === "AR" ? q.text_ar : lang === "EN" ? (q.text_en ?? q.text_de) : q.text_de;
         setQuestionText(text ?? "");
+        setQuestionCredit(
+          q?.submitted_by_user_id
+            ? {
+                submittedByUserId: q.submitted_by_user_id as string,
+                showAuthor: !!q.show_author,
+                submitterUsername: (q.submitter?.username as string | undefined) ?? null,
+              }
+            : null
+        );
       } catch {
-        if (!cancelled) setQuestionText("");
+        if (!cancelled) { setQuestionText(""); setQuestionCredit(null); }
       }
     })();
     return () => { cancelled = true; };
@@ -770,6 +783,12 @@ export default function WhoSaidItScreen() {
             <View style={styles.answerWrap}>
               <Text style={[styles.roundLabel, isRtl && styles.rtl]}>{t.whosaidit.roundLabel(room.round_number, room.total_rounds)}</Text>
               <Text style={[styles.questionTxt, isRtl && styles.rtl]}>{questionText}</Text>
+              <QuestionAttribution
+                lang={lang}
+                submittedByUserId={questionCredit?.submittedByUserId}
+                showAuthor={questionCredit?.showAuthor}
+                submitterUsername={questionCredit?.submitterUsername}
+              />
               <Text style={[styles.sectionLabel, isRtl && styles.rtl]}>{t.whosaidit.pickStyleTitle}</Text>
               <View style={[styles.styleGrid, flexRow(isRtl)]}>
                 {STYLE_META.map((s) => (
@@ -792,6 +811,12 @@ export default function WhoSaidItScreen() {
             <View style={styles.answerWrap}>
               <Text style={[styles.roundLabel, isRtl && styles.rtl]}>{t.whosaidit.roundLabel(room.round_number, room.total_rounds)}</Text>
               <Text style={[styles.questionTxt, isRtl && styles.rtl]}>{questionText}</Text>
+              <QuestionAttribution
+                lang={lang}
+                submittedByUserId={questionCredit?.submittedByUserId}
+                showAuthor={questionCredit?.showAuthor}
+                submitterUsername={questionCredit?.submitterUsername}
+              />
 
               {!submitted ? (
                 <>

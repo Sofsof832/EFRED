@@ -34,6 +34,7 @@ import type { Enums } from "../lib/database.types";
 import { useAuthStore, useProgressStore } from "../store";
 import { showAlert } from "../lib/alert";
 import { SectionHeaderLine } from "./SectionHeaderLine";
+import { QuestionAttribution } from "./QuestionAttribution";
 
 interface WeeklyArchiveProps {
   lang: Lang;
@@ -54,6 +55,9 @@ interface ArchiveRow {
   top_answer_votes: number | null;
   my_answer_id: string | null;
   my_answer_text: string | null;
+  submitted_by_user_id: string | null;
+  show_author: boolean;
+  submitter_username: string | null;
 }
 
 const STYLE_META: { key: StyleKey; emoji: string }[] = [
@@ -316,6 +320,13 @@ export function WeeklyArchive({ lang }: WeeklyArchiveProps) {
                           <Text style={styles.answeredBadgeTxt}>{t.weeklyArchive.answeredBadge}</Text>
                         </View>
                       </View>
+                      <QuestionAttribution
+                        lang={lang}
+                        submittedByUserId={row.submitted_by_user_id}
+                        showAuthor={row.show_author}
+                        submitterUsername={row.submitter_username}
+                        style={styles.archiveCredit}
+                      />
 
                       {!!row.top_answer_text && (
                         <View style={styles.quoteBox}>
@@ -352,6 +363,13 @@ export function WeeklyArchive({ lang }: WeeklyArchiveProps) {
                   <Text style={[styles.questionTxt, isRtl && styles.rtl]} numberOfLines={2}>
                     {questionText}
                   </Text>
+                  <QuestionAttribution
+                    lang={lang}
+                    submittedByUserId={row.submitted_by_user_id}
+                    showAuthor={row.show_author}
+                    submitterUsername={row.submitter_username}
+                    style={styles.archiveCredit}
+                  />
                   <Text style={[styles.waitingTxt, isRtl && styles.rtl]}>
                     {t.weeklyArchive.waitingLabel(row.answer_count)}
                   </Text>
@@ -483,6 +501,7 @@ const styles = StyleSheet.create({
 
   questionTxt: { ...Typography.body, color: Colors.text, fontWeight: "700", lineHeight: 20 },
   questionTxtFlex: { flex: 1 },
+  archiveCredit: { marginTop: 4 },
 
   cardHeaderRow: { alignItems: "flex-start", justifyContent: "space-between", gap: Spacing.sm },
 

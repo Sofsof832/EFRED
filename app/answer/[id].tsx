@@ -20,6 +20,7 @@ import { flexRow } from "../../lib/rtl";
 import { Avatar } from "../../components/Avatar";
 import { ReactionBar } from "../../components/ReactionBar";
 import { CommentSection } from "../../components/CommentSection";
+import { QuestionAttribution } from "../../components/QuestionAttribution";
 
 const STYLE_EMOJI: Record<StyleKey, string> = { funny: "😂", honest: "💙", brave: "🔥", empathy: "🤝" };
 
@@ -32,6 +33,9 @@ interface AnswerDetail {
   username: string | null;
   avatarUrl: string | null;
   question: string | null;
+  questionSubmittedByUserId: string | null;
+  questionShowAuthor: boolean;
+  questionSubmitterUsername: string | null;
 }
 
 export default function AnswerDetailScreen() {
@@ -66,6 +70,9 @@ export default function AnswerDetailScreen() {
           username: u?.username ?? null,
           avatarUrl: u?.avatar_url ?? null,
           question: lang === "AR" ? (q?.text_ar ?? q?.text_de) : (q?.text_en ?? q?.text_de),
+          questionSubmittedByUserId: q?.submitted_by_user_id ?? null,
+          questionShowAuthor: !!q?.show_author,
+          questionSubmitterUsername: (Array.isArray(q?.submitter) ? q?.submitter[0]?.username : q?.submitter?.username) ?? null,
         });
       } catch {
         if (!cancelled) setEntry(null);
@@ -116,7 +123,15 @@ export default function AnswerDetailScreen() {
             </TouchableOpacity>
 
             {!!entry.question && (
-              <Text style={[styles.question, isRtl && styles.rtl]}>{entry.question}</Text>
+              <>
+                <Text style={[styles.question, isRtl && styles.rtl]}>{entry.question}</Text>
+                <QuestionAttribution
+                  lang={lang}
+                  submittedByUserId={entry.questionSubmittedByUserId}
+                  showAuthor={entry.questionShowAuthor}
+                  submitterUsername={entry.questionSubmitterUsername}
+                />
+              </>
             )}
             <Text style={[styles.answer, isRtl && styles.rtl]}>{entry.text}</Text>
 

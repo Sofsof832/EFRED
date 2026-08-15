@@ -261,6 +261,7 @@ export default function SubmitQuestionScreen() {
                 thumbColor="#fff"
               />
             </View>
+            <Text style={[styles.toggleHint, isRtl && styles.rtl]}>{t.submitQuestion.showAuthorHint}</Text>
 
             <TouchableOpacity
               style={[styles.submitBtn, !canSubmit && styles.submitBtnOff]}
@@ -344,6 +345,7 @@ const styles = StyleSheet.create({
 
   toggleRow: { alignItems: "center", justifyContent: "space-between", marginTop: Spacing.lg, gap: Spacing.md },
   toggleLabel: { ...Typography.body, color: Colors.text, fontWeight: "600", flex: 1 },
+  toggleHint: { ...Typography.caption, color: Colors.muted, marginTop: 4 },
 
   submitBtn: {
     marginTop: Spacing.xl, backgroundColor: Colors.accent, borderRadius: BorderRadius.lg,

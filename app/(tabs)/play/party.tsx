@@ -28,6 +28,7 @@ import type { Enums } from "../../../lib/database.types";
 import { translations, LANGS, type Lang } from "../../../lib/i18n";
 import { flexRow } from "../../../lib/rtl";
 import { Avatar } from "../../../components/Avatar";
+import { QuestionAttribution } from "../../../components/QuestionAttribution";
 import { ARENAS } from "../../../lib/arenas";
 import { useOwnCompanion } from "../../../lib/useOwnCompanion";
 import ViewShot from "react-native-view-shot";
@@ -247,7 +248,9 @@ export default function PartyScreen() {
   const [input,      setInput]      = useState("");
   const [timeLeft,   setTimeLeft]   = useState(ANSWER_TIME);
   const [questionText, setQuestionText] = useState("");
-  const [questionCredit, setQuestionCredit] = useState<{ userId: string; username: string } | null>(null);
+  const [questionCredit, setQuestionCredit] = useState<{
+    submittedByUserId: string; showAuthor: boolean; submitterUsername: string | null;
+  } | null>(null);
   const [roundResult, setRoundResult] = useState<RoundResult | null>(null);
   const [revealStage, setRevealStage] = useState<RevealStage>("done");
   const [countdownNum, setCountdownNum] = useState(3);
@@ -403,8 +406,12 @@ export default function PartyScreen() {
           : q.text_de;
         setQuestionText(text ?? t.party.question);
         setQuestionCredit(
-          q?.show_author && q?.submitted_by_user_id && q?.submitter?.username
-            ? { userId: q.submitted_by_user_id as string, username: q.submitter.username as string }
+          q?.submitted_by_user_id
+            ? {
+                submittedByUserId: q.submitted_by_user_id as string,
+                showAuthor: !!q.show_author,
+                submitterUsername: (q.submitter?.username as string | undefined) ?? null,
+              }
             : null
         );
       } catch {
@@ -1909,16 +1916,12 @@ export default function PartyScreen() {
               <View style={styles.accentBar} />
               <Text style={[styles.qLabel, isRtl && styles.rtl]}>{t.party.partyRound}</Text>
               <Text style={[styles.qText, isRtl && styles.rtl]}>{questionText}</Text>
-              {questionCredit && (
-                <TouchableOpacity
-                  onPress={() => router.push(`/player/${questionCredit.userId}`)}
-                  activeOpacity={0.7}
-                >
-                  <Text style={[styles.questionCredit, isRtl && styles.rtl]}>
-                    {t.questionCredit.by(questionCredit.username)}
-                  </Text>
-                </TouchableOpacity>
-              )}
+              <QuestionAttribution
+                lang={lang}
+                submittedByUserId={questionCredit?.submittedByUserId}
+                showAuthor={questionCredit?.showAuthor}
+                submitterUsername={questionCredit?.submitterUsername}
+              />
             </View>
           )}
 
@@ -2626,7 +2629,6 @@ const styles = StyleSheet.create({
   accentBar:    { position: "absolute", top: 0, left: 0, right: 0, height: 3, backgroundColor: Colors.accent },
   qLabel:       { ...Typography.label, color: Colors.accent, textTransform: "uppercase", letterSpacing: 1.5, marginBottom: Spacing.sm, marginTop: 2 },
   qText:        { fontSize: 20, fontWeight: "700", color: Colors.text, lineHeight: 28 },
-  questionCredit: { ...Typography.caption, color: Colors.accent, fontWeight: "700", marginTop: 6 },
 
   styleGrid:     { flexDirection: "row", flexWrap: "wrap", gap: 8, marginBottom: Spacing.md },
   styleCard:     { width: "47.5%", backgroundColor: Colors.surface, borderRadius: BorderRadius.lg, paddingVertical: 12, paddingHorizontal: 12, alignItems: "center", borderWidth: 1, borderColor: Colors.border, gap: 4 },

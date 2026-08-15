@@ -18,6 +18,7 @@ import { flexRow } from "../../lib/rtl";
 import { Avatar } from "../../components/Avatar";
 import { ReactionBar } from "../../components/ReactionBar";
 import { CommentSection } from "../../components/CommentSection";
+import { QuestionAttribution } from "../../components/QuestionAttribution";
 
 const STYLE_EMOJI: Record<StyleKey, string> = { funny: "😂", honest: "💙", brave: "🔥", empathy: "🤝" };
 
@@ -43,6 +44,9 @@ export default function QuestionDetailScreen() {
 
   const [loading, setLoading] = useState(true);
   const [questionText, setQuestionText] = useState<string | null>(null);
+  const [questionCredit, setQuestionCredit] = useState<{
+    submittedByUserId: string; showAuthor: boolean; submitterUsername: string | null;
+  } | null>(null);
   const [answerList, setAnswerList] = useState<QuestionAnswer[]>([]);
 
   useEffect(() => {
@@ -58,6 +62,15 @@ export default function QuestionDetailScreen() {
         if (cancelled) return;
         setQuestionText(
           q ? (lang === "AR" ? q.text_ar : lang === "EN" ? (q.text_en ?? q.text_de) : q.text_de) : null
+        );
+        setQuestionCredit(
+          q?.submitted_by_user_id
+            ? {
+                submittedByUserId: q.submitted_by_user_id as string,
+                showAuthor: !!q.show_author,
+                submitterUsername: (q.submitter?.username as string | undefined) ?? null,
+              }
+            : null
         );
         setAnswerList((rows ?? []).map((r: any) => ({
           id: r.id,
@@ -96,7 +109,16 @@ export default function QuestionDetailScreen() {
           showsVerticalScrollIndicator={false}
         >
           {!!questionText && (
-            <Text style={[styles.questionHeader, isRtl && styles.rtl]}>{questionText}</Text>
+            <>
+              <Text style={[styles.questionHeader, isRtl && styles.rtl]}>{questionText}</Text>
+              <QuestionAttribution
+                lang={lang}
+                submittedByUserId={questionCredit?.submittedByUserId}
+                showAuthor={questionCredit?.showAuthor}
+                submitterUsername={questionCredit?.submitterUsername}
+                style={styles.questionHeaderCredit}
+              />
+            </>
           )}
 
           {answerList.length === 0 ? (
@@ -158,7 +180,8 @@ const styles = StyleSheet.create({
 
   center: { flex: 1, justifyContent: "center", alignItems: "center", paddingHorizontal: Spacing.xl },
 
-  questionHeader: { ...Typography.h3, color: Colors.text, fontWeight: "800", marginBottom: Spacing.sm },
+  questionHeader: { ...Typography.h3, color: Colors.text, fontWeight: "800", marginBottom: 4 },
+  questionHeaderCredit: { marginBottom: Spacing.sm },
 
   emptyCard: { backgroundColor: Colors.surface, borderRadius: BorderRadius.xl, borderWidth: 1, borderColor: Colors.border, padding: Spacing.lg, alignItems: "center" },
   emptyTxt: { ...Typography.body, color: Colors.muted, textAlign: "center" },
