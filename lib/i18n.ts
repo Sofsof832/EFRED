@@ -16,6 +16,11 @@ export interface Translations {
     chooseStyle: string;
     voteForBest: string;
     skipVoting: string;
+    // Voting phase, own answer already submitted but no other real answers
+    // exist yet for this question (nobody else has answered it). Shown in
+    // place of the vote list — see app/(tabs)/index.tsx's voting-phase
+    // render.
+    noOtherAnswersYet: string;
     followers: string;
     submitAnswer: string;
     nearMiss: (n: number) => string;
@@ -949,6 +954,7 @@ export const translations: Record<Lang, Translations> = {
       chooseStyle: "Wähle deinen Stil",
       voteForBest: "Stimme für die beste Antwort",
       skipVoting:  "Weiter",
+      noOtherAnswersYet: "Noch hat niemand sonst geantwortet. Schau später wieder vorbei!",
       followers:   "Follower",
       submitAnswer:"Antwort senden",
       nearMiss:    (n) => `Nur ${n} Stimme${n === 1 ? "" : "n"} gefehlt! 😤`,
@@ -1786,6 +1792,7 @@ export const translations: Record<Lang, Translations> = {
       chooseStyle: "اختر أسلوبك",
       voteForBest: "صوّت للإجابة الأفضل",
       skipVoting:  "التالي",
+      noOtherAnswersYet: "محد جاوب لحد الحين. رجّع لاحق!",
       followers:   "متابع",
       submitAnswer:"إرسال الإجابة",
       nearMiss:    (n) => `نقصك ${n} صوت فقط! 😤`,
@@ -2623,6 +2630,7 @@ export const translations: Record<Lang, Translations> = {
       chooseStyle: "Choose your style",
       voteForBest: "Vote for the best answer",
       skipVoting:  "Next",
+      noOtherAnswersYet: "No one else has answered yet. Check back soon!",
       followers:   "followers",
       submitAnswer:"Submit answer",
       nearMiss:    (n) => `Missed by just ${n} vote${n === 1 ? "" : "s"}! 😤`,

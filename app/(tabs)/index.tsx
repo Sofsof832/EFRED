@@ -69,8 +69,10 @@ interface Answer {
   votes: number;
   isOwn?: boolean;
   // Only set for real backend answers (see syncAnswerToBackend) — userId
-  // undefined (not null) means this is still a local mock/seed row with no
-  // real author at all; explicitly null means a real guest answer.
+  // undefined means this is still the local optimistic copy of the
+  // player's own answer, added to `answers` before the backend confirms
+  // it (see submitAnswer/handleTimeUp); explicitly null means a real
+  // guest answer.
   userId?: string | null;
   username?: string | null;
   avatarUrl?: string | null;
@@ -111,30 +113,6 @@ const QUESTION_TYPE_EMOJI: Record<string, string> = {
   perspective:  "🫂",
 };
 
-const SEED_ANSWERS: Record<Lang, Omit<Answer, "id">[]> = {
-  DE: [
-    { text: "Ich würde endlich aufhören, Dinge zu bereuen, die ich nie gelernt habe 😂", style: "funny",   votes: 18 },
-    { text: "Ich würde alles noch einmal mit frischen Augen sehen — das klingt befreiend.", style: "honest",  votes: 12 },
-    { text: "Ich würde trotzdem weitermachen. Der Körper erinnert sich an alles.",         style: "brave",   votes: 9  },
-    { text: "Ich würde meine Familie bitten, mir zu helfen, mich neu zu entdecken.",       style: "empathy", votes: 15 },
-    { text: "Ich würde mir alle meine Notizen nochmal durchlesen und so tun als wär's neu.", style: "funny", votes: 7 },
-  ],
-  AR: [
-    { text: "سأتوقف عن الندم على أشياء لم أتعلمها أصلاً 😂",          style: "funny",   votes: 18 },
-    { text: "سأرى كل شيء من جديد بعيون نقية — هذا يبدو محرراً.",       style: "honest",  votes: 12 },
-    { text: "سأكمل على أي حال. الجسم يتذكر كل شيء.",                   style: "brave",   votes: 9  },
-    { text: "سأطلب من عائلتي مساعدتي في اكتشاف نفسي من جديد.",         style: "empathy", votes: 15 },
-    { text: "سأقرأ كل ملاحظاتي مرة أخرى وأتظاهر أنها جديدة.",          style: "funny",   votes: 7  },
-  ],
-  EN: [
-    { text: "I'd finally stop regretting things I never learned anyway 😂",              style: "funny",   votes: 18 },
-    { text: "I'd see everything with fresh eyes again — that actually sounds freeing.",   style: "honest",  votes: 12 },
-    { text: "I'd keep going. The body remembers what the mind forgets.",                 style: "brave",   votes: 9  },
-    { text: "I'd ask my family to help me rediscover who I am.",                         style: "empathy", votes: 15 },
-    { text: "I'd re-read all my notes and pretend they're brand new.",                   style: "funny",   votes: 7  },
-  ],
-};
-
 const ANSWER_TIME = 45;
 
 // Mock fallback for the world-mood bar: derive a style breakdown from
@@ -157,11 +135,11 @@ function formatCount(n: number): string {
   return n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n);
 }
 
-// ReactionBar needs a real answers.id (FK-constrained) — the local seed
-// answers and the player's own answer before syncAnswerToBackend swaps in
-// the real DB id are never valid targets for it.
+// ReactionBar needs a real answers.id (FK-constrained) — the player's own
+// answer before syncAnswerToBackend swaps in the real DB id is never a
+// valid target for it.
 function isRealAnswerId(id: string): boolean {
-  return !id.startsWith("local-") && !id.startsWith("seed-");
+  return !id.startsWith("local-");
 }
 
 // ── Component ──────────────────────────────────────────────────
@@ -179,9 +157,7 @@ export default function HomeScreen() {
   const [style,    setStyle]    = useState<Style | null>(null);
   const [input,    setInput]    = useState("");
   const [timeLeft, setTimeLeft] = useState(ANSWER_TIME);
-  const [answers,  setAnswers]  = useState<Answer[]>(
-    SEED_ANSWERS[lang].map((a, i) => ({ ...a, id: `seed-${i}` }))
-  );
+  const [answers,  setAnswers]  = useState<Answer[]>([]);
   const [voted,    setVoted]    = useState<string | null>(null);
   const [xpShown,  setXpShown]  = useState(false);
   const [xpGained, setXpGained] = useState(0);
@@ -1078,11 +1054,10 @@ export default function HomeScreen() {
       }));
       // Only swap in the real list once there's at least one other real
       // answer to vote on — being first to answer a freshly-published
-      // daily question would otherwise collapse the voting screen down to
-      // a single disabled "own" card with nothing left to tap, stranding
-      // the player mid-round. Keep the local seed answers on screen until
-      // real ones exist; the results-phase refetch still picks up real
-      // data afterward.
+      // daily question otherwise leaves just the disabled "own" card on
+      // screen, with the voting-phase empty state covering that case (see
+      // the phase === "voting" render). The results-phase refetch still
+      // picks up real data afterward regardless.
       if (others.length > 0) {
         setAnswers((prev) => {
           const own = prev.find((a) => a.id === real.id);
@@ -1315,7 +1290,7 @@ export default function HomeScreen() {
     setVoted(null);
     setXpShown(false);
     setXpGained(0);
-    setAnswers(SEED_ANSWERS[lang].map((a, i) => ({ ...a, id: `seed-${i}` })));
+    setAnswers([]);
     backendLiveRef.current = false;
     submittedAnswerId.current = null;
     setWorldStats(null);
@@ -1544,7 +1519,7 @@ export default function HomeScreen() {
       setVoted(null);
       setXpShown(false);
       setXpGained(0);
-      setAnswers(SEED_ANSWERS[lang].map((a, i) => ({ ...a, id: `seed-${i}` })));
+      setAnswers([]);
       backendLiveRef.current = false;
       submittedAnswerId.current = null;
     }
@@ -1640,10 +1615,10 @@ export default function HomeScreen() {
   // (a guest playing has no profile to link to); a registered author's
   // answer -> "@username", tappable to their public profile; a guest's
   // answer -> their guest_name (or the generic fallback), never tappable.
-  // Returns null for the local SEED_ANSWERS mock rows shown before any
-  // real data has loaded — those have no author at all, real or guest
-  // (userId is `undefined` there, never `null`), so there's nothing
-  // honest to label them with.
+  // Returns null only if neither isOwn nor userId identify an author —
+  // in practice this never fires, since every row in `answers` is either
+  // the player's own (isOwn true) or a real DB row (userId string or
+  // null for a guest).
   const renderAuthorLabel = (a: Answer) => {
     const hasAuthorInfo = a.isOwn || a.userId !== undefined;
     if (!hasAuthorInfo) return null;
@@ -1774,10 +1749,10 @@ export default function HomeScreen() {
               // end-of-day message rather than routing through
               // phase==="results" (that branch renders a winner card /
               // answer list / world-mood bar for `answers`, which for a
-              // skipped question is either stale leftover state from a
-              // previous question or the SEED_ANSWERS mock — genuinely
-              // misleading content for a question the player never
-              // actually saw voting/results for). No share-all button
+              // skipped question is stale leftover state from a previous
+              // question — genuinely misleading content for a question
+              // the player never actually saw voting/results for). No
+              // share-all button
               // here either: dailySummaryItems can never be complete on a
               // day with a skip (see handleSkipQuestion below), so that
               // gate already excludes it naturally.
@@ -2126,51 +2101,69 @@ export default function HomeScreen() {
                 <Text style={[styles.sectionLabel, isRtl && styles.rtl]}>
                   {t.common.voteForBest}
                 </Text>
-                {answers.filter((a) => !hiddenAnswerIds.has(a.id) && (!a.userId || !blockedUserIds.has(a.userId))).map((a) => {
-                  const m = STYLE_META.find((s) => s.key === a.style)!;
-                  const isVoted = voted === a.id;
+                {(() => {
+                  const visibleAnswers = answers.filter((a) => !hiddenAnswerIds.has(a.id) && (!a.userId || !blockedUserIds.has(a.userId)));
                   return (
-                    <TouchableOpacity
-                      key={a.id}
-                      style={[
-                        styles.answerCard,
-                        a.isOwn && styles.answerCardOwn,
-                        isVoted && styles.answerCardVoted,
-                      ]}
-                      onPress={() => !a.isOwn && handleVote(a.id)}
-                      activeOpacity={a.isOwn || voted !== null ? 1 : 0.75}
-                      disabled={!!a.isOwn || voted !== null}
-                    >
-                      <View style={[styles.answerTop, flexRow(isRtl)]}>
-                        <View style={[styles.styleBadge, { backgroundColor: m.color + "22", borderColor: m.color + "55" }]}>
-                          <Text style={styles.styleBadgeEmoji}>{m.emoji}</Text>
-                          <Text style={[styles.styleBadgeTxt, { color: m.color }]}>{t.common.styles[a.style]}</Text>
-                        </View>
-                        {!a.isOwn && (
-                          <Text style={[styles.voteHint, voted !== null && styles.voteHintHidden]}>
-                            {t.common.voteHint}
-                          </Text>
-                        )}
-                      </View>
-                      {renderAuthorLabel(a)}
-                      <Text style={[styles.answerTxt, isRtl && styles.rtl]}>{a.text}</Text>
-                      {isVoted && <Text style={styles.votedMark}>❤️ {t.common.yourPick}</Text>}
-                      <View style={[styles.answerCardFooterRow, flexRow(isRtl)]}>
-                        {isRealAnswerId(a.id) && <ReactionBar answerId={a.id} isRtl={isRtl} isOwn={a.isOwn} />}
-                        {!a.isOwn && isRealAnswerId(a.id) && (
+                    <>
+                      {visibleAnswers.map((a) => {
+                        const m = STYLE_META.find((s) => s.key === a.style)!;
+                        const isVoted = voted === a.id;
+                        return (
                           <TouchableOpacity
-                            onPress={() => setReportingId(a.id)}
-                            activeOpacity={0.7}
-                            accessibilityLabel={t.report.flagLabel}
-                            style={styles.reportBtn}
+                            key={a.id}
+                            style={[
+                              styles.answerCard,
+                              a.isOwn && styles.answerCardOwn,
+                              isVoted && styles.answerCardVoted,
+                            ]}
+                            onPress={() => !a.isOwn && handleVote(a.id)}
+                            activeOpacity={a.isOwn || voted !== null ? 1 : 0.75}
+                            disabled={!!a.isOwn || voted !== null}
                           >
-                            <Text style={styles.reportBtnTxt}>🚩</Text>
+                            <View style={[styles.answerTop, flexRow(isRtl)]}>
+                              <View style={[styles.styleBadge, { backgroundColor: m.color + "22", borderColor: m.color + "55" }]}>
+                                <Text style={styles.styleBadgeEmoji}>{m.emoji}</Text>
+                                <Text style={[styles.styleBadgeTxt, { color: m.color }]}>{t.common.styles[a.style]}</Text>
+                              </View>
+                              {!a.isOwn && (
+                                <Text style={[styles.voteHint, voted !== null && styles.voteHintHidden]}>
+                                  {t.common.voteHint}
+                                </Text>
+                              )}
+                            </View>
+                            {renderAuthorLabel(a)}
+                            <Text style={[styles.answerTxt, isRtl && styles.rtl]}>{a.text}</Text>
+                            {isVoted && <Text style={styles.votedMark}>❤️ {t.common.yourPick}</Text>}
+                            <View style={[styles.answerCardFooterRow, flexRow(isRtl)]}>
+                              {isRealAnswerId(a.id) && <ReactionBar answerId={a.id} isRtl={isRtl} isOwn={a.isOwn} />}
+                              {!a.isOwn && isRealAnswerId(a.id) && (
+                                <TouchableOpacity
+                                  onPress={() => setReportingId(a.id)}
+                                  activeOpacity={0.7}
+                                  accessibilityLabel={t.report.flagLabel}
+                                  style={styles.reportBtn}
+                                >
+                                  <Text style={styles.reportBtnTxt}>🚩</Text>
+                                </TouchableOpacity>
+                              )}
+                            </View>
                           </TouchableOpacity>
-                        )}
-                      </View>
-                    </TouchableOpacity>
+                        );
+                      })}
+                      {/* No real answers besides the player's own (disabled)
+                          card — an honest empty state instead of the old
+                          SEED_ANSWERS mock filler that used to backfill this
+                          list. */}
+                      {!visibleAnswers.some((a) => !a.isOwn) && (
+                        <View style={styles.noOtherAnswersCard}>
+                          <Text style={[styles.noOtherAnswersTxt, isRtl && styles.rtl]}>
+                            {t.common.noOtherAnswersYet}
+                          </Text>
+                        </View>
+                      )}
+                    </>
                   );
-                })}
+                })()}
 
                 {/* Voting is optional — always visible/tappable regardless
                     of whether the player has voted, so it can't gate
@@ -3342,6 +3335,10 @@ const styles = StyleSheet.create({
   answerCardFooterRow: { alignItems: "center", justifyContent: "space-between" },
   reportBtn:       { padding: 2 },
   reportBtnTxt:    { fontSize: 13, opacity: 0.6 },
+
+  // Voting phase, no real answers besides the player's own yet.
+  noOtherAnswersCard: { backgroundColor: Colors.surface, borderRadius: BorderRadius.lg, padding: Spacing.md, marginBottom: Spacing.sm, borderWidth: 1, borderColor: Colors.border, alignItems: "center" },
+  noOtherAnswersTxt:  { ...Typography.body, color: Colors.muted, textAlign: "center" },
 
   xpBadge: { alignSelf: "center", backgroundColor: Colors.accent, borderRadius: BorderRadius.full, paddingHorizontal: 24, paddingVertical: 10, marginBottom: Spacing.lg, shadowColor: Colors.accent, shadowOffset: { width: 0, height: 8 }, shadowOpacity: 0.5, shadowRadius: 16, elevation: 8 },
   xpText:  { fontSize: 22, fontWeight: "900", color: "#fff", letterSpacing: -0.5 },
