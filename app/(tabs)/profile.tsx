@@ -614,17 +614,6 @@ export default function ProfileScreen() {
     >
       {/* ── Header: avatar, identity, rank, bio, follow counts ── */}
       <View style={styles.avatarSection}>
-        {/* Soft radial-ish tint behind the avatar — same plain filled-circle
-            trick as mailGlow below (this file's own auth-confirm screen),
-            just centered/larger and colored from the companion's own
-            accent (same accent CompanionXPRing itself derives:
-            companion.colors[1], the gradient's light end) instead of a
-            fixed purple. Static, not Animated — nothing to keep off the
-            native/JS-driver collision path. */}
-        <View
-          pointerEvents="none"
-          style={[styles.avatarGlow, { backgroundColor: (companion ? companion.colors[1] : Colors.muted) + "26" }]}
-        />
         <View style={[styles.avatarRow, flexRow(isRtl)]}>
           <TouchableOpacity style={styles.avatarRing} onPress={handlePickAvatar} activeOpacity={0.8} disabled={avatarUploading}>
             <View style={styles.avatarCircle}>
@@ -891,10 +880,6 @@ const styles = StyleSheet.create({
   profileContent: { paddingHorizontal: Spacing.md, paddingBottom: 60, gap: Spacing.lg },
 
   avatarSection: { position: "relative", alignItems: "center", gap: Spacing.sm, paddingVertical: Spacing.md },
-  avatarGlow: {
-    position: "absolute", top: -10, alignSelf: "center",
-    width: 220, height: 220, borderRadius: 110,
-  },
   avatarRow:     { alignItems: "center", gap: Spacing.lg },
   avatarRing:    { width: 92, height: 92, borderRadius: 46, padding: 3, backgroundColor: Colors.accent, justifyContent: "center", alignItems: "center", shadowColor: Colors.accent, shadowOffset: { width: 0, height: 8 }, shadowOpacity: 0.4, shadowRadius: 20, elevation: 8 },
   avatarCircle:  { width: 86, height: 86, borderRadius: 43, backgroundColor: Colors.surfaceHigh, justifyContent: "center", alignItems: "center", overflow: "hidden" },
