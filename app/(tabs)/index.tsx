@@ -105,6 +105,10 @@ const QUESTION_TYPE_EMOJI: Record<string, string> = {
   prediction:   "🔮",
   persuade:     "🗣️",
   superlative:  "🏆",
+  // ⚖️ is already dilemma's — judgment gets 🧭 (moral compass) instead of
+  // the user-suggested ⚖️ to avoid a duplicate icon on the type pill.
+  judgment:     "🧭",
+  perspective:  "🫂",
 };
 
 const SEED_ANSWERS: Record<Lang, Omit<Answer, "id">[]> = {
@@ -369,6 +373,8 @@ export default function HomeScreen() {
       case "prediction":       return t.home.typePrediction;
       case "persuade":          return t.home.typePersuade;
       case "superlative":        return t.home.typeSuperlative;
+      case "judgment":            return t.home.typeJudgment;
+      case "perspective":          return t.home.typePerspective;
       default:                    return t.home.typeHypothetical;
     }
   };

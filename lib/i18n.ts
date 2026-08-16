@@ -71,8 +71,9 @@ export interface Translations {
     // Question-type pill badge on the daily question card (2026-08 "bring
     // color back" pass) — distinct, friendlier wording than admin's own
     // questionTypeLabel/typeX set (that one's editorial-tool phrasing;
-    // this is the user-facing label). Same 8 questions.question_type enum
-    // values (supabase/sql/question_types.sql), mapped 1:1.
+    // this is the user-facing label). Same 10 questions.question_type enum
+    // values (supabase/sql/question_types.sql +
+    // question_types_v2_enum.sql), mapped 1:1.
     typeHypothetical: string;
     typeConfession: string;
     typeMemory: string;
@@ -81,6 +82,8 @@ export interface Translations {
     typePrediction: string;
     typePersuade: string;
     typeSuperlative: string;
+    typeJudgment: string;
+    typePerspective: string;
   };
   progress: {
     xpGained: (n: number) => string;
@@ -704,8 +707,9 @@ export interface Translations {
     updateQuestionFailed: string;
     // question_type picker (inline editor) + filter chip row ("Alle
     // Fragen") + the small label shown on question rows — see
-    // supabase/sql/question_types.sql. allTypes is the filter row's "no
-    // filter" chip, same role as allCategory above.
+    // supabase/sql/question_types.sql + question_types_v2_enum.sql.
+    // allTypes is the filter row's "no filter" chip, same role as
+    // allCategory above.
     questionTypeLabel: string;
     allTypes: string;
     typeHypothetical: string;
@@ -716,6 +720,8 @@ export interface Translations {
     typePrediction: string;
     typePersuade: string;
     typeSuperlative: string;
+    typeJudgment: string;
+    typePerspective: string;
     dailyQuestionTitle: string;
     dailySlotLabel: (slot: number) => string;
     dailyAutoBadge: string;
@@ -995,6 +1001,8 @@ export const translations: Record<Lang, Translations> = {
       typePrediction:   "Vorhersage",
       typePersuade:     "Überzeuge mich",
       typeSuperlative:  "Superlativ",
+      typeJudgment:     "Ist das okay?",
+      typePerspective:  "Perspektive",
     },
     progress: {
       xpGained:                (n) => `+${n} XP`,
@@ -1573,6 +1581,8 @@ export const translations: Record<Lang, Translations> = {
       typePrediction:              "Vorhersage",
       typePersuade:                "Überzeugen",
       typeSuperlative:             "Superlativ",
+      typeJudgment:                "Urteil",
+      typePerspective:             "Perspektive",
       dailyQuestionTitle:          "Tagesfragen",
       dailySlotLabel:              (slot) => `Frage ${slot}`,
       dailyAutoBadge:              "Auto",
@@ -1828,6 +1838,8 @@ export const translations: Record<Lang, Translations> = {
       typePrediction:   "توقع",
       typePersuade:     "أقنعني",
       typeSuperlative:  "الأعظم",
+      typeJudgment:     "عادي؟",
+      typePerspective:  "منظور",
     },
     progress: {
       xpGained:                (n) => `+${n} نقطة خبرة`,
@@ -2406,6 +2418,8 @@ export const translations: Record<Lang, Translations> = {
       typePrediction:              "توقع",
       typePersuade:                "إقناع",
       typeSuperlative:             "الأكثر/الأسوأ",
+      typeJudgment:                "حكم أخلاقي",
+      typePerspective:             "منظور",
       dailyQuestionTitle:          "أسئلة اليوم",
       dailySlotLabel:              (slot) => `السؤال ${slot}`,
       dailyAutoBadge:              "تلقائي",
@@ -2661,6 +2675,8 @@ export const translations: Record<Lang, Translations> = {
       typePrediction:   "Prediction",
       typePersuade:     "Convince Me",
       typeSuperlative:  "Superlative",
+      typeJudgment:     "Is That Okay?",
+      typePerspective:  "Perspective",
     },
     progress: {
       xpGained:                (n) => `+${n} XP`,
@@ -3239,6 +3255,8 @@ export const translations: Record<Lang, Translations> = {
       typePrediction:              "Prediction",
       typePersuade:                "Persuade",
       typeSuperlative:             "Superlative",
+      typeJudgment:                "Judgment",
+      typePerspective:             "Perspective",
       dailyQuestionTitle:          "Daily Questions",
       dailySlotLabel:              (slot) => `Question ${slot}`,
       dailyAutoBadge:              "Auto",

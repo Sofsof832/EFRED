@@ -1785,7 +1785,7 @@ export const admin = {
       // generated Database type has no question_type enum until
       // supabase/sql/question_types.sql has run and
       // lib/database.types.ts is regenerated.
-      question_type: "hypothetical" | "confession" | "memory" | "dilemma" | "hot_take" | "prediction" | "persuade" | "superlative";
+      question_type: "hypothetical" | "confession" | "memory" | "dilemma" | "hot_take" | "prediction" | "persuade" | "superlative" | "judgment" | "perspective";
     }
   ) => {
     // `as any` — admin_update_question only has this 7-arg shape

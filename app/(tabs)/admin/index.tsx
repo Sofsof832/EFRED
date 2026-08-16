@@ -88,11 +88,12 @@ type DailySlot = (typeof DAILY_SLOTS)[number];
 type QuestionTier = "junior" | "standard" | "adult";
 const QUESTION_TIERS: QuestionTier[] = ["junior", "standard", "adult"];
 
-// question_type — see supabase/sql/question_types.sql. 'hypothetical' first
-// (the original, still by far the largest pool), then the 7 new types in
-// the same order they were introduced in.
-type QuestionType = "hypothetical" | "confession" | "memory" | "dilemma" | "hot_take" | "prediction" | "persuade" | "superlative";
-const QUESTION_TYPES: QuestionType[] = ["hypothetical", "confession", "memory", "dilemma", "hot_take", "prediction", "persuade", "superlative"];
+// question_type — see supabase/sql/question_types.sql +
+// question_types_v2_enum.sql. 'hypothetical' first (the original, still
+// by far the largest pool), then the 7 original new types, then the 2
+// question_types_v2 types, each in the order they were introduced in.
+type QuestionType = "hypothetical" | "confession" | "memory" | "dilemma" | "hot_take" | "prediction" | "persuade" | "superlative" | "judgment" | "perspective";
+const QUESTION_TYPES: QuestionType[] = ["hypothetical", "confession", "memory", "dilemma", "hot_take", "prediction", "persuade", "superlative", "judgment", "perspective"];
 
 interface QuestionEditForm {
   text_de: string;
@@ -577,6 +578,8 @@ export default function AdminScreen() {
     prediction:   t.admin.typePrediction,
     persuade:     t.admin.typePersuade,
     superlative:  t.admin.typeSuperlative,
+    judgment:     t.admin.typeJudgment,
+    perspective:  t.admin.typePerspective,
   };
   // Falls back to the 'hypothetical' label (not the raw value) for any
   // falsy/unrecognized input — e.g. a just-approved community submission
