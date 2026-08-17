@@ -19,8 +19,21 @@ import * as Device from "expo-device";
 import Constants from "expo-constants";
 import { Platform } from "react-native";
 import { translations, type Lang } from "./i18n";
-import { pushTokens } from "./supabase";
+import { pushTokens, pushRegistrationLog } from "./supabase";
 import { useNotificationStore } from "../store";
+
+// Coerces any thrown value into a loggable string for
+// push_registration_log.error_text — errors from native modules aren't
+// always real Error instances (some expo-notifications native rejections
+// are plain strings/objects), so `.message` alone can't be trusted.
+function errText(err: unknown): string {
+  if (err instanceof Error) return err.message;
+  try {
+    return JSON.stringify(err);
+  } catch {
+    return String(err);
+  }
+}
 
 const REMINDER_HOUR = 19;
 const REMINDER_MINUTE = 0;
@@ -121,25 +134,17 @@ export async function setDailyReminderEnabled(enabled: boolean, lang: Lang): Pro
 // who tapped "Später" the first time). Returns whether permission ended
 // up granted, so callers can show a "disabled in system settings" message
 // on false instead of leaving the toggle silently stuck off.
-export async function requestPermissionAndEnable(lang: Lang): Promise<boolean> {
-  const existing = await Notifications.getPermissionsAsync();
-  console.log(`[notifications] getPermissionsAsync -> status=${existing.status} canAskAgain=${existing.canAskAgain}`);
-  let granted = existing.status === "granted";
-  if (!granted) {
-    const requested = await Notifications.requestPermissionsAsync();
-    console.log(`[notifications] requestPermissionsAsync -> status=${requested.status} canAskAgain=${requested.canAskAgain}`);
-    granted = requested.status === "granted";
-  }
-  if (!granted) {
-    console.log("[notifications] permission NOT granted — reminder will not be scheduled");
-    return false;
-  }
-
-  await setDailyReminderEnabled(true, lang);
-
-  // Best-effort and physical-device-only — simulators/emulators can't
-  // produce a real Expo push token, and a failure here should never
-  // block the local reminder (already enabled above) from working.
+// Shared by requestPermissionAndEnable (right after a fresh permission
+// grant) and maybeRetryPushTokenRegistration below (a silent retry for an
+// account that was already granted but still has no push_tokens row) — the
+// actual getExpoPushTokenAsync + DB-write attempt, with its outcome always
+// logged. Split into two try/catches (rather than one around both calls)
+// so a failure records which specific step broke — getExpoPushTokenAsync
+// itself throwing (bad APNs registration, timing, network) is a very
+// different problem from a successful token hitting a DB write failure,
+// and collapsing them into one catch was exactly how this failure mode
+// stayed invisible in production before.
+async function attemptPushTokenRegistration(): Promise<void> {
   // Skipped outright on web: expo-device's Device.isDevice is always true
   // there (it can't distinguish "real device" from "browser tab"), so the
   // `if (Device.isDevice)` guard alone wouldn't stop this from running —
@@ -149,20 +154,159 @@ export async function requestPermissionAndEnable(lang: Lang): Promise<boolean> {
   // this app currently has.
   if (Platform.OS === "web") {
     console.log("[notifications] push token registration: skipped on web (would need notification.vapidPublicKey + serviceWorkerPath in app.json for real web push)");
-  } else {
-    try {
-      if (Device.isDevice) {
-        const projectId = (Constants.expoConfig?.extra as { eas?: { projectId?: string } } | undefined)?.eas?.projectId;
-        const { data: token } = await Notifications.getExpoPushTokenAsync(
-          projectId ? { projectId } : undefined
-        );
-        if (token) await pushTokens.register(token, Platform.OS);
-      }
-    } catch (err) {
-      console.error("[notifications] push token registration failed:", err);
-    }
+    await pushRegistrationLog.record("unsupported_platform", Platform.OS, "web platform — no push token support");
+    return;
+  }
+  if (!Device.isDevice) {
+    console.log("[notifications] push token registration: skipped (simulator/emulator, not a physical device)");
+    await pushRegistrationLog.record("unsupported_platform", Platform.OS, "not a physical device (simulator/emulator)");
+    return;
+  }
+  const projectId = (Constants.expoConfig?.extra as { eas?: { projectId?: string } } | undefined)?.eas?.projectId;
+  let token: string | undefined;
+  try {
+    const result = await Notifications.getExpoPushTokenAsync(projectId ? { projectId } : undefined);
+    token = result.data;
+  } catch (err) {
+    console.error("[notifications] getExpoPushTokenAsync failed:", err);
+    await pushRegistrationLog.record("token_call_threw", Platform.OS, errText(err));
+    return;
+  }
+  if (!token) return;
+  try {
+    const saved = await pushTokens.register(token, Platform.OS);
+    // register() returns false (no throw) when there's no session to
+    // write against — logging "saved" here would be exactly the kind of
+    // green-but-wrong row this table exists to catch (see register()'s
+    // own comment in lib/supabase.ts).
+    await pushRegistrationLog.record(
+      saved ? "granted_token_saved" : "db_write_failed",
+      Platform.OS,
+      saved ? null : "no session at write time"
+    );
+  } catch (err) {
+    console.error("[notifications] push token DB write failed:", err);
+    await pushRegistrationLog.record("db_write_failed", Platform.OS, errText(err));
+  }
+}
+
+export async function requestPermissionAndEnable(lang: Lang): Promise<boolean> {
+  const existing = await Notifications.getPermissionsAsync();
+  console.log(`[notifications] getPermissionsAsync -> status=${existing.status} canAskAgain=${existing.canAskAgain}`);
+  let granted = existing.status === "granted";
+  // Full before/after context for the log row below — on iOS, asking again
+  // after an existing 'denied' just replays 'denied' immediately with no
+  // dialog shown, so status alone can't tell "declined just now" from
+  // "already declined weeks ago in Settings" apart; canAskAgain can.
+  let requestedStatus: Notifications.PermissionStatus | null = null;
+  let canAskAgain = existing.canAskAgain;
+  if (!granted) {
+    const requested = await Notifications.requestPermissionsAsync();
+    console.log(`[notifications] requestPermissionsAsync -> status=${requested.status} canAskAgain=${requested.canAskAgain}`);
+    granted = requested.status === "granted";
+    requestedStatus = requested.status;
+    canAskAgain = requested.canAskAgain;
+  }
+  if (!granted) {
+    console.log("[notifications] permission NOT granted — reminder will not be scheduled");
+    // 'undetermined' after actually being asked (rare — mainly an OS
+    // dialog interrupted by backgrounding) means no explicit choice was
+    // made, distinct from 'denied', an explicit "don't allow". Either way,
+    // the full existing/requested/canAskAgain triple goes into error_text
+    // so "declined just now" vs. "already declined earlier" stays
+    // distinguishable from the admin panel instead of collapsing into two
+    // outcome labels with no detail behind them.
+    const detail = `existing=${existing.status} requested=${requestedStatus ?? "not_asked"} canAskAgain=${canAskAgain}`;
+    await pushRegistrationLog.record(
+      requestedStatus === "undetermined" ? "permission_dismissed" : "permission_denied",
+      Platform.OS,
+      detail
+    );
+    return false;
   }
 
+  await setDailyReminderEnabled(true, lang);
+  await attemptPushTokenRegistration();
+
+  return true;
+}
+
+// Silent retry for an account that already granted OS permission at some
+// point but still has zero rows in push_tokens — the getExpoPushTokenAsync-
+// threw / DB-write-failed population the investigation flagged as
+// currently invisible and currently un-retried (requestPermissionAndEnable
+// only ever runs from the two explicit opt-in taps, so a transient failure
+// there was permanent for that install). No modal, no interruption: since
+// permission is already granted there's no dialog left to show, so this
+// just re-attempts the token fetch + write on a later app open in case the
+// earlier failure was transient (network blip, APNs not yet ready right
+// after the permission grant). Every attempt logs its own outcome via
+// attemptPushTokenRegistration, so a *repeated* failure stays visible in
+// the admin panel too, not just the first one. Deliberately unthrottled —
+// it's a no-op the moment a token exists, so there's nothing to nag about.
+export async function maybeRetryPushTokenRegistration(): Promise<void> {
+  if (Platform.OS === "web") return;
+  try {
+    const { status } = await Notifications.getPermissionsAsync();
+    if (status !== "granted") return;
+    if (await pushTokens.hasRegisteredToken()) return;
+    await attemptPushTokenRegistration();
+  } catch (err) {
+    console.warn("[notifications] maybeRetryPushTokenRegistration failed:", err);
+  }
+}
+
+// Stable-enough key for "has this build already shown the re-enable
+// nudge" — nativeBuildVersion (the real CFBundleVersion/versionCode,
+// auto-incremented per EAS build) rather than app.json's coarse
+// "version": "1.0.0", which stays flat across many builds and would only
+// ever let the nudge fire once for this app's entire App Store lifetime.
+function currentAppBuildKey(): string {
+  const key = String(Constants.nativeBuildVersion ?? Constants.expoConfig?.version ?? "unknown");
+  // nativeBuildVersion should read the real per-build number (e.g. "9",
+  // "10" — this project's appVersionSource is "remote" per eas.json, so
+  // it's not in app.json at all, only in the native Info.plist at
+  // runtime). Logged once per call so a fallback to the flat "1.0.0"
+  // app.json version (which would silently defeat the once-per-build
+  // throttle below) is visible rather than assumed.
+  console.log(`[notifications] currentAppBuildKey -> ${key}`);
+  return key;
+}
+
+// Ground-truth check for whether to re-show the notification pre-prompt to
+// a RETURNING player — see app/(tabs)/index.tsx's maybeShowReEnablePrompt.
+// The original one-shot trigger keys on local AsyncStorage answer history
+// (wasFirstEverAnswer), which never resets on an app *update* — only on
+// logout — so every tester who was already using the app before push
+// notifications shipped (or who simply already had ≥1 local answer by
+// then) can never see it again. This checks real state instead: has the
+// OS never actually been asked (`undetermined` — if already denied, our
+// own modal can't get a different answer by asking again), and does this
+// account genuinely have zero rows in push_tokens (not a local flag).
+// `totalAnswers` is passed in from the DB-synced user profile
+// (useAuthStore's user.total_answers, hydrated server-side in
+// app/_layout.tsx) rather than local answerHistory, specifically so this
+// check can't be fooled by the same local-storage gap it exists to work
+// around. Gated to at most once per app build (not per app open) via
+// useNotificationStore's reEnablePromptShownForVersion, and to players
+// with real engagement (totalAnswers > 0) so it still never interrupts a
+// brand-new player before their first answer — that moment is already
+// covered by the original trigger.
+export async function shouldShowReEnablePrompt(totalAnswers: number): Promise<boolean> {
+  if (totalAnswers <= 0) return false;
+  if (Platform.OS === "web") return false; // no OS permission model to check
+  const buildKey = currentAppBuildKey();
+  if (useNotificationStore.getState().reEnablePromptShownForVersion === buildKey) return false;
+  try {
+    const { status } = await Notifications.getPermissionsAsync();
+    if (status !== "undetermined") return false;
+    const alreadyRegistered = await pushTokens.hasRegisteredToken();
+    if (alreadyRegistered) return false;
+  } catch (err) {
+    console.warn("[notifications] shouldShowReEnablePrompt check failed:", err);
+    return false;
+  }
+  useNotificationStore.getState().setReEnablePromptShownForVersion(buildKey);
   return true;
 }
 

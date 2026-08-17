@@ -1948,6 +1948,14 @@ export const admin = {
     if (error) throw error;
     return (data ?? []) as RecentSignup[];
   },
+
+  // "📡 Push-Registrierung" diagnostic list — see
+  // get_recent_push_registration_log in supabase/sql/push_registration_log.sql.
+  getRecentPushRegistrationLog: async (limit = 50): Promise<PushRegistrationLogRow[]> => {
+    const { data, error } = await (supabase as any).rpc("get_recent_push_registration_log", { p_limit: limit });
+    if (error) throw error;
+    return (data ?? []) as PushRegistrationLogRow[];
+  },
 };
 
 // "📊 Übersicht" — see get_admin_stats in supabase/sql/admin_stats.sql.
@@ -1976,19 +1984,37 @@ export interface RecentSignup {
   has_answered: boolean;
 }
 
+// See get_recent_push_registration_log in supabase/sql/push_registration_log.sql.
+export interface PushRegistrationLogRow {
+  id: string;
+  user_id: string;
+  username: string;
+  platform: string;
+  outcome: string;
+  error_text: string | null;
+  created_at: string;
+}
+
 // ── PUSH TOKENS ──────────────────────────────────────────────
 // See supabase/sql/push_tokens.sql — no server-side sending logic lives
 // in this client; a separate job (not part of this app) would query this
 // table to actually push. lib/notifications.ts is the only caller.
 export const pushTokens = {
-  // Upserts this device's Expo push token for the signed-in user.
+  // Upserts this device's Expo push token for the signed-in user. Returns
+  // whether a row was actually written — the caller (lib/notifications.ts's
+  // attemptPushTokenRegistration) logs "granted_token_saved" only when this
+  // is true, so a session-less/guest call (return false below) can't
+  // produce a "saved" log row while push_tokens stays untouched — exactly
+  // the kind of silent mismatch this instrumentation exists to catch.
   // Idempotent via the (user_id, expo_push_token) unique constraint, so
   // re-registering the same token on every app open (common — tokens
-  // rarely change) is safe and cheap. Guests (no session) have nothing to
-  // register against and are silently skipped, not an error.
-  register: async (expoPushToken: string, platform: string) => {
+  // rarely change) is safe and cheap. Requires push_tokens_update_own
+  // (supabase/sql/push_tokens.sql) — the upsert's ON CONFLICT DO UPDATE
+  // path is checked against the UPDATE policy, not INSERT, so a
+  // re-registration 42501's without it.
+  register: async (expoPushToken: string, platform: string): Promise<boolean> => {
     const { data: { user } } = await supabase.auth.getUser();
-    if (!user) return;
+    if (!user) return false;
     const { error } = await supabase
       .from("push_tokens")
       .upsert(
@@ -1996,6 +2022,64 @@ export const pushTokens = {
         { onConflict: "user_id,expo_push_token" }
       );
     if (error) throw error;
+    return true;
+  },
+
+  // Ground truth for "does this account already have a registered push
+  // token" — used by lib/notifications.ts's shouldShowReEnablePrompt
+  // instead of any local/device-side counter, since the whole point of
+  // that check is to catch accounts a local counter would miss (see its
+  // own comment). Requires push_tokens_select_own (supabase/sql/
+  // push_tokens.sql). Guests have no session to check against — treated
+  // as "no token", same silently-skipped convention as register() above.
+  hasRegisteredToken: async (): Promise<boolean> => {
+    const { data: { user } } = await supabase.auth.getUser();
+    if (!user) return false;
+    const { data, error } = await supabase
+      .from("push_tokens")
+      .select("id")
+      .eq("user_id", user.id)
+      .limit(1);
+    if (error) throw error;
+    return (data?.length ?? 0) > 0;
+  },
+};
+
+// ── PUSH REGISTRATION LOG ────────────────────────────────────
+// See supabase/sql/push_registration_log.sql. Diagnostic-only: every
+// branch of lib/notifications.ts's requestPermissionAndEnable() writes one
+// row here, including the ones that used to just be a swallowed
+// console.error — the empty-push_tokens investigation found that failure
+// silent on a TestFlight build (no crash reporting configured anywhere in
+// this app). Read back via admin.getRecentPushRegistrationLog() below, on
+// the admin "📊 Übersicht" tab.
+export type PushRegistrationOutcome =
+  | "granted_token_saved"
+  | "permission_denied"
+  | "permission_dismissed"
+  | "token_call_threw"
+  | "db_write_failed"
+  | "unsupported_platform";
+
+export const pushRegistrationLog = {
+  // Deliberately swallows its own failures — this is instrumentation
+  // observing the registration flow, and a logging hiccup (e.g. a flaky
+  // connection right as the app is mid-permission-flow) must never itself
+  // break or mask the thing it's trying to record. Guests are skipped the
+  // same way register()/hasRegisteredToken() are — push_registration_log's
+  // user_id is not null, so there's no row to write for a session-less
+  // caller anyway.
+  record: async (outcome: PushRegistrationOutcome, platform: string, errorText: string | null): Promise<void> => {
+    try {
+      const { data: { user } } = await supabase.auth.getUser();
+      if (!user) return;
+      const { error } = await (supabase as any)
+        .from("push_registration_log")
+        .insert({ user_id: user.id, platform, outcome, error_text: errorText });
+      if (error) throw error;
+    } catch (err) {
+      console.warn("[notifications] push_registration_log insert failed:", err);
+    }
   },
 };
 

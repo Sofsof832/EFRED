@@ -42,7 +42,7 @@ import {
 } from "../../components/DailySummaryShareCard";
 import { captureAndShare } from "../../lib/share";
 import { showAlert } from "../../lib/alert";
-import { requestPermissionAndEnable, syncDailyReminder } from "../../lib/notifications";
+import { requestPermissionAndEnable, syncDailyReminder, shouldShowReEnablePrompt, maybeRetryPushTokenRegistration } from "../../lib/notifications";
 import { ReactionBar } from "../../components/ReactionBar";
 import { ReportModal } from "../../components/ReportModal";
 import { CommentSection } from "../../components/CommentSection";
@@ -750,6 +750,17 @@ export default function HomeScreen() {
           // notification-scheduling hiccup can never look like the daily
           // question itself failed to load.
           syncDailyReminder(lang, firstUnanswered === -1).catch(() => {});
+          // Same "isolated, not awaited" treatment as syncDailyReminder
+          // above — a failed ground-truth check must never affect the
+          // daily question load it's piggybacking on.
+          maybeShowReEnablePrompt().catch(() => {});
+          // Silent counterpart to the modal above: covers accounts that
+          // already granted OS permission but still have no push_tokens
+          // row (a transient getExpoPushTokenAsync/DB-write failure at
+          // opt-in time, previously permanent since nothing ever retried
+          // it) — no modal needed since permission's already granted, so
+          // this just quietly re-attempts registration on app open.
+          maybeRetryPushTokenRegistration().catch(() => {});
           // Backfill dailyAnswers for any OTHER daily question already
           // answered in an earlier session (everything before startIndex,
           // or every slot but the last when all 3 are already done) — the
@@ -1352,6 +1363,21 @@ export default function HomeScreen() {
     if (useNotificationStore.getState().hasPromptedNotifications) return;
     useNotificationStore.getState().setHasPromptedNotifications(true);
     setShowNotificationPrompt(true);
+  };
+
+  // Re-enable nudge for RETURNING players — see shouldShowReEnablePrompt's
+  // own comment (lib/notifications.ts) for why the trigger above alone
+  // misses them: it keys on local AsyncStorage answer history, which never
+  // resets on an app update, only on logout. Runs on every "on app open"
+  // daily-questions load (same call site as syncDailyReminder just above
+  // it) rather than waiting on another answer, since a returning player
+  // may already be fully caught up on today's questions and never trigger
+  // a fresh submitAnswer. Reuses the exact same modal/handlers as the
+  // first-time prompt — same message, same "Ja"/"Später" buttons — so
+  // there's nothing new to translate.
+  const maybeShowReEnablePrompt = async () => {
+    const totalAnswers = useAuthStore.getState().user?.total_answers ?? 0;
+    if (await shouldShowReEnablePrompt(totalAnswers)) setShowNotificationPrompt(true);
   };
 
   // ── Submit ────────────────────────────────────────────────────

@@ -624,9 +624,18 @@ interface NotificationState {
   // unrelated Cliffhanger "remind me at midnight" notification
   // (app/(tabs)/index.tsx's CliffhangerCard).
   scheduledReminderId: string | null;
+  // Which app build (Constants.nativeBuildVersion) the "re-enable" nudge
+  // (lib/notifications.ts's shouldShowReEnablePrompt) was last shown for —
+  // null until shown once. Deliberately separate from
+  // hasPromptedNotifications above: that flag (and the answer-history it's
+  // paired with) is what made returning testers unreachable in the first
+  // place, so the nudge re-checks real DB/OS state each build instead of
+  // trusting a single lifetime flag.
+  reEnablePromptShownForVersion: string | null;
   setHasPromptedNotifications: (v: boolean) => void;
   setDailyReminderEnabled: (v: boolean) => void;
   setScheduledReminderId: (id: string | null) => void;
+  setReEnablePromptShownForVersion: (v: string | null) => void;
 }
 
 export const useNotificationStore = create<NotificationState>()(
@@ -635,9 +644,11 @@ export const useNotificationStore = create<NotificationState>()(
       hasPromptedNotifications: false,
       dailyReminderEnabled: false,
       scheduledReminderId: null,
+      reEnablePromptShownForVersion: null,
       setHasPromptedNotifications: (hasPromptedNotifications) => set({ hasPromptedNotifications }),
       setDailyReminderEnabled: (dailyReminderEnabled) => set({ dailyReminderEnabled }),
       setScheduledReminderId: (scheduledReminderId) => set({ scheduledReminderId }),
+      setReEnablePromptShownForVersion: (reEnablePromptShownForVersion) => set({ reEnablePromptShownForVersion }),
     }),
     {
       name: "efred-notifications",

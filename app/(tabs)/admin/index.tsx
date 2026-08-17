@@ -19,7 +19,7 @@ import { Colors, CoupleColors, Spacing, Typography, BorderRadius, type StyleKey 
 import { useLangStore, useAuthStore, useProgressStore, type User } from "../../../store";
 import { translations } from "../../../lib/i18n";
 import { flexRow } from "../../../lib/rtl";
-import { social, admin, auth, submissions as submissionsApi, type PendingSubmission, type PendingReport, type AdminStats, type RecentSignup } from "../../../lib/supabase";
+import { social, admin, auth, submissions as submissionsApi, type PendingSubmission, type PendingReport, type AdminStats, type RecentSignup, type PushRegistrationLogRow } from "../../../lib/supabase";
 import { Avatar } from "../../../components/Avatar";
 import { Companion, CompanionEgg } from "../../../components/Companion";
 import { companionForStyle, stageForStyleCount } from "../../../lib/companions";
@@ -80,6 +80,23 @@ function formatRelativeTime(dateStr: string, tc: typeof translations.DE.notifica
   const hours = Math.floor(minutes / 60);
   if (hours < 24) return tc.hoursAgoLabel(hours);
   return tc.daysAgoLabel(Math.floor(hours / 24));
+}
+
+// Label + color per push_registration_log.outcome (see supabase/sql/
+// push_registration_log.sql for the full meaning of each value) — used by
+// the "📡 Push-Registrierung" diagnostic list above. Falls back to the raw
+// outcome string for any value this build doesn't recognize yet, rather
+// than rendering nothing.
+function pushOutcomeMeta(outcome: string, ta: typeof translations.DE.admin): { label: string; color: string } {
+  switch (outcome) {
+    case "granted_token_saved": return { label: ta.pushLogOutcomeGrantedTokenSaved, color: Colors.green };
+    case "permission_denied": return { label: ta.pushLogOutcomePermissionDenied, color: Colors.pink };
+    case "permission_dismissed": return { label: ta.pushLogOutcomePermissionDismissed, color: Colors.amber };
+    case "token_call_threw": return { label: ta.pushLogOutcomeTokenCallThrew, color: Colors.pink };
+    case "db_write_failed": return { label: ta.pushLogOutcomeDbWriteFailed, color: Colors.pink };
+    case "unsupported_platform": return { label: ta.pushLogOutcomeUnsupportedPlatform, color: Colors.muted };
+    default: return { label: outcome, color: Colors.muted };
+  }
 }
 
 const DAILY_SLOTS = [1, 2, 3] as const;
@@ -165,6 +182,13 @@ export default function AdminScreen() {
   const [statsLoading, setStatsLoading] = useState(true);
   const [signups, setSignups] = useState<RecentSignup[]>([]);
   const [signupsLoading, setSignupsLoading] = useState(true);
+  // "📡 Push-Registrierung" diagnostic list — see get_recent_push_
+  // registration_log in supabase/sql/push_registration_log.sql. Shows what
+  // requestPermissionAndEnable (lib/notifications.ts) actually did on real
+  // testers' devices, including the outcomes that used to just vanish into
+  // a swallowed console.error on TestFlight builds with no crash reporting.
+  const [pushLog, setPushLog] = useState<PushRegistrationLogRow[]>([]);
+  const [pushLogLoading, setPushLogLoading] = useState(true);
   const [refreshingOverview, setRefreshingOverview] = useState(false);
 
   const loadStats = async () => {
@@ -190,6 +214,19 @@ export default function AdminScreen() {
     }
   };
 
+  const loadPushLog = async () => {
+    try {
+      const rows = await admin.getRecentPushRegistrationLog(50);
+      setPushLog(rows);
+    } catch (err) {
+      // Most likely cause: supabase/sql/push_registration_log.sql hasn't
+      // been run yet against this DB — same diagnosability reasoning as
+      // loadStats above.
+      console.error("[Admin] getRecentPushRegistrationLog failed:", err);
+      setPushLog([]);
+    }
+  };
+
   useEffect(() => {
     (async () => {
       setStatsLoading(true);
@@ -201,11 +238,16 @@ export default function AdminScreen() {
       await loadSignups();
       setSignupsLoading(false);
     })();
+    (async () => {
+      setPushLogLoading(true);
+      await loadPushLog();
+      setPushLogLoading(false);
+    })();
   }, []);
 
   const handleRefreshOverview = async () => {
     setRefreshingOverview(true);
-    await Promise.all([loadStats(), loadSignups()]);
+    await Promise.all([loadStats(), loadSignups(), loadPushLog()]);
     setRefreshingOverview(false);
   };
 
@@ -1291,6 +1333,45 @@ export default function AdminScreen() {
                 ))}
               </View>
             )}
+
+            {/* ── 📡 Push-Registrierung diagnostic log — see
+                get_recent_push_registration_log in supabase/sql/
+                push_registration_log.sql. Every branch of
+                requestPermissionAndEnable (lib/notifications.ts) writes a
+                row here, including the ones that used to just be a
+                swallowed console.error — this is how a failure on a real
+                tester's device becomes visible without asking them to
+                relay logs. */}
+            <SectionHeaderLine emoji="📡" label={t.admin.pushLogSectionTitle} color={Colors.blue} isRtl={isRtl} style={styles.overviewHeaderLine} />
+
+            {pushLogLoading ? (
+              <ActivityIndicator size="small" color={Colors.accent} style={styles.spinner} />
+            ) : pushLog.length === 0 ? (
+              <Text style={[styles.emptyTxt, isRtl && styles.rtl]}>{t.admin.pushLogEmpty}</Text>
+            ) : (
+              <View style={styles.list}>
+                {pushLog.map((row) => {
+                  const meta = pushOutcomeMeta(row.outcome, t.admin);
+                  return (
+                    <View key={row.id} style={styles.pushLogRow}>
+                      <View style={[styles.pushLogTopRow, flexRow(isRtl)]}>
+                        <View style={[styles.pushLogUserRow, flexRow(isRtl)]}>
+                          <Text style={styles.username} numberOfLines={1}>@{row.username}</Text>
+                          <Text style={styles.pushLogPlatformTxt}>{row.platform}</Text>
+                        </View>
+                        <Text style={styles.pushLogTime}>{formatRelativeTime(row.created_at, t.notificationCenter)}</Text>
+                      </View>
+                      <View style={[styles.pushLogBadge, { backgroundColor: meta.color + "22", borderColor: meta.color }]}>
+                        <Text style={[styles.pushLogBadgeTxt, { color: meta.color }]}>{meta.label}</Text>
+                      </View>
+                      {row.error_text && (
+                        <Text style={[styles.pushLogErrorTxt, isRtl && styles.rtl]} numberOfLines={2}>{row.error_text}</Text>
+                      )}
+                    </View>
+                  );
+                })}
+              </View>
+            )}
           </View>
         )}
 
@@ -2033,6 +2114,19 @@ const styles = StyleSheet.create({
   signupBadgeTxt: { ...Typography.label, fontWeight: "700" },
   signupBadgeTxtAnswered: { color: Colors.green },
   signupBadgeTxtUnanswered: { color: Colors.muted },
+
+  pushLogRow: {
+    gap: 4,
+    backgroundColor: Colors.surface, borderRadius: BorderRadius.lg,
+    borderWidth: 1, borderColor: Colors.border, padding: Spacing.sm,
+  },
+  pushLogTopRow: { alignItems: "center", justifyContent: "space-between", gap: Spacing.xs },
+  pushLogUserRow: { alignItems: "center", gap: Spacing.xs, flex: 1 },
+  pushLogTime: { ...Typography.label, color: Colors.muted },
+  pushLogBadge: { borderRadius: BorderRadius.sm, paddingHorizontal: 8, paddingVertical: 2, borderWidth: 1, alignSelf: "flex-start" },
+  pushLogBadgeTxt: { ...Typography.label, fontWeight: "700" },
+  pushLogPlatformTxt: { ...Typography.label, color: Colors.sub, fontWeight: "600" },
+  pushLogErrorTxt: { ...Typography.label, color: Colors.muted, marginTop: 2 },
 
   dailyCard: {
     backgroundColor: Colors.accentDim,

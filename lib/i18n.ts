@@ -680,6 +680,17 @@ export interface Translations {
     signupsLoadFailedMsg: string;
     signupAnsweredBadge: string;
     signupNotAnsweredBadge: string;
+    // "📡 Push-Registrierung" diagnostic list — see
+    // get_recent_push_registration_log in supabase/sql/
+    // push_registration_log.sql.
+    pushLogSectionTitle: string;
+    pushLogEmpty: string;
+    pushLogOutcomeGrantedTokenSaved: string;
+    pushLogOutcomePermissionDenied: string;
+    pushLogOutcomePermissionDismissed: string;
+    pushLogOutcomeTokenCallThrew: string;
+    pushLogOutcomeDbWriteFailed: string;
+    pushLogOutcomeUnsupportedPlatform: string;
     searchQuestionsPlaceholder: string;
     searchByNumberPlaceholder: string;
     numberResultLabel: (n: number) => string;
@@ -1547,6 +1558,14 @@ export const translations: Record<Lang, Translations> = {
       signupsLoadFailedMsg:        "Registrierungen konnten nicht geladen werden.",
       signupAnsweredBadge:         "Hat geantwortet",
       signupNotAnsweredBadge:      "Noch keine Antwort",
+      pushLogSectionTitle:              "📡 Push-Registrierung",
+      pushLogEmpty:                     "Noch keine Registrierungsversuche.",
+      pushLogOutcomeGrantedTokenSaved:  "Token gespeichert",
+      pushLogOutcomePermissionDenied:   "Berechtigung verweigert",
+      pushLogOutcomePermissionDismissed:"Dialog verworfen",
+      pushLogOutcomeTokenCallThrew:     "Token-Abruf fehlgeschlagen",
+      pushLogOutcomeDbWriteFailed:      "DB-Schreibfehler",
+      pushLogOutcomeUnsupportedPlatform:"Plattform nicht unterstützt",
       searchQuestionsPlaceholder:  "Fragen durchsuchen…",
       searchByNumberPlaceholder:   "# suchen",
       numberResultLabel:           (n) => `Gefunden: #${n}`,
@@ -2385,6 +2404,14 @@ export const translations: Record<Lang, Translations> = {
       signupsLoadFailedMsg:        "تعذر تحميل التسجيلات.",
       signupAnsweredBadge:         "أجاب بالفعل",
       signupNotAnsweredBadge:      "لسه ما جاوبش",
+      pushLogSectionTitle:              "📡 تسجيل الإشعارات",
+      pushLogEmpty:                     "لا توجد محاولات تسجيل بعد.",
+      pushLogOutcomeGrantedTokenSaved:  "تم حفظ الرمز",
+      pushLogOutcomePermissionDenied:   "تم رفض الإذن",
+      pushLogOutcomePermissionDismissed:"تم تجاهل الرسالة",
+      pushLogOutcomeTokenCallThrew:     "فشل جلب الرمز",
+      pushLogOutcomeDbWriteFailed:      "فشل الكتابة في قاعدة البيانات",
+      pushLogOutcomeUnsupportedPlatform:"المنصة غير مدعومة",
       searchQuestionsPlaceholder:  "ابحث في الأسئلة…",
       searchByNumberPlaceholder:   "ابحث برقم #",
       numberResultLabel:           (n) => `لقيناها: #${n}`,
@@ -3223,6 +3250,14 @@ export const translations: Record<Lang, Translations> = {
       signupsLoadFailedMsg:        "Couldn't load signups.",
       signupAnsweredBadge:         "Has answered",
       signupNotAnsweredBadge:      "No answer yet",
+      pushLogSectionTitle:              "📡 Push Registration",
+      pushLogEmpty:                     "No registration attempts yet.",
+      pushLogOutcomeGrantedTokenSaved:  "Token saved",
+      pushLogOutcomePermissionDenied:   "Permission denied",
+      pushLogOutcomePermissionDismissed:"Dialog dismissed",
+      pushLogOutcomeTokenCallThrew:     "Token fetch failed",
+      pushLogOutcomeDbWriteFailed:      "DB write failed",
+      pushLogOutcomeUnsupportedPlatform:"Unsupported platform",
       searchQuestionsPlaceholder:  "Search questions…",
       searchByNumberPlaceholder:   "Search by #",
       numberResultLabel:           (n) => `Found: #${n}`,
