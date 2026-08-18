@@ -166,6 +166,15 @@ export interface Translations {
     submit: string;
     playerLabel: (n: number) => string;
     guestLabel: string;
+    // Shown instead of guestLabel when user_id is null AND guest_name is
+    // also null — that combination is only reachable via account
+    // deletion's ON DELETE SET NULL (room_participants/rooms always
+    // require a non-empty guest_name for a genuine guest, enforced
+    // server-side in room-actions/index.ts's join_room/create_room), so
+    // it's a reliable "this was a real account, now deleted" signal for
+    // these two tables specifically. Not safe to reuse for answers/votes —
+    // see account_deletion_fk_hardening.sql's follow-up notes.
+    deletedUserLabel: string;
     scoreboard: string;
     leaveLobby: string;
     notLoggedInTitle: string;
@@ -574,6 +583,15 @@ export interface Translations {
     impostorRevealLabel: (name: string) => string;
     survivedLabel: string;
     caughtLabel: string;
+    // Shown instead of survivedLabel/caughtLabel when the impostor's
+    // account was deleted before this reveal was (re)viewed — votes
+    // against them can no longer be counted (impostor_rounds.
+    // impostor_user_id is null), so asserting either outcome, including
+    // survivedLabel's "+15 XP" text, would state something we can't
+    // verify. The XP itself was already correctly awarded server-side at
+    // round-close time (see close_impostor_round) — this is purely about
+    // not re-asserting an unverifiable outcome on a later redisplay.
+    unknownOutcomeLabel: string;
     correctVoteBadge: string;
     wrongVoteBadge: string;
     votedForLabel: (suspect: string) => string;
@@ -799,7 +817,13 @@ export interface Translations {
     reportsAnswerLabel: string;
     reportsNoteLabel: string;
     reportsReportedBy: (username: string) => string;
-    reportsReportedByGuest: string;
+    // report_answer() requires auth.uid() (see reports.sql) — a guest can
+    // never file a report, so a null reporter_username here can only mean
+    // the reporting account was later deleted (reports.reporter_id is
+    // ON DELETE SET NULL — account_deletion_fk_hardening.sql), never "a
+    // guest reported this". Renamed from reportsReportedByGuest, which
+    // was actively misleading once that constraint could fire.
+    reportsReportedByDeleted: string;
     reportsCountLabel: (n: number) => string;
     reportsDismissBtn: string;
     reportsRemoveBtn: string;
@@ -1084,6 +1108,7 @@ export const translations: Record<Lang, Translations> = {
       submit:           "Antwort senden",
       playerLabel:      (n) => `Spieler ${n}`,
       guestLabel:       "Gast",
+      deletedUserLabel: "Gelöschter Nutzer",
       scoreboard:       "🏆 Bestenliste",
       leaveLobby:       "Lobby verlassen",
       notLoggedInTitle: "Anmeldung erforderlich",
@@ -1460,6 +1485,7 @@ export const translations: Record<Lang, Translations> = {
       impostorRevealLabel:  (name) => `🎭 ${name} war der Hochstapler`,
       survivedLabel:        "Unentdeckt geblieben! +15 XP",
       caughtLabel:          "Erwischt!",
+      unknownOutcomeLabel:  "Ausgang unbekannt — Konto gelöscht",
       correctVoteBadge:     "✓ richtig verdächtigt",
       wrongVoteBadge:       "✗ falsch verdächtigt",
       votedForLabel:        (suspect) => `verdächtigte ${suspect}`,
@@ -1669,7 +1695,7 @@ export const translations: Record<Lang, Translations> = {
       reportsAnswerLabel:          "Antwort",
       reportsNoteLabel:            "Notiz",
       reportsReportedBy:           (username) => `Gemeldet von @${username}`,
-      reportsReportedByGuest:      "Gemeldet von einem Gast",
+      reportsReportedByDeleted:    "Gemeldet von einem gelöschten Konto",
       reportsCountLabel:           (n) => `${n}× gemeldet`,
       reportsDismissBtn:           "Verwerfen",
       reportsRemoveBtn:            "Entfernen",
@@ -1930,6 +1956,7 @@ export const translations: Record<Lang, Translations> = {
       submit:           "إرسال",
       playerLabel:      (n) => `لاعب ${n}`,
       guestLabel:       "ضيف",
+      deletedUserLabel: "مستخدم محذوف",
       scoreboard:       "🏆 قائمة المتصدرين",
       leaveLobby:       "مغادرة اللوبي",
       notLoggedInTitle: "تسجيل الدخول مطلوب",
@@ -2306,6 +2333,7 @@ export const translations: Record<Lang, Translations> = {
       impostorRevealLabel:  (name) => `🎭 ${name} كان الدخيل`,
       survivedLabel:        "ماتكشفش! +15 XP",
       caughtLabel:          "اتكشف!",
+      unknownOutcomeLabel:  "النتيجة غير معروفة — الحساب محذوف",
       correctVoteBadge:     "✓ شك صح",
       wrongVoteBadge:       "✗ شك غلط",
       votedForLabel:        (suspect) => `شك في ${suspect}`,
@@ -2515,7 +2543,7 @@ export const translations: Record<Lang, Translations> = {
       reportsAnswerLabel:          "الإجابة",
       reportsNoteLabel:            "ملاحظة",
       reportsReportedBy:           (username) => `أُبلغ عنه من @${username}`,
-      reportsReportedByGuest:      "أُبلغ عنه من ضيف",
+      reportsReportedByDeleted:    "أُبلغ عنه من حساب محذوف",
       reportsCountLabel:           (n) => `أُبلغ عنه ${n} مرة`,
       reportsDismissBtn:           "تجاهل",
       reportsRemoveBtn:            "إزالة",
@@ -2776,6 +2804,7 @@ export const translations: Record<Lang, Translations> = {
       submit:           "Submit",
       playerLabel:      (n) => `Player ${n}`,
       guestLabel:       "Guest",
+      deletedUserLabel: "Deleted user",
       scoreboard:       "🏆 Scoreboard",
       leaveLobby:       "Leave lobby",
       notLoggedInTitle: "Sign in required",
@@ -3152,6 +3181,7 @@ export const translations: Record<Lang, Translations> = {
       impostorRevealLabel:  (name) => `🎭 ${name} was the impostor`,
       survivedLabel:        "Survived undetected! +15 XP",
       caughtLabel:          "Caught!",
+      unknownOutcomeLabel:  "Outcome unknown — account deleted",
       correctVoteBadge:     "✓ correctly suspected",
       wrongVoteBadge:       "✗ wrongly suspected",
       votedForLabel:        (suspect) => `suspected ${suspect}`,
@@ -3361,7 +3391,7 @@ export const translations: Record<Lang, Translations> = {
       reportsAnswerLabel:          "Answer",
       reportsNoteLabel:            "Note",
       reportsReportedBy:           (username) => `Reported by @${username}`,
-      reportsReportedByGuest:      "Reported by a guest",
+      reportsReportedByDeleted:    "Reported by a deleted account",
       reportsCountLabel:           (n) => `Reported ${n}×`,
       reportsDismissBtn:           "Dismiss",
       reportsRemoveBtn:            "Remove",

@@ -585,3 +585,41 @@ with the existing convention (explicitly says why it re-creates rather than
 parallels the function), so this isn't a new risk — just a table that's gone stale
 one row. **Recommend: whenever someone next touches the original audit document**,
 no urgency.
+
+### 7. `strictNullChecks` is off project-wide — `tsc --noEmit` has never checked for null-safety bugs
+**Risk: not that the flag is off — that it's been relied on as a correctness signal
+while off.** `tsconfig.json` has no `"strict"` setting anywhere in its chain (checked
+both the project file and `expo/tsconfig.base`), so `strictNullChecks` is disabled.
+This surfaced directly during this session's account-deletion FK hardening: four
+columns went from `NOT NULL` to nullable, `npx tsc --noEmit` came back with **zero
+errors** both before and after, and that zero was worthless — a manual read-by-read
+audit of the same change found four real runtime bugs `tsc` never flagged (a
+deleted-account's null id colliding with a guest's null id in `.find()`/`===`
+comparisons in `guessme.tsx`/`impostor.tsx`, wrongly attributing a guest's identity
+to a deleted target/impostor). `tsc` passing has been used elsewhere in this
+project's history (including in this audit's own §1.1) as evidence a typing change
+is safe; for anything touching a value that can be `null`, it currently isn't
+evidence of that at all.
+
+**Measured, not estimated**: `strictNullChecks: true` was added to `tsconfig.json`
+temporarily, `npx tsc --noEmit` was run once, and the change was reverted — no
+errors were fixed, per the scope of this check. Result: **5 errors, all in one
+file** (`lib/supabase.ts:159-161` and `:2154`, `:2200` — `fields.bio ?? null` /
+similar passed into RPC params typed as `string | undefined`, not `string | null`).
+
+That number is almost certainly a floor, not the real exposure — this codebase casts
+through `as any` at a large fraction of its Supabase read sites (`q as any`, `ans as
+any`, and the admin surface's `(supabase as any)` casts flagged elsewhere in this
+document, §1 item 1), and every one of those casts is a wall `strictNullChecks`
+cannot see past. The 4 runtime bugs found by hand this session, that produced 0
+`tsc` errors even after enabling the flag transiently on their own changed files
+being included in the same run, are direct evidence the 5-error count undercounts
+real risk rather than reflecting it.
+
+**Recommend: post-launch.** Turning this on for real is a real effort item (fix
+whatever surfaces, not just the 5 found here — those 5 were found on top of this
+session's own narrow change; a full enable will walk every nullable Supabase column
+against every read site in the app) and shouldn't gate a launch. But it should be
+tracked as a known gap rather than silently trusted: until it's on, "`tsc` is clean"
+is not a claim this project can make about null-safety, only about syntax and
+non-null type mismatches.

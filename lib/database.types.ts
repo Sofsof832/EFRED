@@ -260,7 +260,7 @@ export type Database = {
           id: string
           note: string | null
           reason: Database["public"]["Enums"]["report_reason"]
-          reporter_id: string
+          reporter_id: string | null
           status: string
         }
         Insert: {
@@ -269,7 +269,7 @@ export type Database = {
           id?: string
           note?: string | null
           reason: Database["public"]["Enums"]["report_reason"]
-          reporter_id: string
+          reporter_id?: string | null
           status?: string
         }
         Update: {
@@ -278,7 +278,7 @@ export type Database = {
           id?: string
           note?: string | null
           reason?: Database["public"]["Enums"]["report_reason"]
-          reporter_id?: string
+          reporter_id?: string | null
           status?: string
         }
         Relationships: [
@@ -497,8 +497,8 @@ export type Database = {
           created_at: string
           id: string
           is_correct: boolean | null
-          predictor_id: string
           prediction_text: string
+          predictor_id: string
           room_id: string
           round_number: number
         }
@@ -506,8 +506,8 @@ export type Database = {
           created_at?: string
           id?: string
           is_correct?: boolean | null
-          predictor_id: string
           prediction_text: string
+          predictor_id: string
           room_id: string
           round_number: number
         }
@@ -515,8 +515,8 @@ export type Database = {
           created_at?: string
           id?: string
           is_correct?: boolean | null
-          predictor_id?: string
           prediction_text?: string
+          predictor_id?: string
           room_id?: string
           round_number?: number
         }
@@ -544,7 +544,7 @@ export type Database = {
           room_id: string
           round_number: number
           target_answer_id: string | null
-          target_user_id: string
+          target_user_id: string | null
         }
         Insert: {
           created_at?: string
@@ -552,7 +552,7 @@ export type Database = {
           room_id: string
           round_number: number
           target_answer_id?: string | null
-          target_user_id: string
+          target_user_id?: string | null
         }
         Update: {
           created_at?: string
@@ -560,7 +560,7 @@ export type Database = {
           room_id?: string
           round_number?: number
           target_answer_id?: string | null
-          target_user_id?: string
+          target_user_id?: string | null
         }
         Relationships: [
           {
@@ -590,7 +590,7 @@ export type Database = {
         Row: {
           created_at: string
           id: string
-          impostor_user_id: string
+          impostor_user_id: string | null
           pair_id: string
           room_id: string
           round_number: number
@@ -598,7 +598,7 @@ export type Database = {
         Insert: {
           created_at?: string
           id?: string
-          impostor_user_id: string
+          impostor_user_id?: string | null
           pair_id: string
           room_id: string
           round_number: number
@@ -606,7 +606,7 @@ export type Database = {
         Update: {
           created_at?: string
           id?: string
-          impostor_user_id?: string
+          impostor_user_id?: string | null
           pair_id?: string
           room_id?: string
           round_number?: number
@@ -943,6 +943,41 @@ export type Database = {
           },
         ]
       }
+      push_registration_log: {
+        Row: {
+          created_at: string
+          error_text: string | null
+          id: string
+          outcome: string
+          platform: string
+          user_id: string
+        }
+        Insert: {
+          created_at?: string
+          error_text?: string | null
+          id?: string
+          outcome: string
+          platform: string
+          user_id: string
+        }
+        Update: {
+          created_at?: string
+          error_text?: string | null
+          id?: string
+          outcome?: string
+          platform?: string
+          user_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "push_registration_log_user_id_fkey"
+            columns: ["user_id"]
+            isOneToOne: false
+            referencedRelation: "users"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       push_tokens: {
         Row: {
           created_at: string
@@ -1082,6 +1117,7 @@ export type Database = {
           is_active: boolean
           is_daily: boolean
           play_count: number
+          question_type: Database["public"]["Enums"]["question_type"]
           show_author: boolean
           source: string | null
           sub_level: number | null
@@ -1103,6 +1139,7 @@ export type Database = {
           is_active?: boolean
           is_daily?: boolean
           play_count?: number
+          question_type?: Database["public"]["Enums"]["question_type"]
           show_author?: boolean
           source?: string | null
           sub_level?: number | null
@@ -1124,6 +1161,7 @@ export type Database = {
           is_active?: boolean
           is_daily?: boolean
           play_count?: number
+          question_type?: Database["public"]["Enums"]["question_type"]
           show_author?: boolean
           source?: string | null
           sub_level?: number | null
@@ -1190,7 +1228,7 @@ export type Database = {
           id: string
           note: string | null
           reason: Database["public"]["Enums"]["report_reason"]
-          reporter_id: string
+          reporter_id: string | null
           status: string
         }
         Insert: {
@@ -1199,7 +1237,7 @@ export type Database = {
           id?: string
           note?: string | null
           reason: Database["public"]["Enums"]["report_reason"]
-          reporter_id: string
+          reporter_id?: string | null
           status?: string
         }
         Update: {
@@ -1208,7 +1246,7 @@ export type Database = {
           id?: string
           note?: string | null
           reason?: Database["public"]["Enums"]["report_reason"]
-          reporter_id?: string
+          reporter_id?: string | null
           status?: string
         }
         Relationships: [
@@ -1712,8 +1750,34 @@ export type Database = {
         Args: { p_user_id: string; p_xp: number }
         Returns: undefined
       }
+      _judge_predictions_core: {
+        Args: {
+          p_caller: string
+          p_require_target: boolean
+          p_results: Json
+          p_room_id: string
+          p_round_number: number
+        }
+        Returns: {
+          correct: boolean
+          correct_count: number
+          prediction_text: string
+          predictor_id: string
+          predictor_username: string
+          target_answer_id: string
+          target_user_id: string
+          target_username: string
+          target_xp_awarded: number
+          xp_awarded: number
+        }[]
+      }
       _pick_daily_fallback_candidate: {
-        Args: { p_today: string }
+        Args: {
+          p_exclude_hypothetical?: boolean
+          p_excluded_type?: Database["public"]["Enums"]["question_type"]
+          p_required_type?: Database["public"]["Enums"]["question_type"]
+          p_today: string
+        }
         Returns: string
       }
       admin_approve_submission: {
@@ -1753,6 +1817,7 @@ export type Database = {
       admin_update_question: {
         Args: {
           p_category: string
+          p_question_type: Database["public"]["Enums"]["question_type"]
           p_text_ar: string
           p_text_de: string
           p_text_en: string
@@ -1785,7 +1850,7 @@ export type Database = {
       close_impostor_round: {
         Args: { p_room_id: string; p_round_number: number }
         Returns: {
-          correct: boolean | null
+          correct: boolean
           impostor_user_id: string
           is_impostor: boolean
           pair_id: string
@@ -1794,7 +1859,7 @@ export type Database = {
           total_players: number
           user_id: string
           username: string
-          voted_for_user_id: string | null
+          voted_for_user_id: string
           votes_against_impostor: number
           xp_awarded: number
         }[]
@@ -1827,12 +1892,28 @@ export type Database = {
           total_questions: number
         }[]
       }
+      get_admin_stats: {
+        Args: never
+        Returns: {
+          active_rooms: number
+          active_users_24h: number
+          answers_today_daily: number
+          answers_today_party: number
+          new_users_24h: number
+          new_users_7d: number
+          players_in_rooms: number
+          total_users: number
+        }[]
+      }
       get_answer_of_the_day: {
         Args: never
         Returns: {
           answer_id: string
           answer_text: string
           avatar_url: string
+          question_show_author: boolean
+          question_submitted_by_user_id: string
+          question_submitter_username: string
           question_text_ar: string
           question_text_de: string
           question_text_en: string
@@ -1934,6 +2015,9 @@ export type Database = {
         Args: { p_room_id: string; p_round_number: number }
         Returns: {
           question_id: string
+          show_author: boolean
+          submitted_by_user_id: string
+          submitter_username: string
           text_ar: string
           text_de: string
           text_en: string
@@ -2022,6 +2106,7 @@ export type Database = {
           is_active: boolean
           is_daily: boolean
           play_count: number
+          question_type: Database["public"]["Enums"]["question_type"]
           show_author: boolean
           source: string | null
           sub_level: number | null
@@ -2039,11 +2124,35 @@ export type Database = {
           isSetofReturn: true
         }
       }
+      get_recent_push_registration_log: {
+        Args: { p_limit?: number }
+        Returns: {
+          created_at: string
+          error_text: string
+          id: string
+          outcome: string
+          platform: string
+          user_id: string
+          username: string
+        }[]
+      }
+      get_recent_signups: {
+        Args: { p_limit?: number }
+        Returns: {
+          avatar_url: string
+          created_at: string
+          has_answered: boolean
+          id: string
+          level: number
+          username: string
+          xp: number
+        }[]
+      }
       get_round_answers: {
         Args: { p_room_id: string; p_round_number: number }
         Returns: {
           answer_id: string
-          avatar_url: string | null
+          avatar_url: string
           text: string
           user_id: string
           username: string
@@ -2082,11 +2191,15 @@ export type Database = {
         Args: { p_days?: number }
         Returns: {
           answer_count: number
+          comment_count: number
           daily_date: string
           daily_slot: number
           my_answer_id: string
           my_answer_text: string
           question_id: string
+          show_author: boolean
+          submitted_by_user_id: string
+          submitter_username: string
           text_ar: string
           text_de: string
           text_en: string
@@ -2096,15 +2209,31 @@ export type Database = {
           top_answer_votes: number
         }[]
       }
+      host_force_judge_predictions: {
+        Args: { p_room_id: string; p_round_number: number }
+        Returns: {
+          correct: boolean
+          correct_count: number
+          prediction_text: string
+          predictor_id: string
+          predictor_username: string
+          target_answer_id: string
+          target_user_id: string
+          target_username: string
+          target_xp_awarded: number
+          xp_awarded: number
+        }[]
+      }
       is_admin: { Args: never; Returns: boolean }
+      is_room_participant: { Args: { p_room_id: string }; Returns: boolean }
       judge_predictions: {
         Args: { p_results: Json; p_room_id: string; p_round_number: number }
         Returns: {
           correct: boolean
           correct_count: number
+          prediction_text: string
           predictor_id: string
           predictor_username: string
-          prediction_text: string
           target_answer_id: string
           target_user_id: string
           target_username: string
@@ -2153,7 +2282,11 @@ export type Database = {
         Returns: undefined
       }
       submit_impostor_vote: {
-        Args: { p_room_id: string; p_round_number: number; p_suspected_user_id: string }
+        Args: {
+          p_room_id: string
+          p_round_number: number
+          p_suspected_user_id: string
+        }
         Returns: undefined
       }
       submit_journey_answer: {
@@ -2218,6 +2351,17 @@ export type Database = {
         | "guessme"
       language_code: "de" | "ar" | "en"
       question_tier: "junior" | "standard" | "adult"
+      question_type:
+        | "hypothetical"
+        | "confession"
+        | "memory"
+        | "dilemma"
+        | "hot_take"
+        | "prediction"
+        | "persuade"
+        | "superlative"
+        | "judgment"
+        | "perspective"
       report_reason:
         | "spam"
         | "offensive"
@@ -2353,9 +2497,30 @@ export const Constants = {
   public: {
     Enums: {
       answer_style: ["funny", "honest", "brave", "empathy"],
-      game_mode: ["solo", "party", "duel", "live_event", "couple", "whosaidit", "impostor", "guessme"],
+      game_mode: [
+        "solo",
+        "party",
+        "duel",
+        "live_event",
+        "couple",
+        "whosaidit",
+        "impostor",
+        "guessme",
+      ],
       language_code: ["de", "ar", "en"],
       question_tier: ["junior", "standard", "adult"],
+      question_type: [
+        "hypothetical",
+        "confession",
+        "memory",
+        "dilemma",
+        "hot_take",
+        "prediction",
+        "persuade",
+        "superlative",
+        "judgment",
+        "perspective",
+      ],
       report_reason: [
         "spam",
         "offensive",

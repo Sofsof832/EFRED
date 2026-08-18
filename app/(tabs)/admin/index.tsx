@@ -1904,7 +1904,7 @@ export default function AdminScreen() {
                     )}
 
                     <Text style={[styles.submissionDate, isRtl && styles.rtl]}>
-                      {r.reporter_username ? t.admin.reportsReportedBy(r.reporter_username) : t.admin.reportsReportedByGuest}
+                      {r.reporter_username ? t.admin.reportsReportedBy(r.reporter_username) : t.admin.reportsReportedByDeleted}
                       {" · "}
                       {dateLabel}
                     </Text>

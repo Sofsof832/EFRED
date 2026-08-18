@@ -808,8 +808,8 @@ export default function CoupleScreen() {
               <View style={styles.playersGrid}>
                 {participants.map((p) => (
                   <View key={p.id} style={[styles.playerChip, flexRow(isRtl), p.user_id === currentUser?.id && styles.playerChipYou]}>
-                    <Avatar uri={p.avatar_url} label={p.username ?? p.guest_name ?? "?"} size={26} />
-                    <Text style={styles.playerName}>{p.username ?? p.guest_name ?? "?"}</Text>
+                    <Avatar uri={p.avatar_url} label={p.username ?? p.guest_name ?? (p.user_id === null ? t.party.deletedUserLabel : "?")} size={26} />
+                    <Text style={styles.playerName}>{p.username ?? p.guest_name ?? (p.user_id === null ? t.party.deletedUserLabel : "?")}</Text>
                   </View>
                 ))}
               </View>

@@ -64,7 +64,13 @@ type ImpostorVoteRow = {
   voter: { username: string; avatar_url: string | null } | null;
   suspected: { username: string; avatar_url: string | null } | null;
 };
-type RevealInfo = { impostorUserId: string; variantAText: string; variantBText: string; votes: ImpostorVoteRow[] };
+// impostorUserId is nullable: ON DELETE SET NULL fires if the impostor's
+// account is later deleted (see account_deletion_fk_hardening.sql). Every
+// read site below must guard against it explicitly — a naive `x ===
+// revealInfo.impostorUserId` would accidentally match a GUEST's answer or
+// participant row (also user_id === null) once this is null, wrongly
+// flagging a guest as the impostor.
+type RevealInfo = { impostorUserId: string | null; variantAText: string; variantBText: string; votes: ImpostorVoteRow[] };
 
 const IMPOSTOR_COLOR = "#C4453F";
 const VARIANT_A_COLOR = "#5DCAA5";
@@ -555,11 +561,27 @@ export default function ImpostorScreen() {
     for (const v of revealInfo.votes) votesMap.set(v.voter_id, v.suspected_user_id);
 
     const totalPlayers = participants.filter((p) => p.user_id).length;
+    // votes.suspected_user_id is never null (ON DELETE CASCADE, not SET
+    // NULL — see account_deletion_fk_hardening.sql), so this filter can
+    // never accidentally match on null===null — but if the impostor's own
+    // account was deleted (impostorUserId null), it also can never match
+    // anything, so votesAgainstImpostor is not a meaningful count anymore:
+    // once the account is gone there is no way to know which votes were
+    // "against" them. impostorOutcome makes that explicit as 'unknown'
+    // rather than defaulting impostorSurvived to true and asserting a
+    // result we can't verify (the actual XP was already correctly awarded
+    // server-side at round-close time, in close_impostor_round — this is
+    // purely about not re-asserting an outcome on a later redisplay).
     const votesAgainstImpostor = revealInfo.votes.filter((v) => v.suspected_user_id === revealInfo.impostorUserId).length;
     const impostorSurvived = totalPlayers === 0 ? true : votesAgainstImpostor < totalPlayers / 2;
+    const impostorOutcome: "survived" | "caught" | "unknown" =
+      revealInfo.impostorUserId == null ? "unknown" : impostorSurvived ? "survived" : "caught";
 
     const perAnswer = roundAnswers.map((a) => {
-      const isImpostorAnswer = a.user_id === revealInfo.impostorUserId;
+      // Guard is load-bearing: a.user_id is null for guest answers too, so
+      // without the impostorUserId != null check, a deleted impostor would
+      // make an arbitrary guest's answer read as "the impostor's answer".
+      const isImpostorAnswer = revealInfo.impostorUserId != null && a.user_id === revealInfo.impostorUserId;
       const accusers = revealInfo.votes
         .filter((v) => v.suspected_user_id === a.user_id)
         .map((v) => ({ name: v.voter?.username ?? "?", correct: isImpostorAnswer }));
@@ -569,14 +591,20 @@ export default function ImpostorScreen() {
     const totals = new Map<string, { username: string; avatarUrl: string | null; xp: number; isImpostor: boolean; correct: boolean | null }>();
     for (const p of participants) {
       if (!p.user_id) continue;
+      // p.user_id is guaranteed non-null here, so this specific comparison
+      // was never at risk of a null===null false match.
       const isImp = p.user_id === revealInfo.impostorUserId;
       const theirVote = votesMap.get(p.user_id) ?? null;
-      const correct = isImp ? null : theirVote === revealInfo.impostorUserId;
+      // Guard is load-bearing: theirVote defaults to null for anyone who
+      // didn't vote. Without the impostorUserId != null check, a deleted
+      // impostor would make every non-voter read as "correctly identified
+      // the impostor".
+      const correct = isImp ? null : revealInfo.impostorUserId != null && theirVote === revealInfo.impostorUserId;
       const xp = isImp ? (impostorSurvived ? 15 : 0) : correct ? 10 : 0;
       totals.set(p.user_id, { username: p.username ?? "?", avatarUrl: p.avatar_url ?? null, xp, isImpostor: isImp, correct });
     }
 
-    return { totalPlayers, votesAgainstImpostor, impostorSurvived, perAnswer, totals };
+    return { totalPlayers, votesAgainstImpostor, impostorSurvived, impostorOutcome, perAnswer, totals };
   }, [revealInfo, roundAnswers, participants]);
 
   const switchLang = (l: Lang) => {
@@ -946,10 +974,28 @@ export default function ImpostorScreen() {
                     ]}
                   >
                     <Text style={styles.impostorBannerTitle}>
-                      {t.impostor.impostorRevealLabel(participants.find((p) => p.user_id === revealInfo?.impostorUserId)?.username ?? "?")}
+                      {t.impostor.impostorRevealLabel(
+                        // Strict === null, not == null: revealInfo itself
+                        // being unloaded yields undefined here, which must
+                        // still fall through to "?", not the deleted-user
+                        // label — only an explicitly-null impostorUserId on
+                        // an already-loaded revealInfo means "deleted".
+                        revealInfo?.impostorUserId === null
+                          ? t.party.deletedUserLabel
+                          : participants.find((p) => p.user_id === revealInfo?.impostorUserId)?.username ?? "?"
+                      )}
                     </Text>
-                    <Text style={[styles.impostorBannerSub, { color: revealComputed.impostorSurvived ? IMPOSTOR_COLOR : Colors.sub }]}>
-                      {revealComputed.impostorSurvived ? t.impostor.survivedLabel : t.impostor.caughtLabel}
+                    <Text
+                      style={[
+                        styles.impostorBannerSub,
+                        { color: revealComputed.impostorOutcome === "unknown" ? Colors.sub : revealComputed.impostorOutcome === "survived" ? IMPOSTOR_COLOR : Colors.sub },
+                      ]}
+                    >
+                      {revealComputed.impostorOutcome === "unknown"
+                        ? t.impostor.unknownOutcomeLabel
+                        : revealComputed.impostorOutcome === "survived"
+                        ? t.impostor.survivedLabel
+                        : t.impostor.caughtLabel}
                     </Text>
                   </Animated.View>
 

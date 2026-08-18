@@ -1885,8 +1885,8 @@ export default function PartyScreen() {
                   <View style={styles.playersGrid}>
                     {participants.map((p) => (
                       <View key={p.id} style={[styles.playerChip, flexRow(isRtl), p.user_id === currentUser?.id && styles.playerChipYou]}>
-                        <Avatar uri={p.avatar_url} label={p.username ?? p.guest_name ?? "?"} size={26} />
-                        <Text style={styles.playerName}>{p.username ?? p.guest_name ?? "?"}</Text>
+                        <Avatar uri={p.avatar_url} label={p.username ?? p.guest_name ?? (p.user_id === null ? t.party.deletedUserLabel : "?")} size={26} />
+                        <Text style={styles.playerName}>{p.username ?? p.guest_name ?? (p.user_id === null ? t.party.deletedUserLabel : "?")}</Text>
                         {isRoomHostParticipant(room, p) && <Text style={styles.hostBadge}>👑</Text>}
                       </View>
                     ))}
@@ -2283,7 +2283,7 @@ export default function PartyScreen() {
                     const maxScore = sortedParticipants[0]?.score || 1;
                     const barPct = (p.score / maxScore) * 100;
                     const isYou = p.user_id === currentUser?.id;
-                    const name = p.username ?? p.guest_name ?? "?";
+                    const name = p.username ?? p.guest_name ?? (p.user_id === null ? t.party.deletedUserLabel : "?");
                     return (
                       <View key={p.id} style={[styles.scoreRow, isYou && styles.scoreRowYou, i === 0 && styles.scoreRowFirst]}>
                         {i === 0 && <View style={styles.scoreRowGlow} />}

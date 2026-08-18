@@ -60,7 +60,13 @@ import { showAlert } from "../../../lib/alert";
 
 type Phase = "entry" | "lobby" | "answering" | "predicting" | "judging" | "reveal" | "ended";
 
-type GuessmeRound = { target_user_id: string; target_answer_id: string | null };
+// target_user_id is nullable: ON DELETE SET NULL fires if the target's
+// account is later deleted (see account_deletion_fk_hardening.sql). Every
+// read site below must guard against it explicitly — a naive `p.user_id
+// === guessmeRound.target_user_id` would accidentally match a GUEST
+// participant (also user_id === null) once this is null, wrongly
+// resolving a deleted target to a random guest.
+type GuessmeRound = { target_user_id: string | null; target_answer_id: string | null };
 type PredictionRow = {
   predictor_id: string;
   prediction_text: string;
@@ -728,12 +734,22 @@ export default function GuessmeScreen() {
   );
 
   const isTarget = !!currentUser && guessmeRound?.target_user_id === currentUser.id;
+  // guessmeRound?.target_user_id == null guard is load-bearing, not
+  // defensive style: without it, a null target_user_id (deleted account)
+  // would match the first guest participant found (user_id also null).
   const targetParticipant = useMemo(
-    () => participants.find((p) => p.user_id === guessmeRound?.target_user_id) ?? null,
+    () =>
+      guessmeRound?.target_user_id == null
+        ? null
+        : participants.find((p) => p.user_id === guessmeRound.target_user_id) ?? null,
     [participants, guessmeRound]
   );
+  // Same null-guard reasoning as targetParticipant above.
   const revealTargetParticipant = useMemo(
-    () => participants.find((p) => p.user_id === revealInfo?.targetUserId) ?? null,
+    () =>
+      revealInfo?.targetUserId == null
+        ? null
+        : participants.find((p) => p.user_id === revealInfo.targetUserId) ?? null,
     [participants, revealInfo]
   );
 
@@ -945,10 +961,10 @@ export default function GuessmeScreen() {
                     showAuthor={currentQuestion?.show_author}
                     submitterUsername={currentQuestion?.submitter?.username}
                   />
-                  <Avatar uri={targetParticipant?.avatar_url ?? null} label={targetParticipant?.username ?? "?"} size={40} />
+                  <Avatar uri={targetParticipant?.avatar_url ?? null} label={targetParticipant?.username ?? (guessmeRound?.target_user_id === null ? t.party.deletedUserLabel : "?")} size={40} />
                   <ActivityIndicator color={GUESSME_COLOR} />
                   <Text style={[styles.waitingTxt, isRtl && styles.rtl]}>
-                    {t.guessme.waitingForTargetLabel(targetParticipant?.username ?? "?")}
+                    {t.guessme.waitingForTargetLabel(targetParticipant?.username ?? (guessmeRound?.target_user_id === null ? t.party.deletedUserLabel : "?"))}
                   </Text>
                   {isHost && forceAdvanceReady && (
                     <View style={styles.forceAdvanceWrap}>
@@ -990,7 +1006,7 @@ export default function GuessmeScreen() {
                     submitterUsername={currentQuestion?.submitter?.username}
                   />
                   <Text style={[styles.predictTitleTxt, isRtl && styles.rtl]}>{t.guessme.predictTitle}</Text>
-                  <Text style={[styles.predictSubTxt, isRtl && styles.rtl]}>{t.guessme.predictSub(targetParticipant?.username ?? "?")}</Text>
+                  <Text style={[styles.predictSubTxt, isRtl && styles.rtl]}>{t.guessme.predictSub(targetParticipant?.username ?? (guessmeRound?.target_user_id === null ? t.party.deletedUserLabel : "?"))}</Text>
 
                   {!predictionSubmitted ? (
                     <>
@@ -1154,7 +1170,7 @@ export default function GuessmeScreen() {
                       { opacity: targetBannerAnim, transform: [{ scale: targetBannerAnim.interpolate({ inputRange: [0, 1], outputRange: [0.85, 1] }) }] },
                     ]}
                   >
-                    <Text style={styles.impostorBannerTitle}>{revealTargetParticipant?.username ?? "?"}</Text>
+                    <Text style={styles.impostorBannerTitle}>{revealTargetParticipant?.username ?? (revealInfo?.targetUserId === null ? t.party.deletedUserLabel : "?")}</Text>
                     <Text style={[styles.impostorBannerSub, { color: GUESSME_COLOR }]}>
                       {t.guessme.targetXpLabel(revealComputed.targetXp)}
                     </Text>
