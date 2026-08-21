@@ -32,7 +32,8 @@ import { flexRow } from "../lib/rtl";
 import { questions as questionsApi, answers as answersApi, auth, supabase } from "../lib/supabase";
 import type { Enums } from "../lib/database.types";
 import { useAuthStore, useProgressStore } from "../store";
-import { showAlert } from "../lib/alert";
+import { showAlert, confirmAlert } from "../lib/alert";
+import { maybeShowSignupNudge } from "../lib/signupNudge";
 import { SectionHeaderLine } from "./SectionHeaderLine";
 import { QuestionAttribution } from "./QuestionAttribution";
 
@@ -97,6 +98,7 @@ export function WeeklyArchive({ lang }: WeeklyArchiveProps) {
   const t = translations[lang];
   const isRtl = lang === "AR";
   const router = useRouter();
+  const currentUser = useAuthStore((s) => s.user);
 
   const [loading, setLoading] = useState(true);
   const [rows, setRows] = useState<ArchiveRow[]>([]);
@@ -135,8 +137,51 @@ export function WeeklyArchive({ lang }: WeeklyArchiveProps) {
     setCatchUpInput("");
   };
 
+  // Restores a held catch-up draft once the player has an account —
+  // reopens the same question's modal pre-filled, rather than
+  // auto-submitting, so they can review before tapping send again
+  // themselves. Waits for `rows` to have loaded (fetch effect above) so a
+  // draft isn't dropped just because it fired before the archive data
+  // was back; if the matching question isn't in `rows` even after that
+  // (aged out of the 7-day window while they were away), the draft is
+  // cleared anyway — there's no modal left to reopen it into.
+  useEffect(() => {
+    if (!currentUser || rows.length === 0) return;
+    const draft = useAuthStore.getState().pendingAnswerDraft;
+    if (!draft) return;
+    const match = rows.find((r) => r.question_id === draft.questionId);
+    if (match) {
+      setCatchUpTarget(match);
+      setCatchUpStyle(draft.style as StyleKey);
+      setCatchUpInput(draft.text);
+    }
+    useAuthStore.getState().setPendingAnswerDraft(null);
+  }, [currentUser, rows]);
+
+  // Same account requirement as the main daily flow (see
+  // app/(tabs)/index.tsx's submitAnswer) — this catch-up path calls the
+  // exact same answers.submit(), with room_id undefined, so it's the same
+  // room_id IS NULL branch daily_answers_require_account.sql now gates.
+  // A guest normally already saw maybeShowSignupNudge's earlier prompt
+  // (style chip tap / input focus below); this is the unauthenticated
+  // safety net for the rare case they reach send without triggering it.
   const handleCatchUpSubmit = async () => {
     if (!catchUpTarget || !catchUpStyle || !catchUpInput.trim() || catchUpSubmitting) return;
+    if (!currentUser) {
+      useAuthStore.getState().setPendingAnswerDraft({
+        questionId: catchUpTarget.question_id,
+        text: catchUpInput,
+        style: catchUpStyle,
+      });
+      confirmAlert({
+        title: t.home.answerRequiresAccountTitle,
+        message: t.home.answerRequiresAccountMsg,
+        confirmLabel: t.home.createAccountCta,
+        cancelLabel: t.notifications.prePromptLater,
+        onConfirm: () => router.push("/(tabs)/profile"),
+      });
+      return;
+    }
     setCatchUpSubmitting(true);
     try {
       const real = await answersApi.submit({
@@ -416,7 +461,10 @@ export function WeeklyArchive({ lang }: WeeklyArchiveProps) {
                       styles.styleChip,
                       catchUpStyle === s.key && { backgroundColor: StyleColors[s.key], borderColor: StyleColors[s.key] },
                     ]}
-                    onPress={() => setCatchUpStyle(s.key)}
+                    onPress={() => {
+                      setCatchUpStyle(s.key);
+                      maybeShowSignupNudge(t, "answer", () => router.push("/(tabs)/profile"));
+                    }}
                     activeOpacity={0.8}
                   >
                     <Text style={styles.styleChipEmoji}>{s.emoji}</Text>
@@ -431,6 +479,7 @@ export function WeeklyArchive({ lang }: WeeklyArchiveProps) {
                 style={[styles.modalInput, isRtl && styles.rtl]}
                 value={catchUpInput}
                 onChangeText={setCatchUpInput}
+                onFocus={() => maybeShowSignupNudge(t, "answer", () => router.push("/(tabs)/profile"))}
                 placeholder={t.home.placeholder}
                 placeholderTextColor={Colors.muted}
                 maxLength={80}

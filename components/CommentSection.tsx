@@ -15,22 +15,34 @@
 // (network error, etc).
 //
 // Reporting reuses ReportModal with kind="comment" (report_comment RPC,
-// not report_answer). Blocking calls users.block() directly — confirms
-// first (confirmAlert), then removes every comment by that user from this
-// section's local list immediately; the block also takes effect on future
+// not report_answer) — ReportModal itself gates guests out. Blocking calls
+// users.block() directly, gated the same way right here (see handleBlock):
+// a guest never reaches the confirm dialog, only the sign-up nudge.
+// Confirmed blocks remove every comment by that user from this section's
+// local list immediately; the block also takes effect on future
 // answer/feed fetches (see users.getBlockedIds() in lib/supabase.ts and
 // get_feed's redefinition in comments.sql), but this component has no way
 // to retroactively pull already-rendered ANSWER cards from other users off
 // screen — that's out of scope for a comment thread.
+//
+// Guests see the thread and can expand it like anyone else — reading stays
+// open. Only posting is gated, and it's gated visibly: the input row still
+// renders for a guest (readOnly is a different, unrelated flag — "this is
+// your own answer, you can't comment on it" — that one still hides the row
+// entirely), it just opens the sign-up nudge on tap instead of a keyboard.
+// A guest who never sees that commenting is possible has no reason to want
+// an account for it.
 
 import React, { useEffect, useState } from "react";
 import { View, Text, TextInput, TouchableOpacity, ActivityIndicator, StyleSheet } from "react-native";
+import { useRouter } from "expo-router";
 import { Colors, Spacing, Typography, BorderRadius } from "../constants/design";
 import { useLangStore, useAuthStore } from "../store";
 import { translations } from "../lib/i18n";
 import { flexRow } from "../lib/rtl";
 import { comments as commentsApi, users as usersApi, engagement as engagementApi, type CommentRow } from "../lib/supabase";
 import { confirmAlert, showAlert } from "../lib/alert";
+import { maybeShowSignupNudge } from "../lib/signupNudge";
 import { Avatar } from "./Avatar";
 import { ReportModal } from "./ReportModal";
 
@@ -67,6 +79,7 @@ export function CommentSection({ answerId, isRtl, onBlocked, startExpanded, read
   const { lang } = useLangStore();
   const t = translations[lang];
   const currentUser = useAuthStore((s) => s.user);
+  const router = useRouter();
 
   const [list, setList] = useState<CommentRow[]>([]);
   const [loading, setLoading] = useState(true);
@@ -130,6 +143,10 @@ export function CommentSection({ answerId, isRtl, onBlocked, startExpanded, read
 
   const handleBlock = (userId: string) => {
     setOpenMenuId(null);
+    if (!currentUser) {
+      maybeShowSignupNudge(t, "block", () => router.push("/(tabs)/profile"));
+      return;
+    }
     confirmAlert({
       title: t.comments.blockConfirmTitle,
       message: t.comments.blockConfirmMsg,
@@ -226,32 +243,46 @@ export function CommentSection({ answerId, isRtl, onBlocked, startExpanded, read
             })
           )}
 
-          {currentUser && !readOnly && (
-            <View style={[styles.inputRow, flexRow(isRtl)]}>
-              <TextInput
-                style={[styles.input, isRtl && styles.rtl]}
-                placeholder={t.comments.placeholder}
-                placeholderTextColor={Colors.muted}
-                value={input}
-                onChangeText={(v) => setInput(v.slice(0, MAX_LEN))}
-                maxLength={MAX_LEN}
-                multiline
-              />
-              <TouchableOpacity
-                style={[styles.postBtn, !input.trim() && styles.postBtnDisabled]}
-                onPress={handlePost}
-                activeOpacity={0.85}
-                disabled={!input.trim() || posting}
-              >
-                {posting
-                  ? <ActivityIndicator size="small" color="#fff" />
-                  : <Text style={styles.postBtnTxt}>{t.comments.postBtn}</Text>}
-              </TouchableOpacity>
-            </View>
-          )}
-          {currentUser && !readOnly && (
-            <Text style={styles.charCounter}>{t.comments.charCounter(input.length, MAX_LEN)}</Text>
-          )}
+          {!readOnly && (currentUser ? (
+            <>
+              <View style={[styles.inputRow, flexRow(isRtl)]}>
+                <TextInput
+                  style={[styles.input, isRtl && styles.rtl]}
+                  placeholder={t.comments.placeholder}
+                  placeholderTextColor={Colors.muted}
+                  value={input}
+                  onChangeText={(v) => setInput(v.slice(0, MAX_LEN))}
+                  maxLength={MAX_LEN}
+                  multiline
+                />
+                <TouchableOpacity
+                  style={[styles.postBtn, !input.trim() && styles.postBtnDisabled]}
+                  onPress={handlePost}
+                  activeOpacity={0.85}
+                  disabled={!input.trim() || posting}
+                >
+                  {posting
+                    ? <ActivityIndicator size="small" color="#fff" />
+                    : <Text style={styles.postBtnTxt}>{t.comments.postBtn}</Text>}
+                </TouchableOpacity>
+              </View>
+              <Text style={styles.charCounter}>{t.comments.charCounter(input.length, MAX_LEN)}</Text>
+            </>
+          ) : (
+            // Guest: the row still looks like a real input (so commenting
+            // is discoverable at all — see components/CommentSection.tsx
+            // header comment) but tapping it opens the sign-up nudge
+            // instead of focusing a keyboard.
+            <TouchableOpacity
+              style={[styles.inputRow, flexRow(isRtl)]}
+              activeOpacity={0.7}
+              onPress={() => maybeShowSignupNudge(t, "comment", () => router.push("/(tabs)/profile"))}
+            >
+              <View style={[styles.input, styles.guestInput]}>
+                <Text style={[styles.guestInputTxt, isRtl && styles.rtl]}>{t.comments.placeholder}</Text>
+              </View>
+            </TouchableOpacity>
+          ))}
         </View>
       )}
 
@@ -305,6 +336,9 @@ const styles = StyleSheet.create({
     paddingHorizontal: Spacing.sm, paddingVertical: 8, color: Colors.text,
     ...Typography.caption,
   },
+  guestInput: { justifyContent: "center" },
+  guestInputTxt: { ...Typography.caption, color: Colors.muted },
+
   postBtn: { backgroundColor: Colors.accent, borderRadius: BorderRadius.md, paddingHorizontal: 14, paddingVertical: 9 },
   postBtnDisabled: { opacity: 0.5 },
   postBtnTxt: { ...Typography.caption, color: "#fff", fontWeight: "800" },

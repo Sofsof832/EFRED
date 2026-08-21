@@ -1350,6 +1350,62 @@ serve(async (req: Request) => {
       });
     }
 
+    // ── END ROOM (host only) ────────────────────────────────
+    // The host's own "leave" (party.tsx's handleLeave) fires this before
+    // its local cleanup — previously that cleanup was 100% client-local
+    // (unsubscribe + clear local state), so ending a room server-side
+    // never happened at all: rooms.phase never changed, no Realtime event
+    // fired, and every other participant was left in the room
+    // indefinitely with no signal anything happened. phase='closed' is
+    // distinct from the natural 'ended' (a genuinely completed round) so
+    // the client can react with a plain "room closed" message instead of
+    // trying to reveal a round result that may not exist (see the new
+    // rooms_phase_check value in room_force_end.sql and party.tsx's
+    // room.phase === 'closed' effect).
+    case "end_room": {
+      const { room_id, host_token } = payload;
+
+      const { data: room } = await supabase
+        .from("rooms")
+        .select("host_id, phase, is_active")
+        .eq("id", room_id)
+        .single();
+
+      if (!room || !(await isRoomHost(supabase, room_id, room.host_id, user, host_token))) {
+        return new Response("Forbidden", { status: 403, headers: corsHeaders });
+      }
+      // Already terminal one way or another — nothing to do, and no error
+      // worth surfacing (the host is leaving either way).
+      if (!room.is_active || room.phase === "ended" || room.phase === "closed") {
+        return new Response(JSON.stringify({ room: null }), {
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+
+      const { data: updated, error } = await supabase
+        .from("rooms")
+        .update({
+          is_active: false,
+          phase: "closed",
+          sudden_death_deadline: null,
+          sudden_death_eligible_user_ids: null,
+        })
+        .eq("id", room_id)
+        .select()
+        .single();
+
+      if (error) {
+        return new Response(JSON.stringify({ error }), {
+          status: 500,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+
+      return new Response(JSON.stringify({ room: updated }), {
+        headers: { ...corsHeaders, "Content-Type": "application/json" },
+      });
+    }
+
     // ── CLOSE VOTING (host only) ───────────────────────────
     case "close_round": {
       const { room_id, host_token } = payload;

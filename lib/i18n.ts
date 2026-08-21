@@ -25,6 +25,10 @@ export interface Translations {
     submitAnswer: string;
     nearMiss: (n: number) => string;
     comboBadge: (n: number) => string;
+    // Generic ✕ close/dismiss accessibility label — currently just the
+    // "answer first" hint (home.answerFirstHintTitle/Msg), reused wherever
+    // else a dismissible ✕ needs one.
+    dismiss: string;
   };
   tabs: {
     heute: string;
@@ -89,6 +93,71 @@ export interface Translations {
     typeSuperlative: string;
     typeJudgment: string;
     typePerspective: string;
+    // Sell-focused prompt for guests, shown at first engagement with an
+    // answer — style pick or input focus, whichever comes first (see
+    // lib/signupNudge.ts) — once per app session. The same copy is reused
+    // as an unauthenticated safety-net fallback at submit time in case a
+    // guest reaches send without ever triggering the early prompt; that
+    // submit-time path still requires an account (answers_insert_own's
+    // RLS needs auth.uid() = user_id for room_id IS NULL rows — see
+    // daily_answers_require_account.sql; party-room answers are
+    // unaffected) and still preserves typed text via
+    // useAuthStore.pendingAnswerDraft. Question/styles stay visible to
+    // anyone regardless — this is a nudge, never a wall.
+    answerRequiresAccountTitle: string;
+    answerRequiresAccountMsg: string;
+    // Primary button on the prompt above — "account", not "profile", to
+    // match the copy's framing (what you get, not what's missing).
+    createAccountCta: string;
+    // "👀 See what others answered" — style-phase-only link (pre-timer)
+    // that lets anyone, guest or signed-in, peek at this question's real
+    // answers before writing their own (see peekAnswers, app/(tabs)/
+    // index.tsx). Viewing is fully open; voting still isn't — see the
+    // three keys below.
+    peekAnswersBtn: string;
+    // Dismissible hint shown above the answer list to a SIGNED-IN viewer
+    // who hasn't answered yet — never shown to guests (they get
+    // answerRequiresAccountTitle/Msg via the "vote" nudge reason instead
+    // the moment they tap a card). Dismiss is scoped to this one question
+    // (see dismissedHintFor) — answering it, or moving to the next
+    // question, is what actually makes it go away for good.
+    answerFirstHintTitle: string;
+    answerFirstHintMsg: string;
+    // "✍️ Antworten" — the way back from peeking to actually answering
+    // THIS question (handleAnswerNow). Shown in both the voting and
+    // results phases whenever hasAnsweredCurrent is false.
+    answerNowBtn: string;
+    // Short toast for a SIGNED-IN viewer who taps a vote card before
+    // answering — the guest equivalent is the "vote" reason on
+    // maybeShowSignupNudge (lib/signupNudge.ts), not this string.
+    voteRequiresAnswerMsg: string;
+    // Shown when "Nächste Frage" is tapped from an unanswered peek and
+    // today's one skip (handleSkipQuestion's "Überspringen") is already
+    // used — see handleNextDaily's guard. Advancing past an unanswered
+    // question now always costs that same daily skip, however it's
+    // reached, so this is the same cap's message.
+    skipLimitReachedMsg: string;
+    // Style-card sub-label on the daily (Heute) style picker — deliberately
+    // its own key, not shared with solo.tsx's t.solo.timer45 (same string
+    // shape, different screen): Solo's own ANSWER_TIME is unrelated and
+    // stays 45s, so reusing that key here would either misdescribe Solo's
+    // timer or misdescribe this one.
+    timer55: string;
+  };
+  // Same sell-not-block nudge as home.answerRequiresAccountTitle/Msg
+  // (lib/signupNudge.ts, t.home.createAccountCta as the button, once per
+  // session), reused for every other guest-blocked action — reacting,
+  // commenting, following, reporting/blocking — each with a one-line
+  // message naming what that action unlocks instead of the answer-specific
+  // copy. Report and block deliberately share reportTitle/reportMsg: both
+  // are moderation actions ("helping keep it clean").
+  signupNudge: {
+    conversationTitle: string;
+    conversationMsg: string;
+    followTitle: string;
+    followMsg: string;
+    reportTitle: string;
+    reportMsg: string;
   };
   progress: {
     xpGained: (n: number) => string;
@@ -194,6 +263,16 @@ export interface Translations {
     suddenDeathTitle: string;
     suddenDeathHint: string;
     suddenDeathWinner: (name: string) => string;
+    // Accessibility label for the Sudden Death overlay's close button
+    // (party.tsx) — a real, always-visible way out, separate from the
+    // header's own ✕ which that overlay visually covers.
+    leaveLabel: string;
+    // Shown to every OTHER participant when the host ends the room early
+    // (handleLeave -> end_room) — see room.phase === 'closed' handling.
+    // Distinct from a natural game-over ('ended'), which has its own
+    // scoreboard/reveal instead of this toast.
+    roomClosedTitle: string;
+    roomClosedMsg: string;
   };
   fanstage: {
     subLabel: string;
@@ -994,6 +1073,7 @@ export const translations: Record<Lang, Translations> = {
       submitAnswer:"Antwort senden",
       nearMiss:    (n) => `Nur ${n} Stimme${n === 1 ? "" : "n"} gefehlt! 😤`,
       comboBadge:  (n) => `🔥 ${n}x COMBO`,
+      dismiss: "Schließen",
     },
     tabs: {
       heute:  "Heute",
@@ -1044,6 +1124,24 @@ export const translations: Record<Lang, Translations> = {
       typeSuperlative:  "Superlativ",
       typeJudgment:     "Ist das okay?",
       typePerspective:  "Perspektive",
+      answerRequiresAccountTitle: "Speichere deinen Fortschritt",
+      answerRequiresAccountMsg:   "Speichere deine Antworten, sammle XP und Streak und lass deinen Begleiter wachsen. Erstelle ein Konto, um das freizuschalten — und sieh, wie alle anderen geantwortet haben.",
+      createAccountCta: "Konto erstellen",
+      peekAnswersBtn: "Antworten der Community ansehen",
+      answerFirstHintTitle: "Antworte zuerst — dann zählt deine Meinung",
+      answerFirstHintMsg:   "So bleibt deine eigene Antwort unvoreingenommen.",
+      answerNowBtn: "Antworten",
+      voteRequiresAnswerMsg: "Antworte zuerst, um abzustimmen.",
+      skipLimitReachedMsg: "Du hast dein tägliches Überspringen schon genutzt — beantworte diese Frage, um weiterzugehen.",
+      timer55: "55s Timer",
+    },
+    signupNudge: {
+      conversationTitle: "Sei Teil der Unterhaltung",
+      conversationMsg:   "Erstelle ein Konto, um auf Antworten zu reagieren und zu kommentieren.",
+      followTitle: "Bleib auf dem Laufenden",
+      followMsg:   "Erstelle ein Konto, um Spielern zu folgen und ihre Beiträge zu sehen.",
+      reportTitle: "Hilf mit, es sauber zu halten",
+      reportMsg:   "Erstelle ein Konto, um Inhalte zu melden oder zu blockieren, die gegen die Regeln verstoßen.",
     },
     progress: {
       xpGained:                (n) => `+${n} XP`,
@@ -1128,6 +1226,9 @@ export const translations: Record<Lang, Translations> = {
       suddenDeathTitle: "SUDDEN DEATH",
       suddenDeathHint:  "Erste Antwort gewinnt!",
       suddenDeathWinner:(name) => `${name} war am schnellsten!`,
+      leaveLabel: "Verlassen",
+      roomClosedTitle: "Raum geschlossen",
+      roomClosedMsg:   "Der Gastgeber hat das Spiel beendet.",
     },
     fanstage: {
       subLabel:        "Frage von Sara Talks",
@@ -1842,6 +1943,7 @@ export const translations: Record<Lang, Translations> = {
       submitAnswer:"إرسال الإجابة",
       nearMiss:    (n) => `نقصك ${n} صوت فقط! 😤`,
       comboBadge:  (n) => `🔥 ${n}x كومبو`,
+      dismiss: "إغلاق",
     },
     tabs: {
       heute:  "اليوم",
@@ -1892,6 +1994,24 @@ export const translations: Record<Lang, Translations> = {
       typeSuperlative:  "الأعظم",
       typeJudgment:     "عادي؟",
       typePerspective:  "منظور",
+      answerRequiresAccountTitle: "احفظ تقدمك",
+      answerRequiresAccountMsg:   "احفظ إجاباتك، اجمع نقاط الخبرة وتتابعك، ونمِّ رفيقك. أنشئ حسابًا لفتح كل ذلك — وشاهد كيف أجاب الجميع.",
+      createAccountCta: "إنشاء حساب",
+      peekAnswersBtn: "شاهد إجابات المجتمع",
+      answerFirstHintTitle: "أجب أولاً — عندها يُحتسب رأيك",
+      answerFirstHintMsg:   "بهذه الطريقة تبقى إجابتك غير متأثرة بآراء الآخرين.",
+      answerNowBtn: "أجب الآن",
+      voteRequiresAnswerMsg: "أجب أولاً حتى تتمكن من التصويت.",
+      skipLimitReachedMsg: "لقد استخدمت تخطي اليوم بالفعل — أجب عن هذا السؤال للمتابعة.",
+      timer55: "٥٥ ث",
+    },
+    signupNudge: {
+      conversationTitle: "انضم إلى النقاش",
+      conversationMsg:   "أنشئ حسابًا للتفاعل مع الإجابات والتعليق عليها.",
+      followTitle: "تابع من حولك",
+      followMsg:   "أنشئ حسابًا لمتابعة اللاعبين ورؤية ما ينشرونه.",
+      reportTitle: "ساعد في الحفاظ على النظافة",
+      reportMsg:   "أنشئ حسابًا للإبلاغ عن المحتوى المخالف للقواعد أو حظره.",
     },
     progress: {
       xpGained:                (n) => `+${n} نقطة خبرة`,
@@ -1976,6 +2096,9 @@ export const translations: Record<Lang, Translations> = {
       suddenDeathTitle: "الموت المفاجئ",
       suddenDeathHint:  "أول إجابة تفوز!",
       suddenDeathWinner:(name) => `${name} كان الأسرع!`,
+      leaveLabel: "مغادرة",
+      roomClosedTitle: "أُغلقت الغرفة",
+      roomClosedMsg:   "أنهى المضيف اللعبة.",
     },
     fanstage: {
       subLabel:        "سؤال من سارة توكس",
@@ -2690,6 +2813,7 @@ export const translations: Record<Lang, Translations> = {
       submitAnswer:"Submit answer",
       nearMiss:    (n) => `Missed by just ${n} vote${n === 1 ? "" : "s"}! 😤`,
       comboBadge:  (n) => `🔥 ${n}x COMBO`,
+      dismiss: "Dismiss",
     },
     tabs: {
       heute:  "Today",
@@ -2740,6 +2864,24 @@ export const translations: Record<Lang, Translations> = {
       typeSuperlative:  "Superlative",
       typeJudgment:     "Is That Okay?",
       typePerspective:  "Perspective",
+      answerRequiresAccountTitle: "Save your progress",
+      answerRequiresAccountMsg:   "Save your answers, earn XP and a streak, and grow your own companion. Create an account to unlock it — plus see how everyone else answered.",
+      createAccountCta: "Create account",
+      peekAnswersBtn: "See the community's answers",
+      answerFirstHintTitle: "Answer first — then your opinion counts",
+      answerFirstHintMsg:   "That way your own answer stays unbiased.",
+      answerNowBtn: "Answer now",
+      voteRequiresAnswerMsg: "Answer first to vote.",
+      skipLimitReachedMsg: "You've already used today's skip — answer this question to move on.",
+      timer55: "55s timer",
+    },
+    signupNudge: {
+      conversationTitle: "Join the conversation",
+      conversationMsg:   "Create an account to react and comment on answers.",
+      followTitle: "Keep up with people",
+      followMsg:   "Create an account to follow players and see what they post.",
+      reportTitle: "Help keep it clean",
+      reportMsg:   "Create an account to report or block content that breaks the rules.",
     },
     progress: {
       xpGained:                (n) => `+${n} XP`,
@@ -2824,6 +2966,9 @@ export const translations: Record<Lang, Translations> = {
       suddenDeathTitle: "SUDDEN DEATH",
       suddenDeathHint:  "First answer wins!",
       suddenDeathWinner:(name) => `${name} was fastest!`,
+      leaveLabel: "Leave",
+      roomClosedTitle: "Room closed",
+      roomClosedMsg:   "The host ended the game.",
     },
     fanstage: {
       subLabel:        "Question by Sara Talks",

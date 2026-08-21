@@ -2,9 +2,11 @@
 // Compact emoji reaction bar shown under an answer — Heute (voting +
 // results), Party (voting + scoreboard), and Feed cards all render one of
 // these per answer. Fixed 5-emoji set, no free text (moderation-safe —
-// see supabase/sql/reactions.sql). Guests (no session) can see counts but
-// can't react — toggle_reaction requires auth.uid(), so tapping is
-// disabled entirely rather than round-tripping to a call that will fail.
+// see supabase/sql/reactions.sql). Guests (no session) can see counts and
+// can still tap — toggle_reaction requires auth.uid(), so a guest tap
+// opens the sign-up nudge (lib/signupNudge.ts) instead of round-tripping
+// to a call that will fail. The pill stays tappable rather than disabled:
+// a control that just sits there with no explanation reads as broken.
 //
 // One reaction per user per answer (not one per emoji) — tapping a
 // different emoji than the one you already reacted with SWITCHES it
@@ -21,12 +23,15 @@
 import React, { useEffect, useRef, useState } from "react";
 import { View, Text, TouchableOpacity, Animated, StyleSheet } from "react-native";
 import * as Haptics from "expo-haptics";
+import { useRouter } from "expo-router";
 import { safeImpact } from "../lib/haptics";
 import { playSound } from "../lib/sound";
 import { Colors, Spacing, BorderRadius, Typography } from "../constants/design";
 import { reactions as reactionsApi, engagement as engagementApi } from "../lib/supabase";
 import { flexRow } from "../lib/rtl";
-import { useAuthStore } from "../store";
+import { useAuthStore, useLangStore } from "../store";
+import { translations } from "../lib/i18n";
+import { maybeShowSignupNudge } from "../lib/signupNudge";
 
 export const REACTION_EMOJIS = ["😂", "🔥", "💯", "🥺", "👏"] as const;
 
@@ -42,6 +47,9 @@ interface ReactionBarProps {
 
 export function ReactionBar({ answerId, isRtl, isOwn }: ReactionBarProps) {
   const currentUser = useAuthStore((s) => s.user);
+  const { lang } = useLangStore();
+  const t = translations[lang];
+  const router = useRouter();
   const [counts, setCounts] = useState<Record<string, number>>({});
   // The one emoji the current user has reacted with on this answer, or
   // null — never a per-emoji map, since the DB now guarantees at most one
@@ -73,7 +81,10 @@ export function ReactionBar({ answerId, isRtl, isOwn }: ReactionBarProps) {
   }, [answerId]);
 
   const handleTap = async (emoji: string) => {
-    if (!currentUser) return;
+    if (!currentUser) {
+      maybeShowSignupNudge(t, "react", () => router.push("/(tabs)/profile"));
+      return;
+    }
     safeImpact(Haptics.ImpactFeedbackStyle.Light);
     playSound("reaction");
 
@@ -134,7 +145,6 @@ export function ReactionBar({ answerId, isRtl, isOwn }: ReactionBarProps) {
             style={[styles.pill, isReacted && styles.pillOn]}
             onPress={() => handleTap(emoji)}
             activeOpacity={0.7}
-            disabled={!currentUser}
           >
             <Animated.Text style={[styles.emoji, { transform: [{ scale: scaleAnims[emoji] }] }]}>
               {emoji}

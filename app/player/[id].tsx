@@ -6,6 +6,7 @@ import { Colors, Spacing, Typography, BorderRadius, StyleColors, type StyleKey }
 import { auth, answers as answersApi, social } from "../../lib/supabase";
 import { useLangStore, useAuthStore } from "../../store";
 import { translations } from "../../lib/i18n";
+import { toggleFollow } from "../../lib/follow";
 import { flexRow } from "../../lib/rtl";
 import { Avatar } from "../../components/Avatar";
 import { CommentSection } from "../../components/CommentSection";
@@ -161,22 +162,23 @@ export default function PlayerProfileScreen() {
     }
   };
 
-  const handleToggleFollow = async () => {
+  const handleToggleFollow = () => {
     if (!id || followBusy) return;
-    const next = !isFollowingUser;
-    setFollowBusy(true);
-    setIsFollowingUser(next);
-    setFollowerCount((c) => Math.max(0, c + (next ? 1 : -1)));
-    try {
-      if (next) await social.followUser(id);
-      else await social.unfollowUser(id);
-    } catch {
-      // Roll back the optimistic update on failure.
-      setIsFollowingUser(!next);
-      setFollowerCount((c) => Math.max(0, c + (next ? -1 : 1)));
-    } finally {
-      setFollowBusy(false);
-    }
+    toggleFollow({
+      userId: id,
+      currentlyFollowing: isFollowingUser,
+      t,
+      onSignupPrompt: () => router.push("/(tabs)/profile"),
+      applyOptimistic: (next) => {
+        setIsFollowingUser(next);
+        setFollowerCount((c) => Math.max(0, c + (next ? 1 : -1)));
+      },
+      rollback: (appliedNext) => {
+        setIsFollowingUser(!appliedNext);
+        setFollowerCount((c) => Math.max(0, c + (appliedNext ? -1 : 1)));
+      },
+      setBusy: setFollowBusy,
+    });
   };
 
   if (loading) {

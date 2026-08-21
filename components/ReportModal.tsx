@@ -13,15 +13,22 @@
 // Auto-dismisses ~1.2s after showing the thank-you state so the reporter
 // doesn't have to tap anything extra; tapping the overlay or Cancel closes
 // it immediately at any earlier stage.
+//
+// Guests: every host screen still opens this the same way regardless of
+// auth state (no per-screen check needed), but the form itself never
+// actually renders for one — see the auth guard right below the props,
+// which swaps in the sign-up nudge instead.
 
 import React, { useEffect, useState } from "react";
 import { View, Text, TouchableOpacity, TextInput, Modal, ActivityIndicator, StyleSheet } from "react-native";
+import { useRouter } from "expo-router";
 import { Colors, Spacing, Typography, BorderRadius } from "../constants/design";
-import { useLangStore } from "../store";
+import { useLangStore, useAuthStore } from "../store";
 import { translations } from "../lib/i18n";
 import { flexRow } from "../lib/rtl";
 import { reports as reportsApi, comments as commentsApi, type ReportReason } from "../lib/supabase";
 import { showAlert } from "../lib/alert";
+import { maybeShowSignupNudge } from "../lib/signupNudge";
 
 const REASONS: ReportReason[] = ["spam", "offensive", "harassment", "inappropriate", "other"];
 const THANKS_DISPLAY_MS = 1200;
@@ -45,11 +52,29 @@ export function ReportModal({ visible, answerId, onClose, onReported, kind = "an
   const { lang } = useLangStore();
   const t = translations[lang];
   const isRtl = lang === "AR";
+  const currentUser = useAuthStore((s) => s.user);
+  const router = useRouter();
 
   const [reason, setReason] = useState<ReportReason>("spam");
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
   const [thanks, setThanks] = useState(false);
+
+  // Guests never see the report form — report_answer/report_comment both
+  // require auth.uid() server-side (raise if null, and aren't even granted
+  // to the anon role — supabase/sql/reports.sql, comments.sql), so a
+  // guest's submit would only ever fail. Guarding the Modal's own
+  // `visible` prop below (not just this effect) means it never actually
+  // opens for a guest — no fade-in-then-vanish flash — this effect just
+  // resets the host screen's `reportingId`-style state and shows the
+  // sign-up nudge instead.
+  useEffect(() => {
+    if (visible && !currentUser) {
+      onClose();
+      maybeShowSignupNudge(t, "report", () => router.push("/(tabs)/profile"));
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [visible, currentUser]);
 
   // Fresh state every time a new answer is opened for reporting — never
   // carries the previous answer's picked reason/note/thanks state into
@@ -87,7 +112,7 @@ export function ReportModal({ visible, answerId, onClose, onReported, kind = "an
   };
 
   return (
-    <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
+    <Modal visible={visible && !!currentUser} transparent animationType="fade" onRequestClose={onClose}>
       <TouchableOpacity style={styles.overlay} activeOpacity={1} onPress={thanks ? undefined : onClose}>
         <TouchableOpacity style={styles.card} activeOpacity={1} onPress={() => {}}>
           {thanks ? (

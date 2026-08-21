@@ -6,6 +6,7 @@ import { Colors, Spacing, Typography, BorderRadius } from "../constants/design";
 import { social } from "../lib/supabase";
 import { useLangStore, useAuthStore } from "../store";
 import { translations } from "../lib/i18n";
+import { toggleFollow } from "../lib/follow";
 import { flexRow } from "../lib/rtl";
 import { Avatar } from "../components/Avatar";
 
@@ -58,27 +59,26 @@ export default function SearchScreen() {
     return () => { if (debounceRef.current) clearTimeout(debounceRef.current); };
   }, [query, currentUser?.id]);
 
-  const handleToggleFollow = async (userId: string) => {
+  const handleToggleFollow = (userId: string) => {
     if (busyId) return;
     const isFollowing = followingIds.has(userId);
-    setBusyId(userId);
-    setFollowingIds((prev) => {
-      const next = new Set(prev);
-      if (isFollowing) next.delete(userId); else next.add(userId);
-      return next;
+    toggleFollow({
+      userId,
+      currentlyFollowing: isFollowing,
+      t,
+      onSignupPrompt: () => router.push("/(tabs)/profile"),
+      applyOptimistic: (next) => setFollowingIds((prev) => {
+        const s = new Set(prev);
+        if (next) s.add(userId); else s.delete(userId);
+        return s;
+      }),
+      rollback: (appliedNext) => setFollowingIds((prev) => {
+        const s = new Set(prev);
+        if (appliedNext) s.delete(userId); else s.add(userId);
+        return s;
+      }),
+      setBusy: (busy) => setBusyId(busy ? userId : null),
     });
-    try {
-      if (isFollowing) await social.unfollowUser(userId);
-      else await social.followUser(userId);
-    } catch {
-      setFollowingIds((prev) => {
-        const next = new Set(prev);
-        if (isFollowing) next.add(userId); else next.delete(userId);
-        return next;
-      });
-    } finally {
-      setBusyId(null);
-    }
   };
 
   return (

@@ -89,7 +89,11 @@ export interface Room {
   // tie/sudden-death follow-up, or whosaidit's/impostor's advance_round)
   // has run. Host-driven only (see rooms.startGame / rooms.closeRound /
   // rooms.resolveTie / rooms.startSuddenDeath in lib/supabase.ts).
-  phase: "lobby" | "playing" | "scoring" | "tie_pending" | "sudden_death" | "guessing" | "accusing" | "predicting" | "judging" | "ended";
+  // 'closed' — new, host force-ended the room early via room-actions'
+  // end_room (supabase/sql/room_force_end.sql), distinct from a
+  // genuinely completed round's 'ended' — see party.tsx's room.phase ===
+  // 'closed' effect for why those two need different client handling.
+  phase: "lobby" | "playing" | "scoring" | "tie_pending" | "sudden_death" | "guessing" | "accusing" | "predicting" | "judging" | "ended" | "closed";
   // Only set while phase === 'sudden_death' — the 15s blitz deadline,
   // as a real timestamp column (not a bare realtime broadcast) so a
   // late-joining or reconnecting client computes the same countdown.
@@ -182,6 +186,31 @@ interface AuthState {
   // (Today screen) — persisted so the same question can't be answered
   // twice, even across app restarts / different sessions.
   answeredQuestionIds: string[];
+  // A guest's typed-but-unsent daily/catch-up answer, held across the
+  // "create a profile to answer" prompt (see app/(tabs)/index.tsx's
+  // submitAnswer and components/WeeklyArchive.tsx's handleCatchUpSubmit —
+  // daily_answers_require_account.sql requires an account for room_id IS
+  // NULL answers now). Persisted (not just component state) so it
+  // survives the navigation to Profile and, on native, the app being
+  // backgrounded while they check email for a confirmation link. Keyed by
+  // questionId so the consuming screen only restores it into the matching
+  // question, never a stale draft for a different day. One slot only —
+  // starting a second draft (e.g. abandoning this prompt and opening a
+  // different catch-up question) silently replaces it, matching "you can
+  // only be composing one held answer at a time."
+  pendingAnswerDraft: { questionId: string; text: string; style: string } | null;
+  setPendingAnswerDraft: (draft: { questionId: string; text: string; style: string } | null) => void;
+  // Gates the sell-focused "create an account" nudge (lib/signupNudge.ts)
+  // to once per app session, across every trigger — answering, reacting,
+  // commenting, following, reporting/blocking. Whichever a guest touches
+  // first shows the (action-specific) prompt; every other trigger for the
+  // rest of the session is a no-op, so browsing and tapping around never
+  // stacks up repeat prompts. Deliberately left out of partialize below so
+  // it resets on cold launch instead of persisting forever; a returning
+  // guest who dismissed it yesterday should see it again today, just not
+  // on every tap within the same session.
+  hasShownSignupNudge: boolean;
+  setHasShownSignupNudge: (v: boolean) => void;
   setUser: (user: User | null) => void;
   setLoading: (loading: boolean) => void;
   updateXP: (xp: number, level: number) => void;
@@ -236,6 +265,10 @@ export const useAuthStore = create<AuthState>()(
       answerHistory: [],
       answeredQuestionIds: [],
       pendingAnswersReset: false,
+      pendingAnswerDraft: null,
+      setPendingAnswerDraft: (pendingAnswerDraft) => set({ pendingAnswerDraft }),
+      hasShownSignupNudge: false,
+      setHasShownSignupNudge: (hasShownSignupNudge) => set({ hasShownSignupNudge }),
       setUser: (user) => set({ user }),
       setLoading: (isLoading) => set({ isLoading }),
       updateXP: (xp, level) =>
@@ -270,7 +303,7 @@ export const useAuthStore = create<AuthState>()(
         })),
       setPendingAnswersReset: (pendingAnswersReset) => set({ pendingAnswersReset }),
       resetAuth: () => {
-        set({ user: null, answerHistory: [], answeredQuestionIds: [] });
+        set({ user: null, answerHistory: [], answeredQuestionIds: [], pendingAnswerDraft: null });
         useProgressStore.getState().reset();
       },
     }),
@@ -281,6 +314,7 @@ export const useAuthStore = create<AuthState>()(
         user: state.user,
         answerHistory: state.answerHistory,
         answeredQuestionIds: state.answeredQuestionIds,
+        pendingAnswerDraft: state.pendingAnswerDraft,
       }),
       onRehydrateStorage: () => (state) => {
         state?.setHasHydrated(true);

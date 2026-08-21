@@ -112,9 +112,13 @@ export const auth = {
 
   // Fixed-amount XP events, resolved and credited entirely server-side
   // (auth.uid() — never a client-supplied user id or amount; see
-  // supabase/sql/security_fix_xp_votes.sql for award_xp_event).
-  awardXP: async (eventType: "answer" | "vote" | "win" | "archive_answer") => {
-    const { error } = await supabase.rpc("award_xp_event", { event_type: eventType });
+  // supabase/sql/award_xp_event_consolidated.sql for award_xp_event).
+  // answerId is required for "vote" — the RPC now verifies a matching
+  // public.votes row exists for (caller, answerId) before awarding
+  // anything, closing the gap where 'vote' XP could be claimed with no
+  // vote ever cast. Unused for the other event types.
+  awardXP: async (eventType: "answer" | "vote" | "win" | "archive_answer", answerId?: string) => {
+    const { error } = await supabase.rpc("award_xp_event", { event_type: eventType, p_answer_id: answerId ?? null });
     if (error) throw error;
   },
 
@@ -422,10 +426,26 @@ export const questions = {
 // ── ANSWERS ──────────────────────────────────────────────────
 
 export const answers = {
-  // Guests (no session) submit with user_id null — the RLS policy
-  // explicitly allows that; only a mismatched non-null user_id is blocked
-  // (see supabase/sql/guest_answers_fix.sql — the live policy had drifted
-  // from this and silently rejected every guest insert until that ran).
+  // Guests (no session) may still submit with user_id null, but ONLY when
+  // room_id is set (party rooms) — see daily_answers_require_account.sql.
+  // For room_id null (daily/solo, including WeeklyArchive's catch-up),
+  // answers_insert_own now requires auth.uid() = user_id; an unauthenticated
+  // call here fails at the RLS layer, and both call sites gate on
+  // currentUser before ever reaching this function so that failure isn't
+  // meant to be hit in practice (app/(tabs)/index.tsx's submitAnswer,
+  // components/WeeklyArchive.tsx's handleCatchUpSubmit).
+  //
+  // Consequence for reading old rows: room_id IS NULL AND user_id IS NULL
+  // used to be ambiguous between "guest played solo" and "the answering
+  // account was later deleted" (see account_deletion_fk_hardening.sql's
+  // SET NULL on answers.user_id) — a real gap, since answers has no
+  // guest_name-equivalent enforced the way room_participants/rooms do.
+  // Going forward, only "deleted account" is possible for a NEW row in
+  // that shape — a guest can no longer produce it. This does NOT
+  // retroactively disambiguate rows from before daily_answers_require_
+  // account.sql shipped (4 confirmed guest rows at the time it landed);
+  // any display site keying off this signal must account for that if it
+  // ever needs to distinguish rows older than that migration.
   submit: async (params: {
     question_id: string;
     text: string;
@@ -938,6 +958,31 @@ export const rooms = {
     if (!res.ok) {
       const err = await res.json().catch(() => ({}));
       throw new Error(err.error ?? "Failed to skip question");
+    }
+    return (await res.json()).room;
+  },
+
+  // Host-only: marks the room phase='closed'/is_active=false server-side
+  // (supabase/functions/room-actions/index.ts's end_room) so every other
+  // participant's `rooms` UPDATE Realtime subscription actually notices
+  // the host left — see party.tsx's handleLeave (the caller, fire-and-
+  // forget) and its room.phase === 'closed' effect (every other client's
+  // reaction).
+  endRoom: async (room_id: string, hostToken?: string) => {
+    const session = await supabase.auth.getSession();
+    const token = session.data.session?.access_token ?? SUPABASE_ANON_KEY;
+
+    const res = await fetch(`${SUPABASE_URL}/functions/v1/room-actions`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ action: "end_room", payload: { room_id, host_token: hostToken } }),
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.error ?? "Failed to end room");
     }
     return (await res.json()).room;
   },

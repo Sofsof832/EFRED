@@ -594,6 +594,23 @@ export default function PartyScreen() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [room?.round_number, room?.phase, isHost]);
 
+  // ── Host force-ended the room (handleLeave above, via room-actions'
+  // end_room) — every OTHER participant gets a plain message and is sent
+  // straight back to the party entry screen. Deliberately separate from
+  // the justEnded branch above: that one assumes a genuinely completed
+  // round exists to reveal (applyRoundEnd fetches real answers/votes) — a
+  // forced early close usually has none of that, mid-round, and trying to
+  // reveal it would be broken or empty. The host's own client never runs
+  // this: leaveRoom() (called synchronously inside handleLeave, before
+  // endRoom's fire-and-forget request could possibly resolve) unsubscribes
+  // the realtime channel before any echo of its own write could arrive.
+  useEffect(() => {
+    if (room?.phase !== "closed") return;
+    showAlert(t.party.roomClosedTitle, t.party.roomClosedMsg);
+    handleLeave();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [room?.phase]);
+
   // ── Non-host: leave the scoreboard once the host's "Continue" tap lands
   // — see room.round_advanced_at (Room type) and signalRoundAdvance above
   // for why this is a real DB column, not a bare broadcast. The host
@@ -1388,6 +1405,20 @@ export default function PartyScreen() {
   };
 
   const handleLeave = () => {
+    // Host leaving ends the room for everyone, not just this client — see
+    // room-actions/index.ts's end_room. Every host-only action (advancing
+    // a round, resolving a tie, sudden death's fallback, skipping a
+    // question) already made the room unusable for whoever's left the
+    // moment the host walked away; this just makes that visible to them
+    // instead of leaving them waiting on a room nothing can ever move
+    // again. Fire-and-forget: this client's own screen leaves immediately
+    // either way (leaveRoom() below unsubscribes before any echo of this
+    // could arrive), and if the call fails the room is simply abandoned
+    // silently, same as the old fully-local-only behavior — never worse.
+    const currentRoom = useRoomStore.getState().room;
+    if (isHost && currentRoom) {
+      roomsApi.endRoom(currentRoom.id, hostToken ?? undefined).catch(() => {});
+    }
     stopTimer();
     stopReveal();
     setRevealStage("done");
@@ -2413,8 +2444,30 @@ export default function PartyScreen() {
       {room?.phase === "sudden_death" && (
         <View style={styles.suddenDeathOverlay} pointerEvents="box-none">
           <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFillObject, styles.suddenDeathPulse, { opacity: suddenDeathFlickerAnim }]} />
+
+          {/* This overlay is position:absolute + zIndex:60 with a near-opaque
+              background — it visually paints over the header's own "✕"
+              (handleLeave), which is still technically underneath and still
+              gets touches (the overlay's own pointerEvents is "box-none"),
+              but nobody can SEE it's there. A tied player who isn't the
+              host and doesn't want to type had no visible way out at all.
+              This is a real, separate close button, always shown regardless
+              of host/eligibility. */}
+          <TouchableOpacity
+            style={styles.suddenDeathCloseBtn}
+            onPress={handleLeave}
+            activeOpacity={0.7}
+            accessibilityLabel={t.party.leaveLabel}
+          >
+            <Text style={styles.suddenDeathCloseTxt}>✕</Text>
+          </TouchableOpacity>
+
           <View style={styles.suddenDeathContent} pointerEvents="box-none">
             <Text style={styles.suddenDeathTitle}>{t.party.suddenDeathTitle}</Text>
+            {/* Sudden Death replays the SAME question as the tied round
+                (see handleSubmitSuddenDeath's room.question_id!) — questionText
+                is already correct here, just never rendered before. */}
+            <Text style={[styles.suddenDeathQuestion, isRtl && styles.rtl]}>{questionText}</Text>
             <Text style={styles.suddenDeathCountdown}>{suddenDeathSecondsLeft}</Text>
             <Text style={[styles.suddenDeathHint, isRtl && styles.rtl]}>{t.party.suddenDeathHint}</Text>
 
@@ -2742,8 +2795,20 @@ const styles = StyleSheet.create({
     justifyContent: "center", alignItems: "center", zIndex: 60,
   },
   suddenDeathPulse: { backgroundColor: Colors.red },
+  // Always visible regardless of RTL — a corner close button, same
+  // physical position either way, same idiom as most modal ✕ buttons.
+  suddenDeathCloseBtn: {
+    position: "absolute", top: 16, right: 16, zIndex: 61,
+    backgroundColor: "rgba(255,255,255,0.15)",
+    borderRadius: BorderRadius.full,
+    width: 36, height: 36,
+    justifyContent: "center", alignItems: "center",
+    borderWidth: 1, borderColor: "rgba(255,255,255,0.3)",
+  },
+  suddenDeathCloseTxt: { fontSize: 18, fontWeight: "800", color: "#fff" },
   suddenDeathContent: { alignItems: "center", paddingHorizontal: Spacing.xl, gap: Spacing.sm, width: "100%" },
   suddenDeathTitle: { fontSize: 26, fontWeight: "900", color: "#fff", letterSpacing: 2 },
+  suddenDeathQuestion: { ...Typography.body, color: "#fff", fontWeight: "600", textAlign: "center" },
   suddenDeathCountdown: { fontSize: 110, fontWeight: "900", color: "#fff", lineHeight: 118 },
   suddenDeathHint: { ...Typography.body, color: "rgba(255,255,255,0.85)", fontWeight: "700", marginBottom: Spacing.md },
   suddenDeathInputWrap: { width: "100%", gap: Spacing.sm },
