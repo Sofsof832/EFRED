@@ -33,7 +33,11 @@ import { useAuthStore, useLangStore } from "../store";
 import { translations } from "../lib/i18n";
 import { maybeShowSignupNudge } from "../lib/signupNudge";
 
-export const REACTION_EMOJIS = ["😂", "🔥", "💯", "🥺", "👏"] as const;
+// One per companion style — 😂 funny, 🔥 brave, 💯 honest, 🤝 empathy (see
+// STYLE_TO_COMPANION in lib/companions.ts and get_style_counts's emoji
+// mapping in reaction_companion_migration.sql). Was a 5-emoji set
+// (🥺/👏 had no companion mapping) before that migration.
+export const REACTION_EMOJIS = ["😂", "🔥", "💯", "🤝"] as const;
 
 interface ReactionBarProps {
   answerId: string;

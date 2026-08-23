@@ -1124,7 +1124,17 @@ export default function HomeScreen() {
       const real = await answersApi.submit({
         question_id: questionId,
         text: localAnswer.text,
-        style: localAnswer.style,
+        // Saved as null going forward — companions are now driven by
+        // received reactions (get_style_counts), not self-picked style.
+        // localAnswer.style still drives the on-screen picker/badge; only
+        // what's persisted on the answers row changes. Side effect:
+        // on_answer_inserted now fires with new.style = null, so
+        // daily_stats keeps incrementing total_answers but stops growing
+        // its four per-style buckets — WorldEmotionBar (Phase 2) will
+        // show an increasingly stale breakdown until it's repointed at
+        // reactions. statsApi.recordStyle below is unaffected: it only
+        // ever runs in the catch fallback, when this insert fails.
+        style: null,
         language: lang.toLowerCase() as Enums<"language_code">,
       });
       submittedAnswerId.current = real.id;

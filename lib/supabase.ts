@@ -467,7 +467,12 @@ export const answers = {
   submit: async (params: {
     question_id: string;
     text: string;
-    style: Enums<"answer_style">;
+    // Nullable so the daily flow (app/(tabs)/index.tsx) can save style =
+    // null now that companions read from received reactions instead of
+    // self-selected style (reaction_companion_migration.sql) — every
+    // other caller (Party, Solo, Whosaidit, Impostor, Guessme) keeps
+    // passing a real style value untouched.
+    style: Enums<"answer_style"> | null;
     language: Enums<"language_code">;
     room_id?: string;
     guest_name?: string;
