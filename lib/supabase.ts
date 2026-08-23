@@ -77,6 +77,24 @@ export const auth = {
 
   signOut: () => supabase.auth.signOut(),
 
+  // Self-service "Passwort vergessen" — Supabase Auth sends the reset
+  // email and handles the token itself, nothing custom here. redirectTo
+  // must be the deep link the app registers for incoming recovery links
+  // (see lib/deepLinks.ts / app/reset-password.tsx) and must also be
+  // registered in Supabase Dashboard's Redirect URLs allow-list.
+  requestPasswordReset: async (email: string, redirectTo: string) => {
+    const { error } = await supabase.auth.resetPasswordForEmail(email, { redirectTo });
+    if (error) throw error;
+  },
+
+  // Sets a new password on the currently active session — used by
+  // app/reset-password.tsx once it's established a recovery session from
+  // the incoming deep link's tokens.
+  updatePassword: async (password: string) => {
+    const { error } = await supabase.auth.updateUser({ password });
+    if (error) throw error;
+  },
+
   getUser: async () => {
     const { data: { user } } = await supabase.auth.getUser();
     if (!user) return null;
@@ -1933,6 +1951,48 @@ export const admin = {
   deleteUserAnswersDB: async (targetUserId: string) => {
     const { error } = await supabase.rpc("admin_delete_user_answers", { target_user_id: targetUserId });
     if (error) throw error;
+  },
+
+  // Admin-triggered password reset — resends the same Supabase Auth
+  // recovery email the self-service flow sends, but for a user the admin
+  // picked. Can't be a plain RPC: auth.users.email is never exposed to the
+  // public schema (see supabase/sql/admin_setup.sql), and only the
+  // Admin API (service-role only) can resolve a user id to their email.
+  // Goes through the admin-reset-password Edge Function, which
+  // independently re-checks admin_flags server-side — never trust the
+  // client for that. "lookup" only resolves the email (for the "An
+  // {email} senden?" confirm dialog); "send" re-resolves it and actually
+  // triggers the email — see supabase/functions/admin-reset-password/index.ts.
+  resetPasswordLookup: async (userId: string): Promise<string> => {
+    const { data: { session } } = await supabase.auth.getSession();
+    const token = session?.access_token;
+    if (!token) throw new Error("Not authenticated");
+    const res = await fetch(`${SUPABASE_URL}/functions/v1/admin-reset-password`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ userId, action: "lookup" }),
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(body.error ?? "Failed to look up email");
+    return body.email as string;
+  },
+
+  // No redirectTo param here on purpose — the Edge Function owns that URL
+  // itself (see lib/deepLinks.ts's header comment for why a client-supplied
+  // value, computed on whatever device/platform the admin happens to be
+  // using, can't be trusted to be the mobile deep link).
+  resetPasswordSend: async (userId: string): Promise<string> => {
+    const { data: { session } } = await supabase.auth.getSession();
+    const token = session?.access_token;
+    if (!token) throw new Error("Not authenticated");
+    const res = await fetch(`${SUPABASE_URL}/functions/v1/admin-reset-password`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ userId, action: "send" }),
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(body.error ?? "Failed to send reset email");
+    return body.email as string;
   },
 
   // "Meine Antworten löschen" — always the CALLING admin's own account

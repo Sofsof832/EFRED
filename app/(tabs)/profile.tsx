@@ -30,6 +30,7 @@ import { rankForLevel } from "../../lib/ranks";
 import { xpForLevel } from "../../lib/leveling";
 import { useOwnCompanion } from "../../lib/useOwnCompanion";
 import { showAlert } from "../../lib/alert";
+import { RESET_PASSWORD_REDIRECT_URL } from "../../lib/deepLinks";
 import { ReactionBar } from "../../components/ReactionBar";
 import { CommentSection } from "../../components/CommentSection";
 
@@ -54,7 +55,7 @@ const XP_STAT_COLOR = Colors.accent;
 const STREAK_STAT_COLOR = Colors.amber;
 
 // ── Types ──────────────────────────────────────────────────────
-type Phase    = "loading" | "auth" | "confirm" | "profile";
+type Phase    = "loading" | "auth" | "confirm" | "forgotPassword" | "forgotSent" | "profile";
 type AuthMode = "login"   | "signup";
 
 interface UserProfile {
@@ -353,6 +354,26 @@ export default function ProfileScreen() {
     setPhase("auth");
   };
 
+  // ── Self-service password reset ────────────────────────────
+  // resetPasswordForEmail is Supabase Auth's own endpoint — it sends the
+  // email and generates/validates the token itself, nothing custom here.
+  // redirectTo points at this app's own deep link (lib/deepLinks.ts); the
+  // link lands on app/reset-password.tsx, which does the actual token
+  // handoff into a recovery session.
+  const handleForgotPassword = async () => {
+    if (!email.trim()) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await auth.requestPasswordReset(email.trim(), RESET_PASSWORD_REDIRECT_URL);
+      setPhase("forgotSent");
+    } catch (e: any) {
+      setError(e?.message ?? t.profile.forgotFailedMsg);
+    } finally {
+      setBusy(false);
+    }
+  };
+
   // ── Avatar upload ────────────────────────────────────────────
   // Downscaled before upload — the picker's own `quality: 0.7` only
   // compresses, it doesn't touch pixel dimensions, so a straight-from-camera
@@ -464,6 +485,103 @@ export default function ProfileScreen() {
     );
   }
 
+  // ── Render: forgotPassword ────────────────────────────────
+  if (phase === "forgotPassword") {
+    return (
+      <KeyboardAvoidingView style={styles.root} behavior={Platform.OS === "ios" ? "padding" : "height"}>
+        <ScrollView
+          contentContainerStyle={[styles.authContent, { paddingTop: insets.top + 24 }]}
+          showsVerticalScrollIndicator={false}
+          keyboardShouldPersistTaps="handled"
+        >
+          <View style={styles.authHeader}>
+            <View style={styles.logoCircle}>
+              <Text style={styles.logoEmoji}>🔑</Text>
+            </View>
+            <Text style={styles.logoTitle}>{t.profile.forgotTitle}</Text>
+            <Text style={[styles.logoSub, isRtl && styles.rtl]}>{t.profile.forgotSubtitle}</Text>
+          </View>
+
+          <View style={styles.formCard}>
+            <View style={styles.fieldWrap}>
+              <Text style={styles.fieldLabel}>{t.profile.emailLabel}</Text>
+              <TextInput
+                style={[styles.fieldInput, isRtl && styles.rtl]}
+                placeholder={t.profile.emailPlaceholder}
+                placeholderTextColor={Colors.muted}
+                value={email}
+                onChangeText={setEmail}
+                autoCapitalize="none"
+                keyboardType="email-address"
+                autoCorrect={false}
+              />
+            </View>
+
+            {error && (
+              <View style={styles.errorBox}>
+                <Text style={styles.errorTxt}>{error}</Text>
+              </View>
+            )}
+
+            <TouchableOpacity
+              style={[styles.submitBtn, (!email.trim() || busy) && styles.submitBtnOff]}
+              onPress={handleForgotPassword}
+              disabled={!email.trim() || busy}
+              activeOpacity={0.85}
+            >
+              {busy
+                ? <ActivityIndicator size="small" color="#fff" />
+                : <Text style={styles.submitTxt}>{t.profile.forgotSubmitBtn}</Text>
+              }
+            </TouchableOpacity>
+          </View>
+
+          <TouchableOpacity style={styles.backBtn} onPress={handleBackToLogin} activeOpacity={0.85}>
+            <Text style={styles.backTxt}>{t.profile.backToLogin}</Text>
+          </TouchableOpacity>
+        </ScrollView>
+      </KeyboardAvoidingView>
+    );
+  }
+
+  // ── Render: forgotSent ────────────────────────────────────
+  if (phase === "forgotSent") {
+    return (
+      <View style={[styles.root, styles.confirmRoot]}>
+        {/* Lang selector */}
+        <View style={[styles.confirmLangRow, flexRow(isRtl), { paddingTop: insets.top + 16 }]}>
+          {LANGS.map((l) => (
+            <TouchableOpacity
+              key={l}
+              style={[styles.langBtn, lang === l && styles.langBtnOn]}
+              onPress={() => setLang(l)}
+              activeOpacity={0.7}
+            >
+              <Text style={[styles.langTxt, lang === l && styles.langTxtOn]}>{l}</Text>
+            </TouchableOpacity>
+          ))}
+        </View>
+
+        {/* Mail icon */}
+        <View style={styles.mailIconWrap}>
+          <Text style={styles.mailIcon}>✉️</Text>
+          <View style={styles.mailGlow} />
+        </View>
+
+        <Text style={[styles.confirmTitle, isRtl && styles.rtl]}>{t.profile.forgotSentTitle}</Text>
+
+        <View style={styles.confirmCard}>
+          <Text style={[styles.confirmMsg, isRtl && styles.rtl]}>{t.profile.forgotSentMsg(email.trim())}</Text>
+          <Text style={[styles.confirmHint, isRtl && styles.rtl]}>{t.profile.spamHint}</Text>
+        </View>
+
+        <TouchableOpacity style={styles.backBtn} onPress={handleBackToLogin} activeOpacity={0.85}>
+          <Text style={styles.backTxt}>{t.profile.backToLogin}</Text>
+        </TouchableOpacity>
+      </View>
+    );
+  }
+
   // ── Render: auth ───────────────────────────────────────────
   if (phase === "auth") {
     const isSignup = mode === "signup";
@@ -559,6 +677,16 @@ export default function ProfileScreen() {
                 secureTextEntry
               />
             </View>
+
+            {!isSignup && (
+              <TouchableOpacity
+                style={{ alignSelf: isRtl ? "flex-start" : "flex-end" }}
+                onPress={() => { setError(null); setPhase("forgotPassword"); }}
+                activeOpacity={0.7}
+              >
+                <Text style={[styles.forgotLink, isRtl && styles.rtl]}>{t.profile.forgotPasswordLink}</Text>
+              </TouchableOpacity>
+            )}
 
             {error && (
               <View style={styles.errorBox}>
@@ -852,6 +980,7 @@ const styles = StyleSheet.create({
   fieldWrap:  { gap: 6 },
   fieldLabel: { ...Typography.label, color: Colors.sub, textTransform: "uppercase", letterSpacing: 0.8 },
   fieldInput: { ...Typography.body, color: Colors.text, backgroundColor: Colors.surfaceHigh, borderRadius: BorderRadius.md, paddingHorizontal: Spacing.md, paddingVertical: 12, borderWidth: 1, borderColor: Colors.border },
+  forgotLink: { ...Typography.caption, color: Colors.accent },
   errorBox:   { backgroundColor: Colors.redDim, borderRadius: BorderRadius.md, padding: Spacing.sm, borderWidth: 1, borderColor: Colors.red },
   errorTxt:   { ...Typography.caption, color: Colors.red },
   submitBtn:  { backgroundColor: Colors.accent, borderRadius: BorderRadius.lg, paddingVertical: 14, alignItems: "center", shadowColor: Colors.accent, shadowOffset: { width: 0, height: 4 }, shadowOpacity: 0.4, shadowRadius: 12, elevation: 6 },

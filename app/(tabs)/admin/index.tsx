@@ -1021,6 +1021,7 @@ export default function AdminScreen() {
   const [selectedUserLoading, setSelectedUserLoading] = useState(false);
   const [clearLocalBusy, setClearLocalBusy] = useState(false);
   const [deleteDbBusy, setDeleteDbBusy] = useState(false);
+  const [resetPasswordBusy, setResetPasswordBusy] = useState(false);
   const userDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
@@ -1101,6 +1102,50 @@ export default function AdminScreen() {
           showAlert("", t.admin.deleteAnswersFailed);
         } finally {
           setDeleteDbBusy(false);
+        }
+      },
+    });
+  };
+
+  // ── Passwort zurücksetzen (admin-triggered) ──────────────────
+  // Admins never see or set a password directly — Supabase Auth doesn't
+  // expose stored passwords, by design. This only ever triggers the same
+  // reset email the self-service "Passwort vergessen" flow sends, via the
+  // admin-reset-password Edge Function (service-role only — auth.users.email
+  // isn't readable from client code, see that function's header comment).
+  // "lookup" resolves the email up front purely so the confirm dialog can
+  // say who it's actually being sent to; "send" is the real action and
+  // re-resolves the email server-side rather than trusting this one back.
+  const handleResetPassword = async (u: UserStats) => {
+    setResetPasswordBusy(true);
+    let email: string;
+    try {
+      email = await admin.resetPasswordLookup(u.id);
+    } catch {
+      setResetPasswordBusy(false);
+      showAlert("", t.admin.resetPasswordLookupFailedMsg);
+      return;
+    }
+    setResetPasswordBusy(false);
+
+    // confirmAlert, not Alert.alert directly — react-native-web's
+    // Alert.alert is a total no-op (see lib/alert.ts); every other
+    // confirm-before-acting admin action in this file already learned that
+    // the hard way (handleDeleteDb/handleDeleteSelf above).
+    confirmAlert({
+      title: t.admin.resetPasswordConfirmTitle,
+      message: t.admin.resetPasswordConfirmMsg(email),
+      confirmLabel: t.admin.resetPasswordBtn,
+      cancelLabel: t.admin.cancel,
+      onConfirm: async () => {
+        setResetPasswordBusy(true);
+        try {
+          await admin.resetPasswordSend(u.id);
+          showAlert("", t.admin.resetPasswordSuccessMsg(email));
+        } catch {
+          showAlert("", t.admin.resetPasswordFailedMsg);
+        } finally {
+          setResetPasswordBusy(false);
         }
       },
     });
@@ -1821,6 +1866,17 @@ export default function AdminScreen() {
                 {selectedUser.id !== currentUser?.id && (
                   <Text style={[styles.hint, isRtl && styles.rtl]}>{t.admin.localOnlyHint}</Text>
                 )}
+
+                <TouchableOpacity
+                  style={styles.secondaryBtn}
+                  onPress={() => handleResetPassword(selectedUser)}
+                  disabled={resetPasswordBusy}
+                  activeOpacity={0.8}
+                >
+                  {resetPasswordBusy
+                    ? <ActivityIndicator size="small" color={Colors.accent} />
+                    : <Text style={styles.secondaryBtnTxt}>{t.admin.resetPasswordBtn}</Text>}
+                </TouchableOpacity>
 
                 <TouchableOpacity
                   style={styles.dangerBtn}

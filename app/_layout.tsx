@@ -1,7 +1,7 @@
 import "react-native-url-polyfill/auto";
 import { Component, useEffect, useRef, useState, type ReactNode } from "react";
 import { ScrollView, Text, View } from "react-native";
-import { Stack, useRouter, useRootNavigationState } from "expo-router";
+import { Stack, useRouter, useNavigationContainerRef, usePathname } from "expo-router";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import * as Notifications from "expo-notifications";
@@ -10,6 +10,23 @@ import { Colors } from "../constants/design";
 import { ONBOARDED_KEY } from "./onboarding";
 import { supabase, auth } from "../lib/supabase";
 import { useAuthStore, useProgressStore, type User } from "../store";
+
+// Module-level, not inline on <Stack> below — kept as general hygiene
+// (avoids a fresh screenOptions object per RootLayout render). NOTE: this
+// was tried as a fix for the web "Maximum update depth exceeded" crash
+// (inside @react-navigation/core's PreventRemoveProvider) and did NOT fix
+// it. Root-caused 2026-08-23: the crash reproduces with a bare <Tabs />
+// (app/(tabs)/_layout.tsx reduced to zero app code, no screenOptions, no
+// screens) nested inside this root <Stack /> — so it's an upstream
+// incompatibility between @react-navigation/bottom-tabs and native-stack
+// on react-native-web at the versions this app pins (core 7.21.13, native
+// 7.3.17, native-stack 7.18.9, bottom-tabs 7.18.17 — confirmed still
+// crashes at these latest-patch versions too), not anything in this
+// codebase. /onboarding never crashed because it has no nested navigator;
+// every route under (tabs) does because <Tabs> is nested inside this
+// <Stack>. Has zero dependencies (Colors.bg is a static import), so a
+// plain module constant is correct — no useMemo needed.
+const SCREEN_OPTIONS = { headerShown: false, contentStyle: { backgroundColor: Colors.bg } } as const;
 
 // Was missing entirely (found 2026-07-21 debugging "notifications aren't
 // being received"): without a handler, iOS in particular gives no banner/
@@ -85,7 +102,32 @@ function RootLayout() {
   const didRedirect = useRef(false);
 
   const router = useRouter();
-  const navState = useRootNavigationState();
+  const pathname = usePathname();
+
+  // Root-cause note (2026-08-23): this used to be `useRootNavigationState()`.
+  // That hook is broken specifically when called in the ROOT layout —
+  // confirmed via node_modules/expo-router/build/hooks.js (it resolves the
+  // navigator through context, which doesn't exist yet above/outside the
+  // <Stack> below) and via https://github.com/expo/expo/issues/36121, whose
+  // maintainer comment confirms this exact "used in the root layout" case
+  // was only fixed in expo-router 5.1.0 (SDK 53's line — a major bump this
+  // app isn't on). On this app it caused an unbounded render loop confirmed
+  // via a render counter: RootLayout climbed into the thousands within
+  // seconds while everything else (e.g. the tabs layout) rendered once and
+  // sat still — silent on native (no render cap), a thrown "Maximum update
+  // depth exceeded" on web (React DOM's ~25-render cap). useNavigationContainerRef
+  // sidesteps this entirely: it's just `store.navigationRef`, a stable ref
+  // with no subscription and no context resolution, safe to call anywhere.
+  const navigationRef = useNavigationContainerRef();
+  const [navReady, setNavReady] = useState(false);
+  useEffect(() => {
+    if (navigationRef.isReady()) {
+      setNavReady(true);
+      return;
+    }
+    const unsubscribe = navigationRef.addListener("state", () => setNavReady(true));
+    return unsubscribe;
+  }, []);
 
   useEffect(() => {
     AsyncStorage.getItem(ONBOARDED_KEY).then((v) => {
@@ -160,20 +202,27 @@ function RootLayout() {
   // imperatively once the navigator is mounted. Guarded to fire at most
   // once so it doesn't bounce the user back after onboarding completes
   // and navigates onward to the tabs.
+  //
+  // Skipped when the app was opened straight into /reset-password (a
+  // password-reset email link) — a device that never finished onboarding
+  // can still receive one (fresh install, or a reset requested before
+  // onboarding was ever completed), and this redirect would otherwise
+  // stomp over the deep-linked route before reset-password.tsx even gets
+  // to read its recovery tokens from the URL.
   useEffect(() => {
-    if (!ready || !navState?.key || didRedirect.current) return;
+    if (!ready || !navReady || didRedirect.current) return;
     didRedirect.current = true;
-    if (needsOnboarding) {
+    if (needsOnboarding && pathname !== "/reset-password") {
       router.replace("/onboarding");
     }
-  }, [ready, navState?.key]);
+  }, [ready, navReady]);
 
   return (
     <SafeAreaProvider>
       {!ready ? (
         <View style={{ flex: 1, backgroundColor: Colors.bg }} />
       ) : (
-        <Stack screenOptions={{ headerShown: false, contentStyle: { backgroundColor: Colors.bg } }} />
+        <Stack screenOptions={SCREEN_OPTIONS} />
       )}
     </SafeAreaProvider>
   );

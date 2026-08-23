@@ -681,6 +681,25 @@ export default function HomeScreen() {
       ]),
     ]).start();
 
+    // Safety net — the whole sequence above lands by ~1050ms (700ms delay +
+    // 350ms duration on the last leg) in the normal case. If the native
+    // animation driver never fires for any reason (e.g. unavailable on a
+    // given device/build), every one of these values would otherwise stay
+    // stuck at its hidden initial state (opacity/scale 0) forever — the
+    // slogan, question card, and world-pulse teaser just never appear, with
+    // no visible error. Content must never be permanently invisible because
+    // an animation didn't run, so force-snap everything to its resting
+    // value well after the sequence should have finished. A no-op when the
+    // animation already got there on its own.
+    const failSafe = setTimeout(() => {
+      sloganOpacity.setValue(1);
+      sloganTranslateY.setValue(0);
+      dividerScale.setValue(1);
+      cardEntranceOpacity.setValue(1);
+      cardEntranceTranslateY.setValue(0);
+      worldPulseOpacity.setValue(1);
+    }, 1200);
+
     // Ambient card glow — gentle breathing loop, independent of urgency.
     ambientGlowLoopRef.current = Animated.loop(
       Animated.sequence([
@@ -700,6 +719,7 @@ export default function HomeScreen() {
     liveDotLoopRef.current.start();
 
     return () => {
+      clearTimeout(failSafe);
       ambientGlowLoopRef.current?.stop();
       liveDotLoopRef.current?.stop();
     };
@@ -744,6 +764,21 @@ export default function HomeScreen() {
         ])
       )
     ).start();
+
+    // Safety net — same reasoning as the hero staging sequence's fail-safe
+    // above: these chips are how the player actually answers, so if the
+    // native driver never fires and leaves them stuck at opacity 0, the
+    // style picker becomes silently unusable, not just visually broken.
+    // Last chip's stagger slot lands by ~(3*80)+250=490ms plus spring
+    // settle in the normal case; 900ms leaves headroom without stepping on
+    // a legitimately still-running animation.
+    const failSafe = setTimeout(() => {
+      STYLE_META.forEach(({ key }) => {
+        chipEntranceAnims[key].opacity.setValue(1);
+        chipEntranceAnims[key].translateY.setValue(0);
+      });
+    }, 900);
+    return () => clearTimeout(failSafe);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [phase]);
 

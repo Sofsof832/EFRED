@@ -299,6 +299,13 @@ export interface Translations {
     confirmMsg: (email: string) => string;
     backToLogin: string;
     spamHint: string;
+    forgotPasswordLink: string;
+    forgotTitle: string;
+    forgotSubtitle: string;
+    forgotSubmitBtn: string;
+    forgotSentTitle: string;
+    forgotSentMsg: (email: string) => string;
+    forgotFailedMsg: string;
     logoSubSignup: string;
     logoSubLogin: string;
     loginTab: string;
@@ -351,6 +358,21 @@ export interface Translations {
     followingLabel: string;
     followBtn: string;
     followingBtn: string;
+  };
+  resetPassword: {
+    title: string;
+    subtitle: string;
+    newPasswordLabel: string;
+    newPasswordPlaceholder: string;
+    confirmPasswordLabel: string;
+    confirmPasswordPlaceholder: string;
+    submitBtn: string;
+    successMsg: string;
+    failedMsg: string;
+    mismatchMsg: string;
+    tooShortMsg: string;
+    invalidLinkTitle: string;
+    invalidLinkMsg: string;
   };
   feed: {
     empty: string;
@@ -870,6 +892,12 @@ export interface Translations {
     deleteAnswersConfirmMsg: (username: string) => string;
     deleteAnswersFailed: string;
     deleteDone: string;
+    resetPasswordBtn: string;
+    resetPasswordConfirmTitle: string;
+    resetPasswordConfirmMsg: (email: string) => string;
+    resetPasswordSuccessMsg: (email: string) => string;
+    resetPasswordFailedMsg: string;
+    resetPasswordLookupFailedMsg: string;
     selfIntro: string;
     answeredCountLabel: (n: number) => string;
     selfDeleteBtn: string;
@@ -1255,6 +1283,13 @@ export const translations: Record<Lang, Translations> = {
       confirmMsg:          (email) => `Bestätige deine E-Mail — Wir haben dir einen Link an ${email} geschickt.`,
       backToLogin:         "Zurück zum Login",
       spamHint:            "Kein Link angekommen? Prüfe deinen Spam-Ordner.",
+      forgotPasswordLink:  "Passwort vergessen?",
+      forgotTitle:         "Passwort vergessen",
+      forgotSubtitle:      "Gib deine E-Mail-Adresse ein — wir schicken dir einen Link zum Zurücksetzen.",
+      forgotSubmitBtn:     "Link senden",
+      forgotSentTitle:     "E-Mail unterwegs",
+      forgotSentMsg:       (email) => `Wir haben einen Link zum Zurücksetzen an ${email} geschickt.`,
+      forgotFailedMsg:     "Link konnte nicht gesendet werden. Bitte versuch es erneut.",
       logoSubSignup:       "Erstelle dein Profil und sammel XP",
       logoSubLogin:        "Willkommen zurück",
       loginTab:            "Einloggen",
@@ -1307,6 +1342,21 @@ export const translations: Record<Lang, Translations> = {
       followingLabel:"Gefolgt",
       followBtn:     "Folgen",
       followingBtn:  "Folgt ✓",
+    },
+    resetPassword: {
+      title:                    "Neues Passwort festlegen",
+      subtitle:                 "Wähle ein neues Passwort für dein Konto.",
+      newPasswordLabel:         "Neues Passwort",
+      newPasswordPlaceholder:   "••••••••",
+      confirmPasswordLabel:     "Passwort bestätigen",
+      confirmPasswordPlaceholder: "••••••••",
+      submitBtn:                "Passwort speichern",
+      successMsg:               "Dein Passwort wurde geändert.",
+      failedMsg:                "Passwort konnte nicht geändert werden. Bitte versuch es erneut.",
+      mismatchMsg:               "Die Passwörter stimmen nicht überein.",
+      tooShortMsg:               "Das Passwort muss mindestens 6 Zeichen lang sein.",
+      invalidLinkTitle:          "Link ungültig",
+      invalidLinkMsg:            "Dieser Link ist ungültig oder abgelaufen. Fordere einen neuen an.",
     },
     feed: {
       empty:     "Folge anderen Spielern um ihren Feed zu sehen.",
@@ -1770,6 +1820,12 @@ export const translations: Record<Lang, Translations> = {
       deleteAnswersConfirmMsg:     (username) => `Alle Antworten von ${username} werden dauerhaft aus der Datenbank gelöscht. Fortfahren?`,
       deleteAnswersFailed:         "Löschen fehlgeschlagen.",
       deleteDone:                  "Erledigt.",
+      resetPasswordBtn:            "Passwort zurücksetzen",
+      resetPasswordConfirmTitle:   "Reset-Link senden?",
+      resetPasswordConfirmMsg:     (email) => `An ${email} senden?`,
+      resetPasswordSuccessMsg:     (email) => `Reset-Link an ${email} gesendet.`,
+      resetPasswordFailedMsg:      "Reset-Link konnte nicht gesendet werden.",
+      resetPasswordLookupFailedMsg:"E-Mail-Adresse konnte nicht ermittelt werden.",
       selfIntro:                   "Löscht deine eigenen Antworten — lokal und in der Datenbank.",
       answeredCountLabel:          (n) => `Beantwortete Fragen auf diesem Gerät: ${n}`,
       selfDeleteBtn:               "Meine Antworten löschen",
@@ -2125,6 +2181,13 @@ export const translations: Record<Lang, Translations> = {
       confirmMsg:          (email) => `أكّد بريدك الإلكتروني — لقد أرسلنا لك رابطاً إلى ${email}.`,
       backToLogin:         "العودة إلى تسجيل الدخول",
       spamHint:            "لم يصلك الرابط؟ تحقق من مجلد الرسائل غير المرغوب فيها.",
+      forgotPasswordLink:  "نسيت كلمة المرور؟",
+      forgotTitle:         "نسيت كلمة المرور",
+      forgotSubtitle:      "أدخل بريدك الإلكتروني — سنرسل لك رابطاً لإعادة تعيين كلمة المرور.",
+      forgotSubmitBtn:     "إرسال الرابط",
+      forgotSentTitle:     "البريد في الطريق",
+      forgotSentMsg:       (email) => `لقد أرسلنا رابط إعادة تعيين كلمة المرور إلى ${email}.`,
+      forgotFailedMsg:     "تعذر إرسال الرابط. حاول مرة أخرى.",
       logoSubSignup:       "أنشئ ملفك الشخصي واجمع نقاط الخبرة",
       logoSubLogin:        "مرحباً بعودتك",
       loginTab:            "تسجيل الدخول",
@@ -2177,6 +2240,21 @@ export const translations: Record<Lang, Translations> = {
       followingLabel:"يتابع",
       followBtn:     "متابعة",
       followingBtn:  "متابَع ✓",
+    },
+    resetPassword: {
+      title:                    "تعيين كلمة مرور جديدة",
+      subtitle:                 "اختر كلمة مرور جديدة لحسابك.",
+      newPasswordLabel:         "كلمة المرور الجديدة",
+      newPasswordPlaceholder:   "••••••••",
+      confirmPasswordLabel:     "تأكيد كلمة المرور",
+      confirmPasswordPlaceholder: "••••••••",
+      submitBtn:                "حفظ كلمة المرور",
+      successMsg:               "تم تغيير كلمة المرور الخاصة بك.",
+      failedMsg:                "تعذر تغيير كلمة المرور. حاول مرة أخرى.",
+      mismatchMsg:               "كلمتا المرور غير متطابقتين.",
+      tooShortMsg:               "يجب أن تتكون كلمة المرور من 6 أحرف على الأقل.",
+      invalidLinkTitle:          "رابط غير صالح",
+      invalidLinkMsg:            "هذا الرابط غير صالح أو منتهي الصلاحية. اطلب رابطاً جديداً.",
     },
     feed: {
       empty:     "تابع لاعبين آخرين لرؤية موجزهم.",
@@ -2640,6 +2718,12 @@ export const translations: Record<Lang, Translations> = {
       deleteAnswersConfirmMsg:     (username) => `سيتم حذف كل إجابات ${username} نهائيًا من قاعدة البيانات. متابعة؟`,
       deleteAnswersFailed:         "فشل الحذف.",
       deleteDone:                  "تم.",
+      resetPasswordBtn:            "إعادة تعيين كلمة المرور",
+      resetPasswordConfirmTitle:   "إرسال رابط إعادة التعيين؟",
+      resetPasswordConfirmMsg:     (email) => `إرسال إلى ${email}؟`,
+      resetPasswordSuccessMsg:     (email) => `تم إرسال رابط إعادة التعيين إلى ${email}.`,
+      resetPasswordFailedMsg:      "تعذر إرسال رابط إعادة التعيين.",
+      resetPasswordLookupFailedMsg:"تعذر تحديد عنوان البريد الإلكتروني.",
       selfIntro:                   "يحذف إجاباتك الخاصة — محليًا ومن قاعدة البيانات.",
       answeredCountLabel:          (n) => `الأسئلة المجابة على هذا الجهاز: ${n}`,
       selfDeleteBtn:               "حذف إجاباتي",
@@ -2995,6 +3079,13 @@ export const translations: Record<Lang, Translations> = {
       confirmMsg:          (email) => `Confirm your email — We sent a link to ${email}.`,
       backToLogin:         "Back to Login",
       spamHint:            "No link arrived? Check your spam folder.",
+      forgotPasswordLink:  "Forgot password?",
+      forgotTitle:         "Forgot Password",
+      forgotSubtitle:      "Enter your email — we'll send you a link to reset it.",
+      forgotSubmitBtn:     "Send Link",
+      forgotSentTitle:     "Email on its way",
+      forgotSentMsg:       (email) => `We sent a password reset link to ${email}.`,
+      forgotFailedMsg:     "Couldn't send the link. Please try again.",
       logoSubSignup:       "Create your profile and collect XP",
       logoSubLogin:        "Welcome back",
       loginTab:            "Log in",
@@ -3047,6 +3138,21 @@ export const translations: Record<Lang, Translations> = {
       followingLabel:"Following",
       followBtn:     "Follow",
       followingBtn:  "Following ✓",
+    },
+    resetPassword: {
+      title:                    "Set a New Password",
+      subtitle:                 "Choose a new password for your account.",
+      newPasswordLabel:         "New password",
+      newPasswordPlaceholder:   "••••••••",
+      confirmPasswordLabel:     "Confirm password",
+      confirmPasswordPlaceholder: "••••••••",
+      submitBtn:                "Save Password",
+      successMsg:               "Your password has been changed.",
+      failedMsg:                "Couldn't change password. Please try again.",
+      mismatchMsg:               "Passwords don't match.",
+      tooShortMsg:               "Password must be at least 6 characters.",
+      invalidLinkTitle:          "Invalid link",
+      invalidLinkMsg:            "This link is invalid or expired. Request a new one.",
     },
     feed: {
       empty:     "Follow other players to see their feed.",
@@ -3510,6 +3616,12 @@ export const translations: Record<Lang, Translations> = {
       deleteAnswersConfirmMsg:     (username) => `All of ${username}'s answers will be permanently deleted from the database. Continue?`,
       deleteAnswersFailed:         "Delete failed.",
       deleteDone:                  "Done.",
+      resetPasswordBtn:            "Reset password",
+      resetPasswordConfirmTitle:   "Send reset link?",
+      resetPasswordConfirmMsg:     (email) => `Send to ${email}?`,
+      resetPasswordSuccessMsg:     (email) => `Reset link sent to ${email}.`,
+      resetPasswordFailedMsg:      "Couldn't send reset link.",
+      resetPasswordLookupFailedMsg:"Couldn't determine the email address.",
       selfIntro:                   "Clears your own answers — locally and in the database.",
       answeredCountLabel:          (n) => `Answered questions on this device: ${n}`,
       selfDeleteBtn:               "Delete my answers",
