@@ -1,8 +1,8 @@
 // lib/signupNudge.ts
 // Sell-focused prompt shown the first time a guest touches an action that
-// requires an account — answering (style pick or input focus, whichever
-// comes first — app/(tabs)/index.tsx, components/WeeklyArchive.tsx),
-// reacting (ReactionBar.tsx), commenting (CommentSection.tsx), following
+// requires an account — answering (input focus — app/(tabs)/index.tsx,
+// components/WeeklyArchive.tsx), reacting (ReactionBar.tsx), commenting
+// (CommentSection.tsx), following
 // (lib/follow.ts), or reporting/blocking (ReportModal.tsx,
 // CommentSection.tsx) — once per app session, across ALL of these
 // (useAuthStore.hasShownSignupNudge is a single shared flag, deliberately
@@ -21,18 +21,11 @@ import { useAuthStore } from "../store";
 import { confirmAlert } from "./alert";
 import type { Translations } from "./i18n";
 
-export type SignupNudgeReason = "answer" | "vote" | "react" | "comment" | "follow" | "report" | "block";
+export type SignupNudgeReason = "answer" | "react" | "comment" | "follow" | "report" | "block";
 
 function copyFor(t: Translations, reason: SignupNudgeReason): { title: string; message: string } {
   switch (reason) {
     case "answer":
-    case "vote":
-      // Same copy as answering — for a guest, voting and answering both
-      // boil down to "you need an account to play," not two separate
-      // pitches. Casting a vote also requires having answered (see
-      // hasAnsweredCurrent, app/(tabs)/index.tsx), so a signed-in-but-
-      // unanswered voter never reaches this reason at all — they get a
-      // short inert-tap explanation instead (home.voteRequiresAnswerMsg).
       return { title: t.home.answerRequiresAccountTitle, message: t.home.answerRequiresAccountMsg };
     case "react":
     case "comment":

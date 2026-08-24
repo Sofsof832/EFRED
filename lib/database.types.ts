@@ -1826,7 +1826,10 @@ export type Database = {
         }
         Returns: undefined
       }
-      award_xp_event: { Args: { event_type: string }; Returns: undefined }
+      award_xp_event: {
+        Args: { event_type: string; p_answer_id?: string }
+        Returns: undefined
+      }
       check_and_increment_rate_limit: {
         Args: {
           p_action: string
@@ -1837,6 +1840,7 @@ export type Database = {
         Returns: boolean
       }
       check_comment_text: { Args: { p_text: string }; Returns: boolean }
+      claim_reaction_win: { Args: { p_answer_id: string }; Returns: boolean }
       close_guessing_round: {
         Args: { p_room_id: string; p_round_number: number }
         Returns: {
@@ -2172,6 +2176,16 @@ export type Database = {
           text_ar: string
           text_de: string
           text_en: string
+        }[]
+      }
+      get_today_reaction_stats: {
+        Args: never
+        Returns: {
+          brave_count: number
+          empathy_count: number
+          funny_count: number
+          honest_count: number
+          total_reactions: number
         }[]
       }
       get_unread_notification_count: { Args: never; Returns: number }

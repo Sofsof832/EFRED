@@ -23,7 +23,8 @@ import { rankForLevel } from "../lib/ranks";
 export interface DailyQA {
   questionText: string;
   answerText: string;
-  style: StyleKey;
+  // Null since Phase 2 — Heute answers no longer self-select a style.
+  style: StyleKey | null;
 }
 
 export interface DailySummaryShareCardProps {
@@ -72,16 +73,18 @@ export function DailySummaryShareCard({
         {/* ── Middle: one styled quote block per daily question ── */}
         <View style={styles.qaList}>
           {items.map((item, i) => {
-            const accentColor = StyleColors[item.style];
+            const accentColor = item.style ? StyleColors[item.style] : Colors.accent;
             return (
               <View
                 key={i}
                 style={[styles.quoteCard, { borderColor: accentColor, backgroundColor: accentColor + "1A" }]}
               >
-                <View style={[styles.styleBadge, { backgroundColor: accentColor + "26" }]}>
-                  <Text style={styles.styleBadgeEmoji}>{STYLE_EMOJI[item.style]}</Text>
-                  <Text style={[styles.styleBadgeTxt, { color: accentColor }]}>{t.common.styles[item.style]}</Text>
-                </View>
+                {item.style && (
+                  <View style={[styles.styleBadge, { backgroundColor: accentColor + "26" }]}>
+                    <Text style={styles.styleBadgeEmoji}>{STYLE_EMOJI[item.style]}</Text>
+                    <Text style={[styles.styleBadgeTxt, { color: accentColor }]}>{t.common.styles[item.style]}</Text>
+                  </View>
+                )}
                 <Text style={[styles.question, isRtl && styles.centerRtl]} numberOfLines={2}>
                   {item.questionText}
                 </Text>

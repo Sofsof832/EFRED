@@ -109,40 +109,27 @@ export interface Translations {
     // Primary button on the prompt above — "account", not "profile", to
     // match the copy's framing (what you get, not what's missing).
     createAccountCta: string;
-    // "👀 See what others answered" — style-phase-only link (pre-timer)
-    // that lets anyone, guest or signed-in, peek at this question's real
-    // answers before writing their own (see peekAnswers, app/(tabs)/
-    // index.tsx). Viewing is fully open; voting still isn't — see the
-    // three keys below.
+    // "👀 See what others answered" — lets anyone, guest or signed-in,
+    // peek at this question's real answers before writing their own (see
+    // peekAnswers, app/(tabs)/index.tsx). Viewing is fully open.
     peekAnswersBtn: string;
-    // Dismissible hint shown above the answer list to a SIGNED-IN viewer
-    // who hasn't answered yet — never shown to guests (they get
-    // answerRequiresAccountTitle/Msg via the "vote" nudge reason instead
-    // the moment they tap a card). Dismiss is scoped to this one question
-    // (see dismissedHintFor) — answering it, or moving to the next
-    // question, is what actually makes it go away for good.
-    answerFirstHintTitle: string;
-    answerFirstHintMsg: string;
     // "✍️ Antworten" — the way back from peeking to actually answering
-    // THIS question (handleAnswerNow). Shown in both the voting and
-    // results phases whenever hasAnsweredCurrent is false.
+    // THIS question (handleAnswerNow). Shown in the results phase
+    // whenever hasAnsweredCurrent is false.
     answerNowBtn: string;
-    // Short toast for a SIGNED-IN viewer who taps a vote card before
-    // answering — the guest equivalent is the "vote" reason on
-    // maybeShowSignupNudge (lib/signupNudge.ts), not this string.
-    voteRequiresAnswerMsg: string;
     // Shown when "Nächste Frage" is tapped from an unanswered peek and
     // today's one skip (handleSkipQuestion's "Überspringen") is already
     // used — see handleNextDaily's guard. Advancing past an unanswered
     // question now always costs that same daily skip, however it's
     // reached, so this is the same cap's message.
     skipLimitReachedMsg: string;
-    // Style-card sub-label on the daily (Heute) style picker — deliberately
-    // its own key, not shared with solo.tsx's t.solo.timer45 (same string
-    // shape, different screen): Solo's own ANSWER_TIME is unrelated and
-    // stays 45s, so reusing that key here would either misdescribe Solo's
-    // timer or misdescribe this one.
-    timer55: string;
+    // "❤️ N Reaktionen" — the results winner card's reaction-count line
+    // (Phase 2's replacement for solo.votes, which stays reserved for
+    // Solo/Party/Starduell's own vote-based flows).
+    reactionsCount: (n: number) => string;
+    // Near-miss badge on results, reaction-count phrasing — Phase 2's
+    // replacement for common.nearMiss (same reservation as above).
+    nearMissReactions: (n: number) => string;
   };
   // Same sell-not-block nudge as home.answerRequiresAccountTitle/Msg
   // (lib/signupNudge.ts, t.home.createAccountCta as the button, once per
@@ -1156,12 +1143,10 @@ export const translations: Record<Lang, Translations> = {
       answerRequiresAccountMsg:   "Speichere deine Antworten, sammle XP und Streak und lass deinen Begleiter wachsen. Erstelle ein Konto, um das freizuschalten — und sieh, wie alle anderen geantwortet haben.",
       createAccountCta: "Konto erstellen",
       peekAnswersBtn: "Antworten der Community ansehen",
-      answerFirstHintTitle: "Antworte zuerst — dann zählt deine Meinung",
-      answerFirstHintMsg:   "So bleibt deine eigene Antwort unvoreingenommen.",
       answerNowBtn: "Antworten",
-      voteRequiresAnswerMsg: "Antworte zuerst, um abzustimmen.",
       skipLimitReachedMsg: "Du hast dein tägliches Überspringen schon genutzt — beantworte diese Frage, um weiterzugehen.",
-      timer55: "55s Timer",
+      reactionsCount: (n) => `${n} Reaktion${n === 1 ? "" : "en"}`,
+      nearMissReactions: (n) => `Nur ${n} Reaktion${n === 1 ? "" : "en"} gefehlt! 😤`,
     },
     signupNudge: {
       conversationTitle: "Sei Teil der Unterhaltung",
@@ -2054,12 +2039,10 @@ export const translations: Record<Lang, Translations> = {
       answerRequiresAccountMsg:   "احفظ إجاباتك، اجمع نقاط الخبرة وتتابعك، ونمِّ رفيقك. أنشئ حسابًا لفتح كل ذلك — وشاهد كيف أجاب الجميع.",
       createAccountCta: "إنشاء حساب",
       peekAnswersBtn: "شاهد إجابات المجتمع",
-      answerFirstHintTitle: "أجب أولاً — عندها يُحتسب رأيك",
-      answerFirstHintMsg:   "بهذه الطريقة تبقى إجابتك غير متأثرة بآراء الآخرين.",
       answerNowBtn: "أجب الآن",
-      voteRequiresAnswerMsg: "أجب أولاً حتى تتمكن من التصويت.",
       skipLimitReachedMsg: "لقد استخدمت تخطي اليوم بالفعل — أجب عن هذا السؤال للمتابعة.",
-      timer55: "٥٥ ث",
+      reactionsCount: (n) => `${n} تفاعل`,
+      nearMissReactions: (n) => `نقصك ${n} تفاعل فقط! 😤`,
     },
     signupNudge: {
       conversationTitle: "انضم إلى النقاش",
@@ -2952,12 +2935,10 @@ export const translations: Record<Lang, Translations> = {
       answerRequiresAccountMsg:   "Save your answers, earn XP and a streak, and grow your own companion. Create an account to unlock it — plus see how everyone else answered.",
       createAccountCta: "Create account",
       peekAnswersBtn: "See the community's answers",
-      answerFirstHintTitle: "Answer first — then your opinion counts",
-      answerFirstHintMsg:   "That way your own answer stays unbiased.",
       answerNowBtn: "Answer now",
-      voteRequiresAnswerMsg: "Answer first to vote.",
       skipLimitReachedMsg: "You've already used today's skip — answer this question to move on.",
-      timer55: "55s timer",
+      reactionsCount: (n) => `${n} reaction${n === 1 ? "" : "s"}`,
+      nearMissReactions: (n) => `Missed by just ${n} reaction${n === 1 ? "" : "s"}! 😤`,
     },
     signupNudge: {
       conversationTitle: "Join the conversation",

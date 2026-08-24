@@ -48,6 +48,10 @@ export function useOwnCompanion(): {
   const localCounts = useMemo(() => {
     const c: Partial<Record<StyleKey, number>> = {};
     for (const entry of answerHistory) {
+      // Null for Heute answers since Phase 2 (no self-picked style) —
+      // skip rather than let it collect under a bogus "null" bucket.
+      // Still real for Solo/Party/Whosaidit/Impostor/Guessme entries.
+      if (!entry.style) continue;
       const k = entry.style as StyleKey;
       c[k] = (c[k] ?? 0) + 1;
     }

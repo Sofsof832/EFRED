@@ -153,7 +153,10 @@ function daysBetween(a: string, b: string): number {
 export interface AnswerHistoryEntry {
   question: string;
   answer: string;
-  style: string;
+  // Null for daily/Heute answers since Phase 2 (no more self-picked
+  // style) — still a real value for Solo/Party/Whosaidit/Impostor/
+  // Guessme, which keep their own style mechanics untouched.
+  style: string | null;
   xp: number;
   date: string;
   won: boolean;
@@ -198,8 +201,8 @@ interface AuthState {
   // starting a second draft (e.g. abandoning this prompt and opening a
   // different catch-up question) silently replaces it, matching "you can
   // only be composing one held answer at a time."
-  pendingAnswerDraft: { questionId: string; text: string; style: string } | null;
-  setPendingAnswerDraft: (draft: { questionId: string; text: string; style: string } | null) => void;
+  pendingAnswerDraft: { questionId: string; text: string; style: string | null } | null;
+  setPendingAnswerDraft: (draft: { questionId: string; text: string; style: string | null } | null) => void;
   // Gates the sell-focused "create an account" nudge (lib/signupNudge.ts)
   // to once per app session, across every trigger — answering, reacting,
   // commenting, following, reporting/blocking. Whichever a guest touches

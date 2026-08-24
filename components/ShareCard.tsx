@@ -25,7 +25,9 @@ export interface ShareCardProps {
   lang: Lang;
   questionText: string;
   answerText: string;
-  style: StyleKey;
+  // Null for Heute (Home) answers since Phase 2 — no more self-picked
+  // style there. Party's "winner" variant still always has one.
+  style: StyleKey | null;
   username: string;
   level: number;
   companion: CompanionDef | null;
@@ -55,8 +57,7 @@ export function ShareCard({
 }: ShareCardProps) {
   const t = translations[lang];
   const isRtl = lang === "AR";
-  const accentColor = StyleColors[style];
-  const styleLabel = t.common.styles[style];
+  const accentColor = style ? StyleColors[style] : Colors.accent;
 
   return (
     <View style={[styles.card, { width: CARD_WIDTH, height: CARD_HEIGHT }]}>
@@ -97,10 +98,12 @@ export function ShareCard({
           </Text>
 
           <View style={[styles.quoteCard, { borderColor: accentColor, backgroundColor: accentColor + "1A" }]}>
-            <View style={[styles.styleBadge, { backgroundColor: accentColor + "26" }]}>
-              <Text style={styles.styleBadgeEmoji}>{STYLE_EMOJI[style]}</Text>
-              <Text style={[styles.styleBadgeTxt, { color: accentColor }]}>{styleLabel}</Text>
-            </View>
+            {style && (
+              <View style={[styles.styleBadge, { backgroundColor: accentColor + "26" }]}>
+                <Text style={styles.styleBadgeEmoji}>{STYLE_EMOJI[style]}</Text>
+                <Text style={[styles.styleBadgeTxt, { color: accentColor }]}>{t.common.styles[style]}</Text>
+              </View>
+            )}
             <Text style={[styles.answerTxt, isRtl && styles.centerRtl]} numberOfLines={8}>
               “{answerText}”
             </Text>

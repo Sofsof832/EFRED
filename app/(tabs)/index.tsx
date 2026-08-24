@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useLayoutEffect, useRef } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import {
   View,
   Text,
@@ -20,7 +20,7 @@ import * as Haptics from "expo-haptics";
 import { safeImpact, safeNotification } from "../../lib/haptics";
 import { playSound } from "../../lib/sound";
 import { Colors, Spacing, Typography, BorderRadius } from "../../constants/design";
-import { useLangStore, useProgressStore, useAuthStore, useNotificationStore, comboMultiplierForStreak } from "../../store";
+import { useLangStore, useProgressStore, useAuthStore, useNotificationStore } from "../../store";
 import { translations, LANGS, type Lang } from "../../lib/i18n";
 import { flexRow } from "../../lib/rtl";
 import { useAccentColor } from "../../lib/useAccentColor";
@@ -60,14 +60,25 @@ import { LinearGradient } from "expo-linear-gradient";
 const AnimatedTouchable = Animated.createAnimatedComponent(TouchableOpacity);
 
 // ── Types ──────────────────────────────────────────────────────
-type Phase = "style" | "answering" | "voting" | "results";
+// Phase 2: style picker and voting removed — answering now starts
+// immediately (no style gate) and lands straight on results (no vote
+// gate). "style"/"voting" no longer exist as phases.
+type Phase = "answering" | "results";
 type Style = "funny" | "honest" | "brave" | "empathy";
 
 interface Answer {
   id: string;
   text: string;
-  style: Style;
-  votes: number;
+  // Null for every new daily answer (companions now read received
+  // reactions, not self-selected style — see
+  // supabase/sql/reaction_companion_migration.sql). Still non-null for
+  // historical answers from before that migration, which keep their
+  // style badge.
+  style: Style | null;
+  // Total reactions received (reactions(count) embed — see
+  // answers.getForQuestion/getRecent in lib/supabase.ts) — the winner/
+  // near-miss/results-list ranking signal now that voting is gone.
+  reactionCount: number;
   isOwn?: boolean;
   // Only set for real backend answers (see syncAnswerToBackend) — userId
   // undefined means this is still the local optimistic copy of the
@@ -116,20 +127,6 @@ const QUESTION_TYPE_EMOJI: Record<string, string> = {
 
 const ANSWER_TIME = 55;
 
-// Mock fallback for the world-mood bar: derive a style breakdown from
-// whatever answers are already on screen instead of a separate random generator.
-function deriveStatsFromAnswers(list: { style: Style }[]): Record<Style, number> {
-  const counts: Record<Style, number> = { funny: 0, honest: 0, brave: 0, empathy: 0 };
-  list.forEach((a) => { counts[a.style] += 1; });
-  const total = list.length || 1;
-  return {
-    funny:   Math.round((counts.funny   / total) * 100),
-    honest:  Math.round((counts.honest  / total) * 100),
-    brave:   Math.round((counts.brave   / total) * 100),
-    empathy: Math.round((counts.empathy / total) * 100),
-  };
-}
-
 // World Pulse Teaser count formatting — "23.4k" above 1000, plain digits
 // below (no point abbreviating "340").
 function formatCount(n: number): string {
@@ -143,6 +140,24 @@ function isRealAnswerId(id: string): boolean {
   return !id.startsWith("local-");
 }
 
+// Maps a raw answers row (answers.getForQuestion/getRecent — both now
+// embed reactions(count), see lib/supabase.ts) into the local Answer
+// shape. isOwn differs per call site (current-user match, submitted-id
+// match, or always false), so it's the one field callers pass in.
+function mapAnswerRow(r: any, isOwn: boolean): Answer {
+  return {
+    id: r.id,
+    text: r.text,
+    style: r.style as Style | null,
+    reactionCount: r.reactions?.[0]?.count ?? 0,
+    isOwn,
+    userId: r.user_id ?? null,
+    username: r.users?.username ?? null,
+    avatarUrl: r.users?.avatar_url ?? null,
+    guestName: r.guest_name ?? null,
+  };
+}
+
 // ── Component ──────────────────────────────────────────────────
 export default function HomeScreen() {
   const insets = useSafeAreaInsets();
@@ -154,24 +169,16 @@ export default function HomeScreen() {
   // is scheduled server-side to surface the banner and route into Fan Stage.
   const isLiveEventActive = false;
 
-  const [phase,    setPhase]    = useState<Phase>("style");
-  const [style,    setStyle]    = useState<Style | null>(null);
+  const [phase,    setPhase]    = useState<Phase>("answering");
   const [input,    setInput]    = useState("");
   const [timeLeft, setTimeLeft] = useState(ANSWER_TIME);
   const [answers,  setAnswers]  = useState<Answer[]>([]);
-  const [voted,    setVoted]    = useState<string | null>(null);
   const [xpShown,  setXpShown]  = useState(false);
   const [xpGained, setXpGained] = useState(0);
-  // Which question's "answer first" hint (voting-phase render below) the
-  // player has manually dismissed with the ✕ — a question id, not a
-  // boolean, so dismissing is scoped to that one question and the hint
-  // naturally reappears on the next unanswered one. Not persisted: a
-  // fresh app session sees it again too.
-  const [dismissedHintFor, setDismissedHintFor] = useState<string | null>(null);
 
   // ── Progress: XP / level / streak ──
-  const { streakDays, winStreak, level, addXP, recordAnswerSubmitted, checkStreakOnOpen, recordRoundResult, setPendingWin, canSkipToday, recordSkip } = useProgressStore();
-  const { addAnswerToHistory, updateLatestAnswer, answeredQuestionIds, addAnsweredQuestionId } = useAuthStore();
+  const { streakDays, winStreak, level, addXP, recordAnswerSubmitted, checkStreakOnOpen, setPendingWin, canSkipToday, recordSkip } = useProgressStore();
+  const { addAnswerToHistory, answeredQuestionIds, addAnsweredQuestionId } = useAuthStore();
   const currentUser = useAuthStore((s) => s.user);
   // Admin-test-reset signal — see the effect near handleNextDaily below
   // for what consuming it actually does.
@@ -277,7 +284,7 @@ export default function HomeScreen() {
   // the end-of-day "Alle teilen" combined summary card; question text
   // itself is re-derived from dailyQuestions/lang at render time rather
   // than stored here, so a language switch mid-day never shows stale text.
-  const [dailyAnswers, setDailyAnswers] = useState<Record<string, { answerText: string; style: Style }>>({});
+  const [dailyAnswers, setDailyAnswers] = useState<Record<string, { answerText: string; style: Style | null }>>({});
   // True only while there's a next daily slot left to advance to — once
   // false, the player has reached the 3rd (last) question's results and
   // the results-phase button becomes the end-of-day message instead.
@@ -394,11 +401,12 @@ export default function HomeScreen() {
   const [followBusyId, setFollowBusyId] = useState<string | null>(null);
 
   // One answer per question per user: if this question's id is already in
-  // answeredQuestionIds (persisted across sessions), skip style/answering
-  // entirely and land on the voting phase with the question's real
-  // answers loaded, instead of letting the same question be answered
-  // again. Returns whether it took over the phase, so the caller (mount
-  // fetch / handleNextDaily / lang reset) can skip its own "style" reset.
+  // answeredQuestionIds (persisted across sessions), skip answering
+  // entirely and land on results with the question's real answers loaded,
+  // instead of letting the same question be answered again. Returns
+  // whether it took over the phase, so the caller (mount fetch /
+  // handleNextDaily / lang reset) knows whether it still needs to start a
+  // fresh answering round itself.
   const enterQuestion = async (questionId: string): Promise<boolean> => {
     if (!useAuthStore.getState().answeredQuestionIds.includes(questionId)) return false;
     try {
@@ -410,33 +418,20 @@ export default function HomeScreen() {
       // let a stale fetch for a question that's no longer on screen apply
       // its answers to whatever IS on screen now.
       if (activeQuestionIdRef.current !== questionId) return false;
-      const mapped: Answer[] = (rows ?? []).map((r: any) => ({
-        id: r.id,
-        text: r.text,
-        style: (r.style ?? "honest") as Style,
-        votes: r.vote_count ?? 0,
-        isOwn: r.user_id != null && r.user_id === useAuthStore.getState().user?.id,
-        userId: r.user_id ?? null,
-        username: r.users?.username ?? null,
-        avatarUrl: r.users?.avatar_url ?? null,
-        guestName: r.guest_name ?? null,
-      }));
+      const mapped: Answer[] = (rows ?? []).map((r: any) =>
+        mapAnswerRow(r, r.user_id != null && r.user_id === useAuthStore.getState().user?.id)
+      );
       // No rows found for a question we supposedly already answered —
       // data inconsistency (e.g. the answer was deleted server-side).
-      // Fall through to the normal style-phase flow rather than stranding
-      // the player on an empty voting screen they can't get out of.
+      // Fall through to the normal fresh-answering flow rather than
+      // stranding the player on an empty results screen they can't get
+      // out of.
       if (mapped.length === 0) return false;
 
       setAnswers(mapped);
       backendLiveRef.current = true;
       submittedAnswerId.current = mapped.find((a) => a.isOwn)?.id ?? null;
-      // Voting only makes sense if there's at least one non-own answer to
-      // vote on — otherwise every card is disabled (isOwn) and, unlike a
-      // fresh voting phase, there's no timer/skip to move the player out.
-      // Land on results instead, which always has a working exit (next
-      // daily question, or the end-of-day message).
-      const hasVotable = mapped.some((a) => !a.isOwn);
-      setPhase(hasVotable ? "voting" : "results");
+      setPhase("results");
       return true;
     } catch {
       return false;
@@ -446,34 +441,26 @@ export default function HomeScreen() {
   // "👀 See what others answered" — lets anyone, guest or signed-in, view
   // this question's real answers before writing their own, unlike
   // enterQuestion above which only ever loads them for someone who's
-  // ALREADY answered. Always lands on "voting" (never "results" — unlike
-  // enterQuestion's hasVotable branch, there's no disabled "own" card here
-  // to make an empty voting phase pointless; the existing "no other
-  // answers yet" empty state covers a zero-answer question fine). Never
-  // touches answeredQuestionIds, XP, streak, or answerHistory — those stay
-  // gated behind actually submitting (submitAnswer) and, for voting,
-  // behind hasAnsweredCurrent (handleVote's guard below).
+  // ALREADY answered. Lands on "results" — the existing "no other answers
+  // yet" empty state (results-phase render) covers a zero-answer question
+  // fine. Never touches answeredQuestionIds, XP, streak, or
+  // answerHistory — those stay gated behind actually submitting
+  // (submitAnswer) and, for the reaction-based win claim, behind actually
+  // having answered (maybeClaimReactionWin only ever runs for an
+  // ownAnswer, and there's none here).
   const peekAnswers = async (questionId: string) => {
     try {
       const rows = await answersApi.getForQuestion(questionId, undefined, 10);
       if (activeQuestionIdRef.current !== questionId) return;
-      const mapped: Answer[] = (rows ?? []).map((r: any) => ({
-        id: r.id,
-        text: r.text,
-        style: (r.style ?? "honest") as Style,
-        votes: r.vote_count ?? 0,
-        isOwn: r.user_id != null && r.user_id === useAuthStore.getState().user?.id,
-        userId: r.user_id ?? null,
-        username: r.users?.username ?? null,
-        avatarUrl: r.users?.avatar_url ?? null,
-        guestName: r.guest_name ?? null,
-      }));
+      const mapped: Answer[] = (rows ?? []).map((r: any) =>
+        mapAnswerRow(r, r.user_id != null && r.user_id === useAuthStore.getState().user?.id)
+      );
       setAnswers(mapped);
       backendLiveRef.current = true;
       stopTimer();
-      setPhase("voting");
+      setPhase("results");
     } catch {
-      // Best-effort — the style picker stays exactly as it was if this fails.
+      // Best-effort — the answering UI stays exactly as it was if this fails.
     }
   };
 
@@ -501,35 +488,7 @@ export default function HomeScreen() {
 
   // Stale closure fixes for timer callback
   const inputRef       = useRef("");
-  const styleRef       = useRef<Style | null>(null);
   const lastCharLenRef = useRef(0);
-
-  // Per-chip scale refs for style selection pulse (native driver)
-  const chipScales = useRef<Record<Style, Animated.Value>>({
-    funny:   new Animated.Value(1),
-    honest:  new Animated.Value(1),
-    brave:   new Animated.Value(1),
-    empathy: new Animated.Value(1),
-  }).current;
-  // Separate from chipScales above — this is press-in/press-out feedback
-  // (0.97 while held), composed as a second `scale` transform entry
-  // alongside chipScales' select-pulse so the two never fight over the
-  // same Animated.Value.
-  const chipPressScales = useRef<Record<Style, Animated.Value>>({
-    funny:   new Animated.Value(1),
-    honest:  new Animated.Value(1),
-    brave:   new Animated.Value(1),
-    empathy: new Animated.Value(1),
-  }).current;
-  // Style-picker stagger entrance (opacity + translateY), replayed every
-  // time the style phase becomes visible again (mount, next daily
-  // question, lang switch) — see the `[phase]` effect below.
-  const chipEntranceAnims = useRef<Record<Style, { opacity: Animated.Value; translateY: Animated.Value }>>({
-    funny:   { opacity: new Animated.Value(0), translateY: new Animated.Value(14) },
-    honest:  { opacity: new Animated.Value(0), translateY: new Animated.Value(14) },
-    brave:   { opacity: new Animated.Value(0), translateY: new Animated.Value(14) },
-    empathy: { opacity: new Animated.Value(0), translateY: new Animated.Value(14) },
-  }).current;
 
   // ── Hero staging: slogan → divider → question card → world pulse ──
   // All transform/opacity only, native driver — no shadow/border/color
@@ -551,20 +510,23 @@ export default function HomeScreen() {
   const liveDotLoopRef     = useRef<Animated.CompositeAnimation | null>(null);
 
   // ── Emotional color theming (JS driver) ──
-  const { accentColor, tintBgColor, tintOpacity } = useAccentColor(style);
+  // Phase 2: always called with null now that the style picker is gone
+  // (nothing ever selects a style to theme around anymore) — settles on
+  // useAccentColor's own default (index 3 / empathy purple, tintOpacity
+  // 0), matching Colors.accent below. Left in place rather than removed:
+  // accentColor/tintBgColor/tintOpacity still drive the ambient tint
+  // overlay and shadow-carrying wrappers throughout this screen.
+  const { accentColor, tintBgColor, tintOpacity } = useAccentColor(null);
   // Plain (non-Animated) equivalent of accentColor's current target, for the
-  // shadow-carrying wrapper Views below. Two reasons a shadow* prop can never
-  // bind to accentColor directly: (1) accentColor is a shared AnimatedNode —
+  // shadow-carrying wrapper Views below — needed because a shadow* prop can
+  // never bind to accentColor directly: it's a shared AnimatedNode, and
   // cardBorderAnim's opacity animation elsewhere uses useNativeDriver:true,
   // which force-nativizes that *shared* node, and shadow properties aren't
   // on the native driver's whitelist, so ANY shadowColor: accentColor
-  // binding anywhere crashes, not just the one next to cardBorderAnim
-  // (RN's "Style property 'shadowColor' is not supported by native
-  // animated module"); (2) plain Views can't hold an AnimatedNode as a
-  // style value at all. STYLE_META's colors are the exact same hex values
-  // as useAccentColor's COLOR_RANGE, so this matches accentColor's settled
-  // value — it just snaps instead of smoothly interpolating.
-  const accentColorHex = STYLE_META.find((s) => s.key === style)?.color ?? Colors.accent;
+  // binding anywhere crashes (RN's "Style property 'shadowColor' is not
+  // supported by native animated module"). Constant now that there's no
+  // style selection left to theme around.
+  const accentColorHex = Colors.accent;
 
   // ── Share as image: viral loop — "📤 Teilen" button in results phase ──
   const [shareBusy, setShareBusy] = useState(false);
@@ -598,13 +560,15 @@ export default function HomeScreen() {
   const [notifBusy, setNotifBusy] = useState(false);
 
   const isRtl    = lang === "AR";
-  const winner   = [...answers].sort((a, b) => b.votes - a.votes)[0];
+  const winner   = [...answers].sort((a, b) => b.reactionCount - a.reactionCount)[0];
   const isUrgent = timeLeft <= 10 && timeLeft > 0;
-  // Near-miss: how many votes the player's own (non-winning) answer fell
-  // short by — null when there's no own answer yet, or it won outright.
+  // Near-miss: how many reactions the player's own (non-winning) answer
+  // fell short by — null when there's no own answer yet, or it won
+  // outright. Purely a display number now (maybeClaimReactionWin, not
+  // this, decides the actual XP-earning "win").
   const ownAnswer = answers.find((a) => a.isOwn);
   const nearMissMargin = ownAnswer && winner && winner.id !== ownAnswer.id
-    ? winner.votes - ownAnswer.votes
+    ? winner.reactionCount - ownAnswer.reactionCount
     : null;
 
   // True once THIS exact question has a real submitted answer by the
@@ -641,7 +605,6 @@ export default function HomeScreen() {
 
   // ── Sync refs to avoid stale closures in timer callback ───────
   useEffect(() => { inputRef.current = input; }, [input]);
-  useEffect(() => { styleRef.current = style; }, [style]);
 
   // ── Streak check: once per app open, not per lang switch ──────
   useEffect(() => {
@@ -742,53 +705,6 @@ export default function HomeScreen() {
     return () => { cancelled = true; };
   }, []);
 
-  // ── Style-picker stagger entrance — replays every time the style phase
-  // becomes visible again (mount, next daily question, lang switch reset).
-  // useLayoutEffect, not useEffect: on re-entry the chips are still at
-  // their previous entrance's rest values (opacity 1, translateY 0) until
-  // this resets them — a plain useEffect runs after paint, so that reset
-  // would flash a frame of fully-visible chips before snapping back to
-  // hidden and animating in again.
-  useLayoutEffect(() => {
-    if (phase !== "style") return;
-    STYLE_META.forEach(({ key }) => {
-      chipEntranceAnims[key].opacity.setValue(0);
-      chipEntranceAnims[key].translateY.setValue(14);
-    });
-    Animated.stagger(
-      80,
-      STYLE_META.map(({ key }) =>
-        Animated.parallel([
-          Animated.timing(chipEntranceAnims[key].opacity, { toValue: 1, duration: 250, useNativeDriver: true }),
-          Animated.spring(chipEntranceAnims[key].translateY, { toValue: 0, useNativeDriver: true, bounciness: 8, speed: 14 }),
-        ])
-      )
-    ).start();
-
-    // Safety net — same reasoning as the hero staging sequence's fail-safe
-    // above: these chips are how the player actually answers, so if the
-    // native driver never fires and leaves them stuck at opacity 0, the
-    // style picker becomes silently unusable, not just visually broken.
-    // Last chip's stagger slot lands by ~(3*80)+250=490ms plus spring
-    // settle in the normal case; 900ms leaves headroom without stepping on
-    // a legitimately still-running animation.
-    const failSafe = setTimeout(() => {
-      STYLE_META.forEach(({ key }) => {
-        chipEntranceAnims[key].opacity.setValue(1);
-        chipEntranceAnims[key].translateY.setValue(0);
-      });
-    }, 900);
-    return () => clearTimeout(failSafe);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [phase]);
-
-  const handleChipPressIn = (key: Style) => {
-    Animated.timing(chipPressScales[key], { toValue: 0.97, duration: 90, useNativeDriver: true }).start();
-  };
-  const handleChipPressOut = (key: Style) => {
-    Animated.timing(chipPressScales[key], { toValue: 1, duration: 150, useNativeDriver: true }).start();
-  };
-
   // ── Load today's 3 admin-confirmed daily questions on mount ──────
   // questions.getDaily() (lib/supabase.ts) returns either exactly 3 rows
   // (is_daily=true AND daily_date=today AND daily_slot set — admin-
@@ -816,20 +732,12 @@ export default function HomeScreen() {
           setDailyIndex(startIndex);
           setSupaQuestion(dailyRows[startIndex]);
           const entered = await enterQuestion(dailyRows[startIndex].id);
-          // Bug fix (2026-07-24): when resuming with all 3 already
-          // answered, enterQuestion still picks "voting" vs "results" via
-          // hasVotable (whether the last question has any other player's
-          // answer to vote on) — so resuming after other players had
-          // answered question 3 landed back on a voting screen instead of
-          // the end-of-day results, silently hiding the !hasMoreDaily
-          // CliffhangerCard behind an extra "skip voting" tap the player
-          // had no reason to expect. Resuming with nothing left to answer
-          // means the intent is the end-of-day state, full stop — force
-          // it regardless of hasVotable. (Guarded on `entered`: if
-          // enterQuestion returned false — e.g. the answer row was deleted
-          // server-side — it already fell through to the normal
-          // style-phase flow and phase must stay whatever that set.)
-          if (firstUnanswered === -1 && entered) setPhase("results");
+          // enterQuestion only takes over the phase for an
+          // already-answered question (lands on "results"); for a fresh
+          // one it returns false and leaves phase at its "answering"
+          // default, so the timer — previously only ever started by
+          // picking a style — has to be started explicitly here instead.
+          if (!entered) startTimer();
           // "On app open" reminder resync — not awaited (and given its own
           // catch, isolated from the surrounding try/catch) so a
           // notification-scheduling hiccup can never look like the daily
@@ -865,7 +773,7 @@ export default function HomeScreen() {
                 .then((row) => {
                   if (isCancelled() || !row) return;
                   setDailyAnswers((prev) => (
-                    prev[r.id] ? prev : { ...prev, [r.id]: { answerText: row.text, style: (row.style ?? "honest") as Style } }
+                    prev[r.id] ? prev : { ...prev, [r.id]: { answerText: row.text, style: row.style as Style | null } }
                   ));
                 })
                 .catch(() => {
@@ -897,16 +805,23 @@ export default function HomeScreen() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // ── Load daily_stats for the world-mood bar, mock fallback ────
+  // ── Load today's reaction mix for the world-mood bar ──────────
+  // Phase 2: reads received reactions on today's answers instead of
+  // self-selected style (get_today_reaction_stats — see
+  // supabase/sql/reaction_worldmood_and_winner.sql) — daily_stats'
+  // per-style buckets stopped growing once new answers save style = null
+  // (reaction_companion_migration.sql). Null on failure or no reactions
+  // yet hides the bar entirely (see the {worldStats && <WorldEmotionBar>}
+  // render below) rather than showing a hollow all-zero one.
   useEffect(() => {
     if (phase !== "results") return;
     let cancelled = false;
     (async () => {
       let derived: Record<Style, number> | null = null;
       try {
-        const row = supaQuestion ? await statsApi.getToday() : null;
-        if (row && row.total_answers > 0) {
-          const total = row.total_answers;
+        const row = supaQuestion ? await statsApi.getTodayReactionStats() : null;
+        if (row && row.total_reactions > 0) {
+          const total = row.total_reactions;
           derived = {
             funny:   Math.round((row.funny_count   / total) * 100),
             honest:  Math.round((row.honest_count  / total) * 100),
@@ -918,18 +833,24 @@ export default function HomeScreen() {
         derived = null;
       }
       if (cancelled) return;
-      setWorldStats(derived ?? deriveStatsFromAnswers(answers));
+      setWorldStats(derived);
     })();
     return () => { cancelled = true; };
   }, [phase]);
 
-  // ── Refresh real answers/votes on entering results ────────────
+  // ── Refresh real answers/reactions on entering results ─────────
   // The right-after-submit fetch in syncAnswerToBackend only sees the
-  // answers/votes that existed at that instant — other real players may
-  // have answered or voted since. Re-fetch the top 10 by vote_count once
-  // voting is done so results reflect everyone, not a stale snapshot.
-  // Guarded to backendLiveRef so this never touches the local mock/seed
-  // flow, and only replaces state on a non-empty result.
+  // answers/reactions that existed at that instant — other real players
+  // may have answered or reacted since. Re-fetch the top 10 once results
+  // is reached (and on every later revisit — see the bug-fix note below)
+  // so results reflect everyone, not a stale snapshot. Guarded to
+  // backendLiveRef so this never touches the local mock/seed flow, and
+  // only replaces state on a non-empty result. Also where the
+  // reaction-based win claim is checked (maybeClaimReactionWin) — this is
+  // "results load," in exactly the sense that decision needed: fires
+  // once right after answering (reactions are ~0 for everyone, so it
+  // never wins yet) and again on every subsequent revisit, whenever that
+  // happens to be.
   //
   // Bug fix (2026-07-21): this used to depend on [phase] alone. Advancing
   // from one already-answered daily question straight to another (both
@@ -952,20 +873,10 @@ export default function HomeScreen() {
         const rows = await answersApi.getForQuestion(questionId, undefined, 10);
         console.log(`[Home] results refetch: question_id=${questionId} -> ${rows?.length ?? 0} answers`);
         if (cancelled || activeQuestionIdRef.current !== questionId || !rows || rows.length === 0) return;
-        const mapped: Answer[] = rows.map((r: any) => ({
-          id: r.id,
-          text: r.text,
-          style: (r.style ?? "honest") as Style,
-          votes: r.vote_count ?? 0,
-          isOwn: r.id === submittedAnswerId.current,
-          userId: r.user_id ?? null,
-          username: r.users?.username ?? null,
-          avatarUrl: r.users?.avatar_url ?? null,
-          guestName: r.guest_name ?? null,
-        }));
-        // Own answer may have fallen outside the top 10 by votes — keep it
-        // visible rather than letting the player lose sight of their own
-        // submission, same merge shape as syncAnswerToBackend.
+        const mapped: Answer[] = rows.map((r: any) => mapAnswerRow(r, r.id === submittedAnswerId.current));
+        // Own answer may have fallen outside the top 10 by reaction count —
+        // keep it visible rather than letting the player lose sight of
+        // their own submission, same merge shape as syncAnswerToBackend.
         if (mapped.some((a) => a.isOwn)) {
           setAnswers(mapped);
         } else {
@@ -974,6 +885,7 @@ export default function HomeScreen() {
             return own ? [own, ...mapped] : mapped;
           });
         }
+        maybeClaimReactionWin(mapped);
       } catch {
         // Best-effort; the snapshot from right after submit stays on screen.
       }
@@ -1053,34 +965,79 @@ export default function HomeScreen() {
     }
   };
 
-  // ── Best-effort sync to Supabase — local UI never waits on these ──
-  // After the RPC commits, re-fetch the user's row and reconcile
-  // useProgressStore with it — the RPC's own award_xp_event (see
+  // Re-fetches the user's row and reconciles useProgressStore with it —
+  // shared by syncXPToBackend below (after award_xp_event('answer')) and
+  // maybeClaimReactionWin (after claim_reaction_win's internal
+  // award_xp_event('win')), both of which need the same "pull the
+  // server's authoritative xp/level/streak back down" step once an XP
+  // event has landed server-side.
+  const reconcileProgressFromServer = async () => {
+    const fresh = await auth.getUser();
+    if (fresh) {
+      useProgressStore.getState().setFromDB(
+        fresh.xp,
+        fresh.level,
+        fresh.streak_days,
+        fresh.total_answers,
+        fresh.streak_last ?? null,
+        fresh.win_streak ?? undefined
+      );
+    }
+    return fresh;
+  };
+
+  // ── Best-effort sync to Supabase — local UI never waits on this ──
+  // The RPC's own award_xp_event (see
   // supabase/sql/award_xp_event_consolidated.sql) is the actual source of
   // truth for the amount awarded, and can round/cap differently than the
-  // local addXP(10/25/100) optimistic update, so this is what keeps the
-  // device store from drifting out of sync with users.xp/level/streak_days.
-  // answerId: required for eventType "vote" (the RPC verifies a matching
-  // votes row exists before awarding) — see handleVote's call site, which
-  // awaits the vote insert before this, not in parallel with it.
-  const syncXPToBackend = async (eventType: "answer" | "vote" | "win", answerId?: string) => {
+  // local addXP(10) optimistic update, so reconcileProgressFromServer is
+  // what keeps the device store from drifting out of sync with
+  // users.xp/level/streak_days. Only "answer" left once voting (and its
+  // 'vote'/'win' events) was removed from the daily flow — 'win' now goes
+  // through maybeClaimReactionWin instead, which awards server-side as
+  // part of the same claim_reaction_win call rather than a separate RPC.
+  const syncXPToBackend = async () => {
     try {
       const { data: { user } } = await supabase.auth.getUser();
       if (!user) return;
-      await auth.awardXP(eventType, answerId);
-      const fresh = await auth.getUser();
-      if (fresh) {
-        useProgressStore.getState().setFromDB(
-          fresh.xp,
-          fresh.level,
-          fresh.streak_days,
-          fresh.total_answers,
-          fresh.streak_last ?? null,
-          fresh.win_streak ?? undefined
-        );
-      }
+      await auth.awardXP("answer");
+      await reconcileProgressFromServer();
     } catch {
       // Local useProgressStore already reflects the XP; server sync is best-effort.
+    }
+  };
+
+  // Reaction-based winner claim (Phase 2 — see
+  // supabase/sql/reaction_worldmood_and_winner.sql) — the replacement for
+  // handleVote's old +100 XP "you won this round" bonus, now that nothing
+  // sets votes for daily answers anymore. Called from the results-refetch
+  // effect above every time results loads/reloads for a question the
+  // player has answered. Cheap client-side pre-check (own reaction count
+  // strictly beats every other fetched answer's) before ever calling the
+  // server — claim_reaction_win is itself idempotent and authoritative
+  // (answers.is_winner), so this pre-check only avoids a pointless round
+  // trip on the vastly more common "not winning (yet)" case, it's not
+  // what makes this safe to call repeatedly.
+  const maybeClaimReactionWin = async (list: Answer[]) => {
+    const own = list.find((a) => a.isOwn);
+    if (!own || !isRealAnswerId(own.id)) return;
+    const others = list.filter((a) => a.id !== own.id);
+    if (others.length === 0) return;
+    const maxOtherReactions = Math.max(...others.map((a) => a.reactionCount));
+    if (own.reactionCount <= maxOtherReactions) return;
+    try {
+      const won = await answersApi.claimReactionWin(own.id);
+      if (!won) return;
+      await reconcileProgressFromServer();
+      safeNotification(Haptics.NotificationFeedbackType.Success);
+      playSound("win");
+      // Profile (where the companion lives) may not be mounted right now
+      // — this durable flag is what lets the 'win' reaction still fire
+      // next time the player opens it, same as handleVote used to do.
+      setPendingWin(true);
+    } catch {
+      // Best-effort — server is authoritative and idempotent; a later
+      // results view retries this on its own.
     }
   };
 
@@ -1093,20 +1050,6 @@ export default function HomeScreen() {
       if (user) await auth.recordAnswerStats();
     } catch {
       // Local useProgressStore streak already reflects this; server sync is best-effort.
-    }
-  };
-
-  // Called whenever this round resolves as a loss for the local player —
-  // there's no "loss" XP event to piggyback the reset on (award_xp_event
-  // only fires for answer/vote/win), so this is a dedicated RPC. Guests
-  // (no session) never had a server-side streak to reset; local
-  // recordRoundResult(false) already handles their combo badge.
-  const syncStreakResetToBackend = async () => {
-    try {
-      const { data: { user } } = await supabase.auth.getUser();
-      if (user) await auth.resetWinStreak();
-    } catch {
-      // Local useProgressStore.winStreak already reflects the reset; server sync is best-effort.
     }
   };
 
@@ -1124,16 +1067,11 @@ export default function HomeScreen() {
       const real = await answersApi.submit({
         question_id: questionId,
         text: localAnswer.text,
-        // Saved as null going forward — companions are now driven by
-        // received reactions (get_style_counts), not self-picked style.
-        // localAnswer.style still drives the on-screen picker/badge; only
-        // what's persisted on the answers row changes. Side effect:
-        // on_answer_inserted now fires with new.style = null, so
-        // daily_stats keeps incrementing total_answers but stops growing
-        // its four per-style buckets — WorldEmotionBar (Phase 2) will
-        // show an increasingly stale breakdown until it's repointed at
-        // reactions. statsApi.recordStyle below is unaffected: it only
-        // ever runs in the catch fallback, when this insert fails.
+        // Always null now — there's no style picker left to have chosen
+        // one (companions read received reactions instead, see
+        // supabase/sql/reaction_companion_migration.sql). localAnswer.style
+        // is null too (see handleTimeUp/submitAnswer), so this is really
+        // just localAnswer.style spelled out explicitly.
         style: null,
         language: lang.toLowerCase() as Enums<"language_code">,
       });
@@ -1150,23 +1088,13 @@ export default function HomeScreen() {
       const recent = await answersApi.getRecent(questionId, real.id, 5);
       console.log(`[Home] syncAnswerToBackend: question_id=${questionId} -> ${recent?.length ?? 0} recent answers`);
       if (activeQuestionIdRef.current !== questionId) return;
-      const others: Answer[] = (recent ?? []).map((r: any) => ({
-        id: r.id,
-        text: r.text,
-        style: (r.style ?? "honest") as Style,
-        votes: r.vote_count ?? 0,
-        isOwn: false,
-        userId: r.user_id ?? null,
-        username: r.users?.username ?? null,
-        avatarUrl: r.users?.avatar_url ?? null,
-        guestName: r.guest_name ?? null,
-      }));
+      const others: Answer[] = (recent ?? []).map((r: any) => mapAnswerRow(r, false));
       // Only swap in the real list once there's at least one other real
-      // answer to vote on — being first to answer a freshly-published
-      // daily question otherwise leaves just the disabled "own" card on
-      // screen, with the voting-phase empty state covering that case (see
-      // the phase === "voting" render). The results-phase refetch still
-      // picks up real data afterward regardless.
+      // answer alongside the player's own — being first to answer a
+      // freshly-published daily question otherwise leaves just the
+      // disabled "own" card on screen, with the results-phase "no other
+      // answers yet" empty state covering that case. The results-phase
+      // refetch still picks up real data afterward regardless.
       if (others.length > 0) {
         setAnswers((prev) => {
           const own = prev.find((a) => a.id === real.id);
@@ -1185,15 +1113,6 @@ export default function HomeScreen() {
       } catch {
         // Best-effort — local progress already reflects this answer.
       }
-    }
-  };
-
-  const syncVoteToBackend = async (answerId: string) => {
-    if (!backendLiveRef.current) return;
-    try {
-      await answersApi.vote(answerId);
-    } catch {
-      // Local vote count already applied optimistically; nothing to roll back.
     }
   };
 
@@ -1218,17 +1137,6 @@ export default function HomeScreen() {
       Animated.delay(900),
       Animated.timing(goldTextOpacity, { toValue: 0, duration: 300, useNativeDriver: true }),
     ]).start(() => setLevelUpValue(null));
-  };
-
-  // ── Chip pulse: instant scale-up then spring back ──
-  const pulseChip = (key: Style) => {
-    chipScales[key].setValue(1.08);
-    Animated.spring(chipScales[key], {
-      toValue: 1,
-      useNativeDriver: true,
-      bounciness: 10,
-      speed: 14,
-    }).start();
   };
 
   // ── Timer urgency bar overlay ──────────────────────────────────
@@ -1352,15 +1260,13 @@ export default function HomeScreen() {
       Animated.timing(flashAnim, { toValue: 0,    duration: 200, useNativeDriver: true }),
     ]).start(() => {
       const currentInput = inputRef.current;
-      const currentStyle = styleRef.current;
       if (currentInput.trim()) {
         const wasFirstEverAnswer = useAuthStore.getState().answerHistory.length === 0;
-        const finalStyle = currentStyle ?? "honest";
         const newAnswer: Answer = {
           id: `local-${Date.now()}`,
           text: currentInput.trim(),
-          style: finalStyle,
-          votes: 0,
+          style: null,
+          reactionCount: 0,
           isOwn: true,
         };
         setAnswers((prev) => [newAnswer, ...prev]);
@@ -1376,14 +1282,15 @@ export default function HomeScreen() {
           won: false,
         });
         addAnsweredQuestionId(effectiveQuestionId);
+        animateXP(xpResult.xpGained);
         if (xpResult.leveledUp) triggerLevelUp(xpResult.newLevel);
-        syncXPToBackend("answer");
+        syncXPToBackend();
         syncStatsToBackend();
         syncAnswerToBackend(newAnswer);
         triggerAnswerReaction();
         maybeShowNotificationPrompt(wasFirstEverAnswer);
       }
-      setPhase("voting");
+      setPhase("results");
     });
   };
 
@@ -1392,11 +1299,9 @@ export default function HomeScreen() {
   // ── Reset when global lang changes ────────────────────────────
   useEffect(() => {
     stopTimer();
-    setPhase("style");
-    setStyle(null);
+    setPhase("answering");
     setInput("");
     setTimeLeft(ANSWER_TIME);
-    setVoted(null);
     setXpShown(false);
     setXpGained(0);
     setAnswers([]);
@@ -1415,18 +1320,14 @@ export default function HomeScreen() {
     lastCharLenRef.current = 0;
     setReactionVisible(false);
     reactionOpacity.setValue(0);
-    // The default reset above always lands on "style" — override back to
-    // "voting" with real answers if this question was already answered
+    // The default reset above always lands on a fresh "answering" — if
+    // this question was already answered, enterQuestion takes over the
+    // phase itself (lands on "results" with real answers loaded) instead
     // (otherwise a lang toggle would let the same question be answered
-    // again, undoing the whole point of answeredQuestionIds). Same rule as
-    // the mount effect's 2026-07-24 fix: if this is the LAST daily
-    // question and there's nothing left to answer, land on "results" full
-    // stop, regardless of hasVotable — otherwise a lang switch on the
-    // end-of-day screen could re-enter "voting" and take the "Alle teilen"
-    // button (only rendered in the results branch) with it.
-    const wasEndOfDay = !hasMoreDaily;
+    // again, undoing the whole point of answeredQuestionIds). Only start
+    // the timer for the genuinely-fresh case.
     enterQuestion(effectiveQuestionId).then((entered) => {
-      if (entered && wasEndOfDay) setPhase("results");
+      if (!entered) startTimer();
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [lang]);
@@ -1440,16 +1341,6 @@ export default function HomeScreen() {
       Animated.timing(fadeAnim, { toValue: 1, duration: 200, useNativeDriver: true }),
     ]).start();
     setLang(l);
-  };
-
-  // ── Style select → pulse → start timer ───────────────────────
-  const handleStyleSelect = (s: Style) => {
-    safeImpact(Haptics.ImpactFeedbackStyle.Light);
-    pulseChip(s);
-    setStyle(s);
-    setPhase("answering");
-    startTimer();
-    maybeShowSignupNudge(t, "answer", () => router.push("/(tabs)/profile"));
   };
 
   // Shows the "🌍 Willst du erinnert werden..." pre-prompt exactly once
@@ -1482,22 +1373,21 @@ export default function HomeScreen() {
   // ── Submit ────────────────────────────────────────────────────
   // Requires an account for daily/solo answers (room_id IS NULL — see
   // daily_answers_require_account.sql; party-room answers still allow
-  // guests, untouched). The question and styles stay visible to anyone —
-  // this is only enforced at the moment of tapping send, not a wall in
-  // front of the screen. Typed text/style survive the trip to sign-up via
+  // guests, untouched). The question stays visible to anyone — this is
+  // only enforced at the moment of tapping send, not a wall in front of
+  // the screen. Typed text survives the trip to sign-up via
   // useAuthStore.pendingAnswerDraft, restored by the effect below once
   // currentUser is set and matches this same question. Normally a guest
   // already saw maybeShowSignupNudge's earlier, friendlier prompt at
-  // style-pick/focus time (handleStyleSelect above); this is the
-  // unauthenticated safety net for the rare case they reach send without
-  // ever triggering it.
+  // input-focus time; this is the unauthenticated safety net for the
+  // rare case they reach send without ever triggering it.
   const submitAnswer = () => {
-    if (!input.trim() && !style) return;
+    if (!input.trim()) return;
     if (!currentUser) {
       useAuthStore.getState().setPendingAnswerDraft({
         questionId: effectiveQuestionId,
         text: input,
-        style: style ?? "honest",
+        style: null,
       });
       confirmAlert({
         title: t.home.answerRequiresAccountTitle,
@@ -1514,14 +1404,14 @@ export default function HomeScreen() {
     const wasFirstEverAnswer = useAuthStore.getState().answerHistory.length === 0;
     const newAnswer: Answer = {
       id: `local-${Date.now()}`,
-      text: input.trim() || t.common.noAnswer,
-      style: style ?? "honest",
-      votes: 0,
+      text: input.trim(),
+      style: null,
+      reactionCount: 0,
       isOwn: true,
     };
     setAnswers((prev) => [newAnswer, ...prev]);
     setInput("");
-    setPhase("voting");
+    setPhase("results");
     const xpResult = addXP(10);
     recordAnswerSubmitted();
     addAnswerToHistory({
@@ -1533,8 +1423,9 @@ export default function HomeScreen() {
       won: false,
     });
     addAnsweredQuestionId(effectiveQuestionId);
+    animateXP(xpResult.xpGained);
     if (xpResult.leveledUp) triggerLevelUp(xpResult.newLevel);
-    syncXPToBackend("answer");
+    syncXPToBackend();
     syncStatsToBackend();
     syncAnswerToBackend(newAnswer);
     triggerAnswerReaction();
@@ -1554,80 +1445,9 @@ export default function HomeScreen() {
     if (!draft) return;
     if (draft.questionId === effectiveQuestionId) {
       setInput(draft.text);
-      setStyle(draft.style as Style);
     }
     useAuthStore.getState().setPendingAnswerDraft(null);
   }, [currentUser, effectiveQuestionId]);
-
-  // ── Vote ──────────────────────────────────────────────────────
-  // Defense in depth: the card's onPress (voting-phase render below)
-  // already routes an unanswered tap to the sign-up nudge or a short
-  // explanation instead of ever calling this — this guard just makes it
-  // impossible for this function's XP/streak/history side effects to run
-  // for someone who hasn't answered THIS question, regardless of how it
-  // gets called. See hasAnsweredCurrent's comment for why that matters:
-  // iWon below would always be false for such a caller (none of the
-  // answers are theirs), silently zeroing their win streak, and
-  // updateLatestAnswer patches answerHistory[0] unconditionally — for a
-  // question they never answered, that's someone else's (an older) entry.
-  const handleVote = (id: string) => {
-    if (voted !== null || !hasAnsweredCurrent) return;
-    safeImpact(Haptics.ImpactFeedbackStyle.Medium);
-    playSound("vote");
-    setVoted(id);
-
-    const updated = [...answers]
-      .map((a) => (a.id === id ? { ...a, votes: a.votes + 1 } : a))
-      .sort((a, b) => b.votes - a.votes);
-    setAnswers(updated);
-
-    // +25 XP for voting, +100 more (combo-multiplied) if the player's own
-    // answer wins the round. recordRoundResult must run before the win-XP
-    // award so the multiplier reflects the streak *including* this round.
-    const winnerNow = updated[0];
-    const iWon = !!winnerNow?.isOwn;
-    const { streak } = recordRoundResult(iWon);
-    const comboMult = comboMultiplierForStreak(streak);
-
-    const voteXp = addXP(25);
-    const winXp = iWon ? addXP(Math.round(100 * comboMult)) : null;
-    const totalXp = voteXp.xpGained + (winXp?.xpGained ?? 0);
-    const leveledUp = voteXp.leveledUp || winXp?.leveledUp || false;
-    const finalLevel = winXp?.leveledUp ? winXp.newLevel : voteXp.newLevel;
-
-    updateLatestAnswer({ xpDelta: totalXp, won: iWon });
-    // award_xp_event('vote', id) now requires a matching votes row to
-    // already exist server-side (award_xp_event_consolidated.sql) — this
-    // has to wait for the insert below to actually land, not fire in
-    // parallel with it, or the XP check would race ahead of the vote it's
-    // checking for and reject a perfectly real vote.
-    syncVoteToBackend(id).then(() => syncXPToBackend("vote", id));
-    if (iWon) syncXPToBackend("win");
-    else syncStreakResetToBackend();
-
-    setTimeout(() => {
-      if (winnerNow?.isOwn) {
-        safeNotification(Haptics.NotificationFeedbackType.Success);
-        playSound("win");
-        // Profile (where the companion lives) may not be mounted right now
-        // — this durable flag is what lets the 'win' reaction still fire
-        // next time the player opens it, instead of being missed.
-        setPendingWin(true);
-      }
-      setPhase("results");
-      animateXP(totalXp);
-      if (leveledUp) triggerLevelUp(finalLevel);
-    }, 800);
-  };
-
-  // Voting is optional — a player who already submitted their own answer
-  // can skip straight to results without picking a favorite. No vote XP
-  // is awarded since no vote happened; the ReactionBar/vote cards stay
-  // available in the voting phase for anyone who wants to engage with them.
-  const handleSkipVoting = () => {
-    safeImpact(Haptics.ImpactFeedbackStyle.Light);
-    setPhase("results");
-  };
 
   const animateXP = (amount: number) => {
     setXpGained(amount);
@@ -1689,17 +1509,15 @@ export default function HomeScreen() {
 
   // ── Enter a fresh round for a given question ──────────────────
   // Shared by the mount fetch and handleNextDaily below: lands on the
-  // freshly loaded question's voting/results phase if it's already been
+  // freshly loaded question's results phase if it's already been
   // answered, otherwise resets every per-round animation/input value back
-  // to a fresh "style" phase.
+  // to a fresh "answering" phase and starts the timer.
   const enterFreshRound = async (questionId: string) => {
     setFollowingIds(new Set());
     const alreadyAnswered = await enterQuestion(questionId);
     if (!alreadyAnswered) {
-      setPhase("style");
-      setStyle(null);
+      setPhase("answering");
       setInput("");
-      setVoted(null);
       setXpShown(false);
       setXpGained(0);
       setAnswers([]);
@@ -1716,21 +1534,20 @@ export default function HomeScreen() {
     charShakeAnim.setValue(0);
     flashAnim.setValue(0);
     lastCharLenRef.current = 0;
+    if (!alreadyAnswered) startTimer();
   };
 
   // "✍️ Antworten" — the way back from peeking (viewing this question's
   // answers via peekAnswers, above, without having submitted one) to
   // actually answering it. Same reset shape as enterFreshRound's
-  // fresh-style branch, duplicated rather than shared: enterFreshRound's
+  // fresh-answering branch, duplicated rather than shared: enterFreshRound's
   // reset also runs unconditionally for the already-answered path, which
   // this must never touch — this only ever fires for THIS still-unanswered
   // question, never as part of loading a different one.
   const handleAnswerNow = () => {
     stopTimer();
-    setPhase("style");
-    setStyle(null);
+    setPhase("answering");
     setInput("");
-    setVoted(null);
     setXpShown(false);
     setXpGained(0);
     setAnswers([]);
@@ -1746,6 +1563,7 @@ export default function HomeScreen() {
     charShakeAnim.setValue(0);
     flashAnim.setValue(0);
     lastCharLenRef.current = 0;
+    startTimer();
   };
 
   // Advances to the next of today's 3 admin-confirmed daily questions
@@ -1758,7 +1576,7 @@ export default function HomeScreen() {
     if (!nextQ) return;
 
     // Peeking (peekAnswers above) opened a second way to reach this button
-    // without answering — Skip voting -> results -> Nächste Frage — on top
+    // without answering — peek -> results -> Nächste Frage — on top
     // of the existing explicit "Überspringen" (handleSkipQuestion below),
     // which is capped at 1/day via canSkipToday/recordSkip. Route both
     // through the same cap: advancing while the CURRENT question is still
@@ -1790,7 +1608,7 @@ export default function HomeScreen() {
     await enterFreshRound(nextQ.id);
   };
 
-  // "Überspringen" — style/answering phase only, max 1/day (canSkipToday/
+  // "Überspringen" — answering phase only, max 1/day (canSkipToday/
   // recordSkip, useProgressStore). Writes nothing to `answers`: no submit,
   // no syncAnswerToBackend, no XP, no streak — this question just gets
   // marked answered (skipped) locally so it never comes back this session,
@@ -2125,7 +1943,7 @@ export default function HomeScreen() {
             </Animated.View>
 
             {/* ── World Pulse Teaser — FOMO strip, real count only ── */}
-            {phase === "style" && !!todayAnswerCount && (
+            {phase === "answering" && !!todayAnswerCount && (
               <Animated.View style={[styles.worldPulse, flexRow(isRtl), { opacity: worldPulseOpacity }]}>
                 <View style={[styles.worldPulseDots, flexRow(isRtl)]}>
                   {/* Overlap direction must follow reading direction, not a
@@ -2153,7 +1971,13 @@ export default function HomeScreen() {
             )}
 
             {/* ── Timer bar (answering phase) ───────────────── */}
-            {phase === "answering" && (
+            {/* !!supaQuestion guards the same cold-start window as the
+                peek/skip buttons below: phase defaults to "answering"
+                before the daily question has resolved, and without this
+                the bar (and worse, the autoFocus input right after it)
+                would render — and the keyboard would pop — before the
+                question is even on screen. */}
+            {phase === "answering" && !!supaQuestion && (
               <View style={[styles.timerRow, flexRow(isRtl)]}>
                 <View style={[styles.timerTrack, isRtl && { transform: [{ scaleX: -1 }] }]}>
                   {/* Base: accent-colored fill */}
@@ -2198,86 +2022,13 @@ export default function HomeScreen() {
             )}
 
             {/* ═══════════════════════════════════════════════
-                PHASE: STYLE PICKER (mandatory before answering)
+                PHASE: ANSWERING — starts immediately, no style picker
+                gate (Phase 2 — style is no longer self-selected).
+                !!supaQuestion — same cold-start guard as the timer bar
+                above (see its comment).
             ═══════════════════════════════════════════════ */}
-            {phase === "style" && (
+            {phase === "answering" && !!supaQuestion && (
               <View>
-                <Text style={[styles.sectionLabel, isRtl && styles.rtl]}>
-                  {t.common.chooseStyle}
-                </Text>
-                <View style={styles.styleGrid}>
-                  {STYLE_META.map(({ key, emoji, color }) => (
-                    <Animated.View
-                      key={key}
-                      style={[
-                        styles.styleCardWrap,
-                        {
-                          opacity: chipEntranceAnims[key].opacity,
-                          transform: [
-                            { translateY: chipEntranceAnims[key].translateY },
-                            { scale: chipScales[key] },
-                            { scale: chipPressScales[key] },
-                          ],
-                        },
-                      ]}
-                    >
-                      <TouchableOpacity
-                        style={[styles.styleCard, { backgroundColor: color + "14", borderColor: color + "55" }]}
-                        onPress={() => handleStyleSelect(key)}
-                        onPressIn={() => handleChipPressIn(key)}
-                        onPressOut={() => handleChipPressOut(key)}
-                        activeOpacity={1}
-                      >
-                        <View style={[styles.styleIconWrap, { backgroundColor: color + "22" }]}>
-                          <Text style={styles.styleIcon}>{emoji}</Text>
-                        </View>
-                        <Text style={[styles.styleCardLabel, { color }]}>{t.common.styles[key]}</Text>
-                        <Text style={[styles.styleCardSub, { color: Colors.muted }]}>{t.home.timer55}</Text>
-                      </TouchableOpacity>
-                    </Animated.View>
-                  ))}
-                </View>
-
-                {/* Viewing is open to anyone, before they've written a word
-                    — only offered here (style phase, pre-timer), not once
-                    answering has actually started. */}
-                {!!supaQuestion && (
-                  <TouchableOpacity
-                    style={styles.peekAnswersBtn}
-                    onPress={() => peekAnswers(effectiveQuestionId)}
-                    activeOpacity={0.7}
-                  >
-                    <Text style={styles.peekAnswersTxt}>👀 {t.home.peekAnswersBtn}</Text>
-                  </TouchableOpacity>
-                )}
-              </View>
-            )}
-
-            {/* ═══════════════════════════════════════════════
-                PHASE: ANSWERING
-            ═══════════════════════════════════════════════ */}
-            {phase === "answering" && (
-              <View>
-                {style && (() => {
-                  const m = STYLE_META.find((s) => s.key === style)!;
-                  return (
-                    <View style={[styles.activeBadge, { borderColor: m.color, backgroundColor: m.color + "18" }]}>
-                      <Text style={styles.activeBadgeEmoji}>{m.emoji}</Text>
-                      <Text style={[styles.activeBadgeTxt, { color: m.color }]}>{t.common.styles[style]}</Text>
-                      <TouchableOpacity onPress={() => {
-                        stopTimer();
-                        setPhase("style");
-                        setStyle(null);
-                        setInput("");
-                        progressAnim.setValue(1);
-                        urgencyAnim.setValue(0);
-                      }}>
-                        <Text style={styles.changeTxt}>{t.solo.changeStyle}</Text>
-                      </TouchableOpacity>
-                    </View>
-                  );
-                })()}
-
                 <View style={styles.inputWrap}>
                   <TextInput
                     style={[styles.input, isRtl && styles.rtl]}
@@ -2319,21 +2070,36 @@ export default function HomeScreen() {
                     <Text style={styles.submitTxt}>{t.common.submitAnswer}</Text>
                   </AnimatedTouchable>
                 </View>
+
+                {/* Viewing is open to anyone, before they've written a word
+                    — moved here from the removed style-picker phase, which
+                    used to be the only pre-timer moment; answering starts
+                    the timer immediately now, so this is the only phase
+                    left to offer it in. */}
+                {!!supaQuestion && (
+                  <TouchableOpacity
+                    style={styles.peekAnswersBtn}
+                    onPress={() => peekAnswers(effectiveQuestionId)}
+                    activeOpacity={0.7}
+                  >
+                    <Text style={styles.peekAnswersTxt}>👀 {t.home.peekAnswersBtn}</Text>
+                  </TouchableOpacity>
+                )}
               </View>
             )}
 
-            {/* ── Skip: style/answering only, subtle secondary style — not
+            {/* ── Skip: answering only, subtle secondary style — not
                 as prominent as the submit button. Stays visible (disabled,
                 grayed) once today's one skip is used instead of
                 disappearing — otherwise Q2/Q3 look like skipping was
                 never an option at all, when it's really just a 1/day cap
                 already spent on an earlier question. !!supaQuestion
                 guards against the cold-start window where `phase` is
-                already its initial "style" but the daily question hasn't
-                resolved yet — without it, a tap there would record a skip
-                against effectiveQuestionId === "" and burn the day's only
-                skip on nothing. ── */}
-            {(phase === "style" || phase === "answering") && !!supaQuestion && (
+                already its initial "answering" but the daily question
+                hasn't resolved yet — without it, a tap there would record
+                a skip against effectiveQuestionId === "" and burn the
+                day's only skip on nothing. ── */}
+            {phase === "answering" && !!supaQuestion && (
               <TouchableOpacity
                 style={[styles.skipDailyBtn, !canSkipToday() && styles.skipDailyBtnDisabled]}
                 onPress={handleSkipQuestion}
@@ -2348,139 +2114,14 @@ export default function HomeScreen() {
             )}
 
             {/* ═══════════════════════════════════════════════
-                PHASE: VOTING — reachable either after the player has
-                submitted their own answer (the normal flow), or via
-                peekAnswers above without having answered at all. Viewing
-                is open either way; hasAnsweredCurrent is what still gates
-                actually casting a vote (see the card onPress below and
-                handleVote's own guard).
-            ═══════════════════════════════════════════════ */}
-            {phase === "voting" && (
-              <View>
-                {!hasAnsweredCurrent && (
-                  <TouchableOpacity style={styles.answerNowBtn} onPress={handleAnswerNow} activeOpacity={0.85}>
-                    <Text style={styles.answerNowTxt}>✍️ {t.home.answerNowBtn}</Text>
-                  </TouchableOpacity>
-                )}
-                {currentUser && !hasAnsweredCurrent && dismissedHintFor !== effectiveQuestionId && (
-                  <View style={styles.answerFirstHint}>
-                    <View style={[styles.answerFirstHintRow, flexRow(isRtl)]}>
-                      <View style={{ flex: 1 }}>
-                        <Text style={[styles.answerFirstHintTitle, isRtl && styles.rtl]}>
-                          {t.home.answerFirstHintTitle}
-                        </Text>
-                        <Text style={[styles.answerFirstHintMsg, isRtl && styles.rtl]}>
-                          {t.home.answerFirstHintMsg}
-                        </Text>
-                      </View>
-                      <TouchableOpacity
-                        onPress={() => setDismissedHintFor(effectiveQuestionId)}
-                        activeOpacity={0.7}
-                        style={styles.answerFirstHintClose}
-                        accessibilityLabel={t.common.dismiss}
-                      >
-                        <Text style={styles.answerFirstHintCloseTxt}>✕</Text>
-                      </TouchableOpacity>
-                    </View>
-                  </View>
-                )}
-                <Text style={[styles.sectionLabel, isRtl && styles.rtl]}>
-                  {t.common.voteForBest}
-                </Text>
-                {(() => {
-                  const visibleAnswers = answers.filter((a) => !hiddenAnswerIds.has(a.id) && (!a.userId || !blockedUserIds.has(a.userId)));
-                  return (
-                    <>
-                      {visibleAnswers.map((a) => {
-                        const m = STYLE_META.find((s) => s.key === a.style)!;
-                        const isVoted = voted === a.id;
-                        return (
-                          <TouchableOpacity
-                            key={a.id}
-                            style={[
-                              styles.answerCard,
-                              a.isOwn && styles.answerCardOwn,
-                              isVoted && styles.answerCardVoted,
-                            ]}
-                            onPress={() => {
-                              if (a.isOwn) return;
-                              if (!hasAnsweredCurrent) {
-                                if (!currentUser) maybeShowSignupNudge(t, "vote", () => router.push("/(tabs)/profile"));
-                                else showAlert("", t.home.voteRequiresAnswerMsg);
-                                return;
-                              }
-                              handleVote(a.id);
-                            }}
-                            activeOpacity={a.isOwn || voted !== null ? 1 : 0.75}
-                            disabled={!!a.isOwn || voted !== null}
-                          >
-                            <View style={[styles.answerTop, flexRow(isRtl)]}>
-                              <View style={[styles.styleBadge, { backgroundColor: m.color + "22", borderColor: m.color + "55" }]}>
-                                <Text style={styles.styleBadgeEmoji}>{m.emoji}</Text>
-                                <Text style={[styles.styleBadgeTxt, { color: m.color }]}>{t.common.styles[a.style]}</Text>
-                              </View>
-                              {!a.isOwn && hasAnsweredCurrent && (
-                                <Text style={[styles.voteHint, voted !== null && styles.voteHintHidden]}>
-                                  {t.common.voteHint}
-                                </Text>
-                              )}
-                            </View>
-                            {renderAuthorLabel(a)}
-                            <Text style={[styles.answerTxt, isRtl && styles.rtl]}>{a.text}</Text>
-                            {isVoted && <Text style={styles.votedMark}>❤️ {t.common.yourPick}</Text>}
-                            <View style={[styles.answerCardFooterRow, flexRow(isRtl)]}>
-                              {isRealAnswerId(a.id) && <ReactionBar answerId={a.id} isRtl={isRtl} isOwn={a.isOwn} />}
-                              {!a.isOwn && isRealAnswerId(a.id) && (
-                                <TouchableOpacity
-                                  onPress={() => setReportingId(a.id)}
-                                  activeOpacity={0.7}
-                                  accessibilityLabel={t.report.flagLabel}
-                                  style={styles.reportBtn}
-                                >
-                                  <Text style={styles.reportBtnTxt}>🚩</Text>
-                                </TouchableOpacity>
-                              )}
-                            </View>
-                          </TouchableOpacity>
-                        );
-                      })}
-                      {/* No real answers besides the player's own (disabled)
-                          card — an honest empty state instead of the old
-                          SEED_ANSWERS mock filler that used to backfill this
-                          list. */}
-                      {!visibleAnswers.some((a) => !a.isOwn) && (
-                        <View style={styles.noOtherAnswersCard}>
-                          <Text style={[styles.noOtherAnswersTxt, isRtl && styles.rtl]}>
-                            {t.common.noOtherAnswersYet}
-                          </Text>
-                        </View>
-                      )}
-                    </>
-                  );
-                })()}
-
-                {/* Voting is optional — always visible/tappable regardless
-                    of whether the player has voted, so it can't gate
-                    progress the way a required vote used to. */}
-                <TouchableOpacity
-                  style={styles.skipVotingBtn}
-                  onPress={handleSkipVoting}
-                  activeOpacity={0.75}
-                >
-                  <Text style={styles.skipVotingTxt}>{t.common.skipVoting}</Text>
-                </TouchableOpacity>
-              </View>
-            )}
-
-            {/* ═══════════════════════════════════════════════
-                PHASE: RESULTS
+                PHASE: RESULTS — reached directly after answering, or via
+                peekAnswers without having answered at all (no voting gate
+                in between anymore).
             ═══════════════════════════════════════════════ */}
             {phase === "results" && (
               <View>
-                {/* Reachable while peeking too (voting phase's "Skip
-                    voting" doubles as "see results" for a viewer who
-                    hasn't answered) — same way back as the voting phase
-                    above, so peeking never leaves anyone stranded here. */}
+                {/* Reachable while peeking too — the way back for a viewer
+                    who hasn't answered this question. */}
                 {!hasAnsweredCurrent && (
                   <TouchableOpacity style={styles.answerNowBtn} onPress={handleAnswerNow} activeOpacity={0.85}>
                     <Text style={styles.answerNowTxt}>✍️ {t.home.answerNowBtn}</Text>
@@ -2514,16 +2155,21 @@ export default function HomeScreen() {
                   <View style={styles.winnerCard}>
                     <View style={styles.winnerGlow} />
                     {(() => {
-                      const m = STYLE_META.find((s) => s.key === winner.style)!;
+                      // Null for every new answer (no self-picked style
+                      // anymore) — only historical pre-migration answers
+                      // still have one, so the badge is conditional.
+                      const m = winner.style ? STYLE_META.find((s) => s.key === winner.style) : null;
                       return (
                         <>
-                          <View style={[styles.styleBadge, { backgroundColor: m.color + "22", borderColor: m.color + "55", marginBottom: Spacing.sm }]}>
-                            <Text style={styles.styleBadgeEmoji}>{m.emoji}</Text>
-                            <Text style={[styles.styleBadgeTxt, { color: m.color }]}>{t.common.styles[winner.style]}</Text>
-                          </View>
+                          {m && (
+                            <View style={[styles.styleBadge, { backgroundColor: m.color + "22", borderColor: m.color + "55", marginBottom: Spacing.sm }]}>
+                              <Text style={styles.styleBadgeEmoji}>{m.emoji}</Text>
+                              <Text style={[styles.styleBadgeTxt, { color: m.color }]}>{t.common.styles[m.key]}</Text>
+                            </View>
+                          )}
                           {renderAuthorLabel(winner)}
                           <Text style={[styles.winnerTxt, isRtl && styles.rtl]}>{winner.text}</Text>
-                          <Text style={styles.winnerVotes}>❤️ {winner.votes} {t.solo.votes}</Text>
+                          <Text style={styles.winnerVotes}>❤️ {t.home.reactionsCount(winner.reactionCount)}</Text>
                           <View style={[styles.answerCardFooterRow, flexRow(isRtl)]}>
                             {isRealAnswerId(winner.id) && <ReactionBar answerId={winner.id} isRtl={isRtl} isOwn={winner.isOwn} />}
                             {!winner.isOwn && isRealAnswerId(winner.id) && (
@@ -2552,27 +2198,30 @@ export default function HomeScreen() {
 
                 {nearMissMargin !== null && nearMissMargin >= 1 && nearMissMargin <= 3 && (
                   <View style={styles.nearMissBadge}>
-                    <Text style={[styles.nearMissTxt, isRtl && styles.centerRtl]}>{t.common.nearMiss(nearMissMargin)}</Text>
+                    <Text style={[styles.nearMissTxt, isRtl && styles.centerRtl]}>{t.home.nearMissReactions(nearMissMargin)}</Text>
                   </View>
                 )}
 
                 <Text style={[styles.sectionLabel, { marginTop: Spacing.lg }, isRtl && styles.rtl]}>
                   {t.solo.allResults}
                 </Text>
-                {[...answers].sort((a, b) => b.votes - a.votes).filter((a) => !hiddenAnswerIds.has(a.id) && (!a.userId || !blockedUserIds.has(a.userId))).map((a, i) => {
-                  const m = STYLE_META.find((s) => s.key === a.style)!;
-                  const total = answers.reduce((sum, x) => sum + x.votes, 0);
-                  const pct = total > 0 ? Math.round((a.votes / total) * 100) : 0;
+                {[...answers].sort((a, b) => b.reactionCount - a.reactionCount).filter((a) => !hiddenAnswerIds.has(a.id) && (!a.userId || !blockedUserIds.has(a.userId))).map((a, i) => {
+                  const m = a.style ? STYLE_META.find((s) => s.key === a.style) : null;
+                  const barColor = m?.color ?? Colors.accent;
+                  const total = answers.reduce((sum, x) => sum + x.reactionCount, 0);
+                  const pct = total > 0 ? Math.round((a.reactionCount / total) * 100) : 0;
                   return (
                     <View key={a.id} style={[styles.resultRow, flexRow(isRtl), a.isOwn && styles.answerCardOwn]}>
                       <Text style={styles.rank}>#{i + 1}</Text>
                       <View style={styles.resultBody}>
-                        <View style={[styles.answerTop, flexRow(isRtl), { marginBottom: 4 }]}>
-                          <View style={[styles.styleBadge, { backgroundColor: m.color + "22", borderColor: m.color + "55" }]}>
-                            <Text style={styles.styleBadgeEmoji}>{m.emoji}</Text>
-                            <Text style={[styles.styleBadgeTxt, { color: m.color }]}>{t.common.styles[a.style]}</Text>
+                        {m && (
+                          <View style={[styles.answerTop, flexRow(isRtl), { marginBottom: 4 }]}>
+                            <View style={[styles.styleBadge, { backgroundColor: m.color + "22", borderColor: m.color + "55" }]}>
+                              <Text style={styles.styleBadgeEmoji}>{m.emoji}</Text>
+                              <Text style={[styles.styleBadgeTxt, { color: m.color }]}>{t.common.styles[m.key]}</Text>
+                            </View>
                           </View>
-                        </View>
+                        )}
                         <View style={[styles.authorRow, flexRow(isRtl)]}>
                           {renderAuthorLabel(a)}
                           {!a.isOwn && a.userId && currentUser && (() => {
@@ -2599,9 +2248,9 @@ export default function HomeScreen() {
                         <Text style={[styles.answerTxt, isRtl && styles.rtl]}>{a.text}</Text>
                         <View style={[styles.resultBarRow, flexRow(isRtl)]}>
                           <View style={[styles.resultTrack, isRtl && { transform: [{ scaleX: -1 }] }]}>
-                            <View style={[styles.resultFill, { width: `${pct}%`, backgroundColor: m.color }]} />
+                            <View style={[styles.resultFill, { width: `${pct}%`, backgroundColor: barColor }]} />
                           </View>
-                          <Text style={[styles.resultPct, { color: m.color }]}>{pct}%</Text>
+                          <Text style={[styles.resultPct, { color: barColor }]}>{pct}%</Text>
                         </View>
                         <View style={[styles.answerCardFooterRow, flexRow(isRtl)]}>
                           {isRealAnswerId(a.id) && <ReactionBar answerId={a.id} isRtl={isRtl} isOwn={a.isOwn} />}
@@ -3176,8 +2825,12 @@ const cliffStyles = StyleSheet.create({
   remindTxtOn: { color: Colors.green },
 });
 
-// ── World Emotion Bar — daily_stats when available, else derived from
-// the answers already on screen ─────────────────────────────────
+// ── World Emotion Bar — % of today's RECEIVED reactions per companion
+// style (get_today_reaction_stats), not self-selected answer style
+// anymore (Phase 2) — caller (the effect above) hides this entirely
+// (worldStats null) rather than passing an all-zero stats object.
+// Nothing below needed to change: it was always just a generic
+// percentage-bars renderer over STYLE_META. ─────────────────────
 function WorldEmotionBar({ lang, stats }: { lang: Lang; stats: Record<Style, number> }) {
   const t = translations[lang];
   const isRtl = lang === "AR";
@@ -3539,18 +3192,6 @@ const styles = StyleSheet.create({
   timerNum:   { fontSize: 16, fontWeight: "900", minWidth: 36, textAlign: "right" },
 
   sectionLabel: { ...Typography.label, color: Colors.muted, textTransform: "uppercase", letterSpacing: 1.2, marginBottom: Spacing.sm },
-  styleGrid:    { flexDirection: "row", flexWrap: "wrap", gap: 8, marginBottom: Spacing.md },
-  styleCardWrap:{ width: "47.5%" },
-  styleCard:    { backgroundColor: Colors.surface, borderRadius: BorderRadius.lg, paddingVertical: 12, paddingHorizontal: 12, alignItems: "center", borderWidth: 1, borderColor: Colors.border, gap: 4 },
-  styleIconWrap:{ width: 36, height: 36, borderRadius: BorderRadius.full, justifyContent: "center", alignItems: "center" },
-  styleIcon:    { fontSize: 20 },
-  styleCardLabel: { ...Typography.body, fontWeight: "700" },
-  styleCardSub:   { ...Typography.caption },
-
-  activeBadge:      { flexDirection: "row", alignItems: "center", gap: 8, borderRadius: BorderRadius.full, paddingHorizontal: 14, paddingVertical: 6, borderWidth: 1, marginBottom: Spacing.md, alignSelf: "flex-start" },
-  activeBadgeEmoji: { fontSize: 16 },
-  activeBadgeTxt:   { ...Typography.body, fontWeight: "600" },
-  changeTxt:        { ...Typography.caption, color: Colors.muted, marginLeft: 4 },
 
   inputWrap: { backgroundColor: Colors.surface, borderRadius: BorderRadius.lg, borderWidth: 1, borderColor: Colors.border, padding: Spacing.md, marginBottom: Spacing.sm },
   input:     { ...Typography.body, color: Colors.text, minHeight: 80, textAlignVertical: "top" },
@@ -3568,19 +3209,8 @@ const styles = StyleSheet.create({
   submitBtnShadowOff: { shadowOpacity: 0 },
   submitTxt:    { ...Typography.button, color: "#fff", fontSize: 16 },
 
-  skipVotingBtn: {
-    borderRadius: BorderRadius.lg,
-    paddingVertical: 14,
-    alignItems: "center",
-    borderWidth: 1,
-    borderColor: Colors.border,
-    marginTop: Spacing.xs,
-    marginBottom: Spacing.lg,
-  },
-  skipVotingTxt: { ...Typography.button, color: Colors.muted, fontSize: 15 },
-
-  // Deliberately smaller/quieter than skipVotingBtn above — a full-width
-  // outlined card would compete with the submit button, not defer to it.
+  // Deliberately smaller/quieter than the submit button — a full-width
+  // outlined card would compete with it, not defer to it.
   skipDailyBtn: {
     alignSelf: "center",
     borderRadius: BorderRadius.full,
@@ -3594,7 +3224,7 @@ const styles = StyleSheet.create({
   skipDailyTxt: { ...Typography.caption, color: Colors.muted, fontWeight: "600" },
 
   // Same quiet pill treatment as skipDailyBtn above — a secondary,
-  // low-emphasis affordance next to the primary style-picker action.
+  // low-emphasis affordance next to the submit button.
   peekAnswersBtn: {
     alignSelf: "center",
     borderRadius: BorderRadius.full,
@@ -3607,8 +3237,7 @@ const styles = StyleSheet.create({
   peekAnswersTxt: { ...Typography.caption, color: Colors.muted, fontWeight: "600" },
 
   // The way back from peeking to actually answering — accent-outlined
-  // (not muted like skipVotingBtn) since it's the primary action while
-  // viewing without having answered, not a secondary "never mind".
+  // since it's the primary action while viewing without having answered.
   answerNowBtn: {
     borderRadius: BorderRadius.lg,
     paddingVertical: 14,
@@ -3618,21 +3247,6 @@ const styles = StyleSheet.create({
     marginBottom: Spacing.md,
   },
   answerNowTxt: { ...Typography.button, color: Colors.accent, fontSize: 15 },
-
-  // Soft, dismissible — a hint, not a wall (see voting-phase render).
-  answerFirstHint: {
-    backgroundColor: Colors.accentDim,
-    borderRadius: BorderRadius.lg,
-    borderWidth: 1,
-    borderColor: Colors.accent + "55",
-    padding: Spacing.md,
-    marginBottom: Spacing.md,
-  },
-  answerFirstHintRow: { alignItems: "flex-start", gap: Spacing.sm },
-  answerFirstHintTitle: { ...Typography.body, color: Colors.accent, fontWeight: "700", marginBottom: 2 },
-  answerFirstHintMsg: { ...Typography.caption, color: Colors.sub },
-  answerFirstHintClose: { padding: 4 },
-  answerFirstHintCloseTxt: { ...Typography.body, color: Colors.muted, fontWeight: "700" },
 
   skipToastPosition: { position: "absolute", alignSelf: "center" },
   skipToast: {
@@ -3650,9 +3264,7 @@ const styles = StyleSheet.create({
   },
   skipToastTxt: { ...Typography.body, color: Colors.text, fontWeight: "600" },
 
-  answerCard:      { backgroundColor: Colors.surface, borderRadius: BorderRadius.lg, padding: Spacing.md, marginBottom: Spacing.sm, borderWidth: 1, borderColor: Colors.border, gap: Spacing.sm },
   answerCardOwn:   { borderColor: Colors.accent, backgroundColor: "rgba(109,40,217,0.08)" },
-  answerCardVoted: { borderColor: "#BE185D", backgroundColor: "rgba(190,24,93,0.07)" },
   answerTop:       { flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
   styleBadge:      { flexDirection: "row", alignItems: "center", gap: 4, borderRadius: BorderRadius.full, paddingHorizontal: 10, paddingVertical: 4, borderWidth: 1 },
   styleBadgeEmoji: { fontSize: 13 },
@@ -3672,17 +3284,10 @@ const styles = StyleSheet.create({
   miniFollowBtnOn: { backgroundColor: Colors.surfaceHigh, borderWidth: 1, borderColor: Colors.accent + "55" },
   miniFollowBtnTxt: { fontSize: 11, fontWeight: "700", color: "#fff" },
   miniFollowBtnTxtOn: { color: Colors.accent },
-  voteHint:        { ...Typography.caption, color: Colors.muted },
-  voteHintHidden:  { opacity: 0 },
   answerTxt:       { ...Typography.body, color: Colors.text, lineHeight: 22 },
-  votedMark:       { ...Typography.caption, color: "#BE185D", fontWeight: "600" },
   answerCardFooterRow: { alignItems: "center", justifyContent: "space-between" },
   reportBtn:       { padding: 2 },
   reportBtnTxt:    { fontSize: 13, opacity: 0.6 },
-
-  // Voting phase, no real answers besides the player's own yet.
-  noOtherAnswersCard: { backgroundColor: Colors.surface, borderRadius: BorderRadius.lg, padding: Spacing.md, marginBottom: Spacing.sm, borderWidth: 1, borderColor: Colors.border, alignItems: "center" },
-  noOtherAnswersTxt:  { ...Typography.body, color: Colors.muted, textAlign: "center" },
 
   xpBadge: { alignSelf: "center", backgroundColor: Colors.accent, borderRadius: BorderRadius.full, paddingHorizontal: 24, paddingVertical: 10, marginBottom: Spacing.lg, shadowColor: Colors.accent, shadowOffset: { width: 0, height: 8 }, shadowOpacity: 0.5, shadowRadius: 16, elevation: 8 },
   xpText:  { fontSize: 22, fontWeight: "900", color: "#fff", letterSpacing: -0.5 },

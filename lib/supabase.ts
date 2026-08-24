@@ -544,12 +544,21 @@ export const answers = {
   // answers — see the 2026-07-21 fix in app/(tabs)/index.tsx for the bug
   // this was added to help diagnose (the query itself was always correctly
   // scoped; the bug was stale async fetches in the caller, not this filter).
+  //
+  // reactions(count) — a PostgREST aggregate embed via the reactions.
+  // answer_id FK, not a query filter — gives each row a
+  // `reactions: [{ count: N }]` array (empty array, not a null/0 count,
+  // when an answer has zero reactions). Added for Heute's reaction-based
+  // winner/near-miss/world-mood ranking (app/(tabs)/index.tsx) once voting
+  // was removed; Party, which also calls this function, just ignores the
+  // extra field.
   getForQuestion: async (question_id: string, room_id?: string, limit?: number) => {
     let query = supabase
       .from("answers")
       .select(`
         *,
-        users:user_id (username, avatar_url, level)
+        users:user_id (username, avatar_url, level),
+        reactions(count)
       `)
       .eq("question_id", question_id)
       .eq("is_flagged", false)
@@ -597,7 +606,8 @@ export const answers = {
       .from("answers")
       .select(`
         *,
-        users:user_id (username, avatar_url, level)
+        users:user_id (username, avatar_url, level),
+        reactions(count)
       `)
       .eq("question_id", question_id)
       .eq("is_flagged", false)
@@ -698,6 +708,21 @@ export const answers = {
       throw insertError;
     }
     // vote_count is maintained by the on_vote_insert trigger — no RPC needed.
+  },
+
+  // Reaction-based winner claim (reaction_worldmood_and_winner.sql) — the
+  // daily flow's replacement for the vote-triggered win/combo-streak
+  // bonus, since nothing sets votes for daily answers anymore. Idempotent
+  // and server-authoritative (reuses answers.is_winner): safe to call
+  // speculatively every time results loads/reloads for a question the
+  // caller has answered — returns true only the one time this exact
+  // answer's reaction count actually overtakes every other answer to the
+  // same question, false every other time (already claimed, not winning
+  // yet, or not the author).
+  claimReactionWin: async (answerId: string): Promise<boolean> => {
+    const { data, error } = await supabase.rpc("claim_reaction_win", { p_answer_id: answerId });
+    if (error) throw error;
+    return !!data;
   },
 };
 
@@ -1541,11 +1566,33 @@ export const stats = {
     return data;
   },
 
+  // WorldEmotionBar's data source since voting was removed from the daily
+  // flow (reaction_worldmood_and_winner.sql) — daily_stats (getToday
+  // above) is still read by the old self-selected-style code path but
+  // stopped growing its per-style buckets once new answers save style =
+  // null; this counts RECEIVED reactions on today's answers instead, same
+  // four-count-plus-total shape so the caller's percentage math is
+  // unchanged.
+  getTodayReactionStats: async () => {
+    const { data, error } = await supabase.rpc("get_today_reaction_stats");
+    if (error) throw error;
+    const row = (data as any[])?.[0] ?? null;
+    return row as {
+      funny_count: number; honest_count: number; brave_count: number; empathy_count: number; total_reactions: number;
+    } | null;
+  },
+
   // Fallback path for daily_stats (see supabase/sql/daily_stats_fix.sql):
   // rounds that insert a real `answers` row get counted by the
   // on_answer_inserted trigger; call this instead, never in addition,
   // when that insert didn't happen — otherwise the answer double-counts.
-  recordStyle: async (style: string) => {
+  // style is nullable since Phase 2: the daily flow's local answer object
+  // always has style null now (no more self-picked style), and
+  // record_answer_with_style/update_daily_stats already treat a
+  // non-matching (or null) style as "count toward total_answers only,
+  // no per-style bucket" — no SQL change needed, just widening this to
+  // accept what the caller actually has.
+  recordStyle: async (style: string | null) => {
     const { error } = await supabase.rpc("record_answer_with_style", { p_style: style });
     if (error) throw error;
   },
