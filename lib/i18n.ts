@@ -174,15 +174,16 @@ export interface Translations {
     question: string;
     playWithFriends: string;
     playerCount: string;
-    // Top-level room-size picker (entry phase, step 1) — duel/group/big
-    // each pick a max_players and advance to the existing category/arena
+    // Top-level room-size picker (entry phase, step 1) — group/big each
+    // pick a max_players and advance to the existing category/arena
     // picker (freePlayTitle/arenaCardSubtitle below, step 2) before the
-    // room is actually created. See PARTY_ROOM_MODES in party.tsx.
+    // room is actually created. See PARTY_ROOM_MODES in party.tsx. Used
+    // to also have a "duel" entry (2 players, creatable without an
+    // account) — removed as redundant with group (2-8 players).
     roomModes: {
       // badge: short pill label on the entry-phase mode card (party.tsx's
       // entryModeCardBadge) — distinct from subtitle, which doubles as the
       // step-2 header line under "Kategorie wählen".
-      duel: { title: string; subtitle: string; badge: string };
       group: { title: string; subtitle: string; badge: string };
       big: { title: string; subtitle: string; badge: string };
     };
@@ -196,12 +197,6 @@ export interface Translations {
     // "join by code" card.
     inviteLabel: string;
     guestNamePlaceholder: string;
-    // Guest duel (2er) creation only — shown when a logged-out player taps
-    // "2er" without having filled in the nickname field above the mode
-    // grid yet (2-8er/Big Party still use notLoggedInTitle/
-    // createNotLoggedInMsg below — they still require an account).
-    guestNameRequiredTitle: string;
-    guestNameRequiredMsg: string;
     codePlaceholder: string;
     join: string;
     invalidCodeTitle: string;
@@ -1185,7 +1180,6 @@ export const translations: Record<Lang, Translations> = {
       playWithFriends:  "Spiele mit Freunden",
       playerCount:      "Wähle deinen Spielmodus",
       roomModes: {
-        duel:  { title: "Duell",    subtitle: "Duell · genau 2 Spieler", badge: "Kopf an Kopf" },
         group: { title: "Crew",     subtitle: "Kleine Gruppe · bis zu 8 Spieler", badge: "Team-Vibes" },
         big:   { title: "Big Party", subtitle: "Große Runde · bis zu 100 Spieler", badge: "Mega-Runde" },
       },
@@ -1197,8 +1191,6 @@ export const translations: Record<Lang, Translations> = {
       orJoin:           "oder",
       inviteLabel:      "Einladung bekommen?",
       guestNamePlaceholder: "Dein Spitzname",
-      guestNameRequiredTitle: "Name erforderlich",
-      guestNameRequiredMsg:   "Gib oben einen Spitznamen ein, um ein 2er-Duell zu erstellen.",
       codePlaceholder:  "6-stelliger Code",
       join:             "Los",
       invalidCodeTitle: "Ungültiger Code",
@@ -2081,7 +2073,6 @@ export const translations: Record<Lang, Translations> = {
       playWithFriends:  "العب مع الأصدقاء",
       playerCount:      "اختر وضع اللعب",
       roomModes: {
-        duel:  { title: "ثنائي",       subtitle: "مبارزة · لاعبان بالضبط", badge: "وجهاً لوجه" },
         group: { title: "٢-٨ لاعبين",  subtitle: "مجموعة صغيرة · حتى ٨ لاعبين", badge: "روح الفريق" },
         big:   { title: "بيغ بارتي",   subtitle: "جولة كبيرة · حتى ١٠٠ لاعب", badge: "جولة ضخمة" },
       },
@@ -2093,8 +2084,6 @@ export const translations: Record<Lang, Translations> = {
       orJoin:           "أو",
       inviteLabel:      "عندك دعوة؟",
       guestNamePlaceholder: "اسمك المستعار",
-      guestNameRequiredTitle: "الاسم مطلوب",
-      guestNameRequiredMsg:   "أدخل اسماً مستعاراً أعلاه لإنشاء مبارزة ثنائية.",
       codePlaceholder:  "رمز من ٦ أحرف",
       join:             "يلا",
       invalidCodeTitle: "رمز غير صالح",
@@ -2977,7 +2966,6 @@ export const translations: Record<Lang, Translations> = {
       playWithFriends:  "Play with friends",
       playerCount:      "Choose your game mode",
       roomModes: {
-        duel:  { title: "1v1",          subtitle: "Duel · exactly 2 players", badge: "Head to Head" },
         group: { title: "2-8 Players",  subtitle: "Small group · up to 8 players", badge: "Team Vibes" },
         big:   { title: "Big Party",    subtitle: "Large room · up to 100 players", badge: "Mega Round" },
       },
@@ -2989,8 +2977,6 @@ export const translations: Record<Lang, Translations> = {
       orJoin:           "or",
       inviteLabel:      "Got an invite?",
       guestNamePlaceholder: "Your nickname",
-      guestNameRequiredTitle: "Nickname required",
-      guestNameRequiredMsg:   "Enter a nickname above to create a 2-player duel.",
       codePlaceholder:  "6-char code",
       join:             "Go",
       invalidCodeTitle: "Invalid code",

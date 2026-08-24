@@ -172,6 +172,12 @@ export default function HomeScreen() {
   const [phase,    setPhase]    = useState<Phase>("answering");
   const [input,    setInput]    = useState("");
   const [timeLeft, setTimeLeft] = useState(ANSWER_TIME);
+  // Gates startTimer(): flips true on the input's first empty->non-empty
+  // transition for the current question, never again after that (clearing
+  // and retyping doesn't restart it). Reset to false alongside timeLeft
+  // wherever a fresh answering round begins — see enterFreshRound,
+  // handleAnswerNow, and the lang-reset effect.
+  const [timerStarted, setTimerStarted] = useState(false);
   const [answers,  setAnswers]  = useState<Answer[]>([]);
   const [xpShown,  setXpShown]  = useState(false);
   const [xpGained, setXpGained] = useState(0);
@@ -731,13 +737,12 @@ export default function HomeScreen() {
           setDailyQuestions(dailyRows);
           setDailyIndex(startIndex);
           setSupaQuestion(dailyRows[startIndex]);
-          const entered = await enterQuestion(dailyRows[startIndex].id);
+          await enterQuestion(dailyRows[startIndex].id);
           // enterQuestion only takes over the phase for an
           // already-answered question (lands on "results"); for a fresh
           // one it returns false and leaves phase at its "answering"
-          // default, so the timer — previously only ever started by
-          // picking a style — has to be started explicitly here instead.
-          if (!entered) startTimer();
+          // default, timer not yet started — startTimer() now fires from
+          // the input's onChangeText, on the player's first keystroke.
           // "On app open" reminder resync — not awaited (and given its own
           // catch, isolated from the surrounding try/catch) so a
           // notification-scheduling hiccup can never look like the daily
@@ -1302,6 +1307,7 @@ export default function HomeScreen() {
     setPhase("answering");
     setInput("");
     setTimeLeft(ANSWER_TIME);
+    setTimerStarted(false);
     setXpShown(false);
     setXpGained(0);
     setAnswers([]);
@@ -1324,11 +1330,10 @@ export default function HomeScreen() {
     // this question was already answered, enterQuestion takes over the
     // phase itself (lands on "results" with real answers loaded) instead
     // (otherwise a lang toggle would let the same question be answered
-    // again, undoing the whole point of answeredQuestionIds). Only start
-    // the timer for the genuinely-fresh case.
-    enterQuestion(effectiveQuestionId).then((entered) => {
-      if (!entered) startTimer();
-    });
+    // again, undoing the whole point of answeredQuestionIds). Timer no
+    // longer starts here either way — it waits for the player's first
+    // keystroke (see the input's onChangeText).
+    enterQuestion(effectiveQuestionId);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [lang]);
 
@@ -1511,7 +1516,9 @@ export default function HomeScreen() {
   // Shared by the mount fetch and handleNextDaily below: lands on the
   // freshly loaded question's results phase if it's already been
   // answered, otherwise resets every per-round animation/input value back
-  // to a fresh "answering" phase and starts the timer.
+  // to a fresh "answering" phase with a fresh, not-yet-running timer
+  // budget — startTimer() itself only fires on the player's first
+  // keystroke (see the input's onChangeText), not here.
   const enterFreshRound = async (questionId: string) => {
     setFollowingIds(new Set());
     const alreadyAnswered = await enterQuestion(questionId);
@@ -1525,6 +1532,7 @@ export default function HomeScreen() {
       submittedAnswerId.current = null;
     }
     setTimeLeft(ANSWER_TIME);
+    setTimerStarted(false);
     progressAnim.setValue(1);
     xpAnim.setValue(0);
     xpSlide.setValue(30);
@@ -1534,7 +1542,6 @@ export default function HomeScreen() {
     charShakeAnim.setValue(0);
     flashAnim.setValue(0);
     lastCharLenRef.current = 0;
-    if (!alreadyAnswered) startTimer();
   };
 
   // "✍️ Antworten" — the way back from peeking (viewing this question's
@@ -1554,6 +1561,7 @@ export default function HomeScreen() {
     backendLiveRef.current = false;
     submittedAnswerId.current = null;
     setTimeLeft(ANSWER_TIME);
+    setTimerStarted(false);
     progressAnim.setValue(1);
     xpAnim.setValue(0);
     xpSlide.setValue(30);
@@ -1563,7 +1571,6 @@ export default function HomeScreen() {
     charShakeAnim.setValue(0);
     flashAnim.setValue(0);
     lastCharLenRef.current = 0;
-    startTimer();
   };
 
   // Advances to the next of today's 3 admin-confirmed daily questions
@@ -1973,11 +1980,12 @@ export default function HomeScreen() {
             {/* ── Timer bar (answering phase) ───────────────── */}
             {/* !!supaQuestion guards the same cold-start window as the
                 peek/skip buttons below: phase defaults to "answering"
-                before the daily question has resolved, and without this
-                the bar (and worse, the autoFocus input right after it)
-                would render — and the keyboard would pop — before the
-                question is even on screen. */}
-            {phase === "answering" && !!supaQuestion && (
+                before the daily question has resolved. timerStarted keeps
+                this hidden until the player's first keystroke (see the
+                input's onChangeText) — showing "55s" ticking before
+                they've touched the input is confusing, and the countdown
+                itself doesn't actually start until then either. */}
+            {phase === "answering" && !!supaQuestion && timerStarted && (
               <View style={[styles.timerRow, flexRow(isRtl)]}>
                 <View style={[styles.timerTrack, isRtl && { transform: [{ scaleX: -1 }] }]}>
                   {/* Base: accent-colored fill */}
@@ -2035,7 +2043,18 @@ export default function HomeScreen() {
                     placeholder={t.home.placeholder}
                     placeholderTextColor={Colors.muted}
                     value={input}
-                    onChangeText={(text) => setInput(text.slice(0, 80))}
+                    onChangeText={(text) => {
+                      const next = text.slice(0, 80);
+                      // First keystroke for this question starts the
+                      // clock — timerStarted latches true and never
+                      // fires again, so clearing back to empty and
+                      // retyping doesn't restart it.
+                      if (!timerStarted && next.length > 0) {
+                        setTimerStarted(true);
+                        startTimer();
+                      }
+                      setInput(next);
+                    }}
                     onFocus={() => maybeShowSignupNudge(t, "answer", () => router.push("/(tabs)/profile"))}
                     multiline
                     maxLength={80}

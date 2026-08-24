@@ -89,7 +89,10 @@ const ANSWER_TIME = 45;
 // slots are deliberately capped independent of these (MAX_REVEAL_CARDS
 // below) rather than sized to "big"'s 100, so this cap alone never needs
 // to change room-size math elsewhere in this file.
-type PartyRoomModeId = "duel" | "group" | "big";
+// Used to also include "duel" (2 players, ⚔️) — removed as redundant with
+// "group" (2-8 players, login required either way); see room-actions/
+// index.ts's isRoomHost for the guest-hosting path that went with it.
+type PartyRoomModeId = "group" | "big";
 interface PartyRoomMode {
   id: PartyRoomModeId;
   icon: string;
@@ -97,7 +100,6 @@ interface PartyRoomMode {
   color: string;
 }
 const PARTY_ROOM_MODES: PartyRoomMode[] = [
-  { id: "duel",  icon: "⚔️", maxPlayers: 2,   color: "#D4537E" },
   { id: "group", icon: "👥", maxPlayers: 8,   color: "#4A9DD4" },
   { id: "big",   icon: "🎉", maxPlayers: 100, color: "#EF9F27" },
 ];
@@ -197,15 +199,15 @@ async function refetchAnswers() {
 
 // Identifies which room_participants row is the room's host, for the 👑
 // badge in the lobby/scoreboard player lists. A plain `p.user_id ===
-// room.host_id` breaks for a guest-hosted duel room: room.host_id is
-// null there, and EVERY guest participant also has user_id null (guests
-// have no persistent identity — see room_participants.user_id), so that
-// comparison would match every guest in the room, not just the host.
-// Falls back to a guest_name match against room.host_guest_name in that
-// case — not airtight if two guests happen to pick the identical
-// nickname (guest names were never enforced-unique anywhere in this
-// app), but correct in the overwhelmingly common case and a strict
-// improvement over crowning every guest.
+// room.host_id` breaks for a guest-hosted duel room (room.host_id null
+// there, and EVERY guest participant also has user_id null — guests have
+// no persistent identity, see room_participants.user_id — so that
+// comparison would match every guest in the room, not just the host).
+// Duel itself is gone (every room created from here on always has a real
+// host_id), but this fallback stays for historical duel rooms still in
+// the DB: falls back to a guest_name match against room.host_guest_name
+// in that case — not airtight if two guests happened to pick the
+// identical nickname, but correct in the overwhelmingly common case.
 function isRoomHostParticipant(room: Room, p: Participant): boolean {
   if (room.host_id) return p.user_id === room.host_id;
   return p.user_id === null && !!room.host_guest_name && p.guest_name === room.host_guest_name;
@@ -223,7 +225,7 @@ export default function PartyScreen() {
   // Reused as the share card's corner mascot when sharing a winning answer.
   const { companion, companionStage } = useOwnCompanion();
 
-  const { room, participants, isHost, hostToken, setRoom, setParticipants, setChannel, setIsHost, setHostToken, leaveRoom } = useRoomStore();
+  const { room, participants, isHost, hostToken, setRoom, setParticipants, setChannel, setIsHost, leaveRoom } = useRoomStore();
   const { answers, hasVoted, votedAnswerId, setAnswers, setHasVoted, resetRound } = useGameStore();
 
   const [phase,      setPhase]      = useState<Phase>("entry");
@@ -956,50 +958,27 @@ export default function PartyScreen() {
     setPhase(roomRow.phase === "playing" ? "style" : roomRow.phase === "ended" ? "scoreboard" : "lobby");
   };
 
-  // Entry phase, step 1 (mode card tap). Only "duel" (2er) can be created
-  // without an account — see room-actions/index.ts's create_room, which
-  // only accepts a guest call for mode:'party'+max_players:2. 2-8er/Big
-  // Party/Paar-Modus (the couple card doesn't even reach this function)
-  // still gate on login exactly as before. A logged-out duel tap needs a
-  // nickname first (same guestName field/state the join flow already
-  // uses, just moved above the mode grid — see the entry-phase JSX) —
-  // gated here already, before the category picker, rather than only
-  // inside handleCreate below.
+  // Entry phase, step 1 (mode card tap). Both room-size cards (group/big)
+  // require login — see room-actions/index.ts's create_room, which
+  // requires a resolved user unconditionally now. Used to also let a
+  // logged-out player through for "duel" (2er) with just a nickname; that
+  // guest-hosting path was removed along with the duel card itself.
   const handleSelectRoomMode = (m: PartyRoomMode) => {
     console.log("[Party] handleSelectRoomMode called", { modeId: m.id, userId: currentUser?.id ?? null });
     if (!currentUser) {
-      if (m.id !== "duel") {
-        // showAlert, not Alert.alert — react-native-web's Alert.alert is a
-        // total no-op (node_modules/react-native-web/.../Alert/index.js is
-        // literally `static alert() {}`), so on web this branch used to
-        // silently swallow the tap: no dialog, no callback, nothing
-        // visibly happens, and setSelectedRoomMode below never runs. See
-        // lib/alert.ts for the full story — same bug class as the admin
-        // delete-answers issue documented there.
-        showAlert(t.party.notLoggedInTitle, t.party.createNotLoggedInMsg);
-        return;
-      }
-      if (!guestName.trim()) {
-        showAlert(t.party.guestNameRequiredTitle, t.party.guestNameRequiredMsg);
-        return;
-      }
+      // showAlert, not Alert.alert — react-native-web's Alert.alert is a
+      // total no-op (node_modules/react-native-web/.../Alert/index.js is
+      // literally `static alert() {}`), so on web this branch used to
+      // silently swallow the tap: no dialog, no callback, nothing
+      // visibly happens, and setSelectedRoomMode below never runs. See
+      // lib/alert.ts for the full story — same bug class as the admin
+      // delete-answers issue documented there.
+      showAlert(t.party.notLoggedInTitle, t.party.createNotLoggedInMsg);
+      return;
     }
     setSelectedRoomMode(m);
     console.log("[Party] selectedRoomMode set", m.id);
   };
-
-  // Guest-hosted duel rooms only — a lightweight, client-generated session
-  // credential (not a real auth token) that proves "I'm the guest who
-  // created this room" to room-actions' host-only endpoints (start_game/
-  // close_round/resolve_tie_continue), since there's no user_id to check
-  // host_id against for a guest. See useRoomStore's hostToken and
-  // supabase/sql/party_guest_hosts.sql's room_host_tokens table (kept
-  // separate from `rooms` — never exposed to any client, including other
-  // players in this same room — for why a plain string check server-side
-  // is safe to trust here).
-  function generateGuestHostToken(): string {
-    return `${Date.now().toString(36)}${Math.random().toString(36).slice(2)}${Math.random().toString(36).slice(2)}`;
-  }
 
   // arenaId comes straight from whichever category card was tapped (see
   // the entry-phase, step 2 card list below) — "mixed" (Freies Spiel) maps
@@ -1013,18 +992,12 @@ export default function PartyScreen() {
   const handleCreate = async (arenaId: string) => {
     console.log("[Party] handleCreate called", { userId: currentUser?.id ?? null, busy, arenaId, roomMode: selectedRoomMode?.id ?? null });
 
-    // isGuestDuel: the only shape handleSelectRoomMode ever lets through
-    // without an account (see above) — everything else here is defensive,
-    // not reachable from the UI, since the category grid only renders
-    // once selectedRoomMode is set.
-    const isGuestDuel = !currentUser && selectedRoomMode?.id === "duel";
-    if (!currentUser && !isGuestDuel) {
+    // Defensive, not reachable from the UI — the category grid only
+    // renders once selectedRoomMode is set, and handleSelectRoomMode
+    // above already turned away a logged-out tap before that.
+    if (!currentUser) {
       console.log("[Party] handleCreate blocked: no authenticated user");
       showAlert(t.party.notLoggedInTitle, t.party.createNotLoggedInMsg);
-      return;
-    }
-    if (isGuestDuel && !guestName.trim()) {
-      showAlert(t.party.guestNameRequiredTitle, t.party.guestNameRequiredMsg);
       return;
     }
     if (busy) return;
@@ -1033,17 +1006,13 @@ export default function PartyScreen() {
     setBusy(true);
     setPendingArenaId(arenaId);
     try {
-      const hostToken = isGuestDuel ? generateGuestHostToken() : undefined;
       const roomRow = await roomsApi.create({
         tier: "standard",
         mode: "party",
         max_players: maxPlayers,
         category: arenaId === "mixed" ? undefined : arenaId,
-        host_guest_name: isGuestDuel ? guestName.trim() : undefined,
-        host_token: hostToken,
       });
       console.log("[Party] room created", roomRow?.id, roomRow?.code);
-      if (hostToken) setHostToken(hostToken);
       enterRoom(roomRow as Room, true);
     } catch (err) {
       // roomsApi.create's error already carries the server's actual
@@ -1461,17 +1430,17 @@ export default function PartyScreen() {
   // for a straggler who never votes.
   const roundVoteCount = answers.reduce((sum, a) => sum + (a.vote_count ?? 0), 0);
   const canControlRound = isHost && room?.phase === "playing" && phase === "voting" && roundVoteCount > 0;
-  // A guest host's session token only covers start_game/close_round/
-  // resolve_tie_continue (see room-actions/index.ts) — Sudden Death stays
-  // real-user-only, since it requires giving every eligible *player* (not
-  // just the host) an identity too, which is a larger change than "guest
-  // hosts can control their own room." Hiding the button rather than
-  // letting a guest host tap it and hit a silent 401 — handleStartSuddenDeath
-  // fails best-effort/silent on error, which would otherwise look exactly
-  // like the "nothing happens" Alert.alert bug this same file already had.
-  // "Continue" (resolve_tie_continue) stays available either way, so a
-  // guest-hosted duel that ties is never stuck — it just can't offer the
-  // Sudden Death blitz.
+  // Duel's guest-hosted rooms are gone (see PARTY_ROOM_MODES/
+  // handleSelectRoomMode) — isHost now always implies a real, logged-in
+  // user, so this is permanently false. Left in place rather than deleted:
+  // a guest host's session token only ever covered start_game/close_round/
+  // resolve_tie_continue (see room-actions/index.ts), never Sudden Death,
+  // so this still correctly hides the button for the one case it could
+  // ever apply to (a still-open historical Duel room from before this
+  // change) instead of letting a stale client hit a silent 401 —
+  // handleStartSuddenDeath fails best-effort/silent on error, which would
+  // otherwise look exactly like the "nothing happens" Alert.alert bug this
+  // same file already had.
   const isGuestHost = isHost && !currentUser;
   const maxRoundVotes = roundResult?.winners[0]?.votes || 1;
   // The player's own winning entry this round, if any — feeds both the
@@ -1548,13 +1517,14 @@ export default function PartyScreen() {
               </View>
 
               <View style={styles.entryBelowHero}>
-                {/* Not logged in: a nickname is required both to join (any
-                    mode — see room-actions/index.ts join_room) and to create
-                    a duel/2er room as a guest (see handleSelectRoomMode/
-                    handleCreate). Moved up here, above both the mode grid
-                    and the join row below, so it covers whichever of those
-                    two actions a logged-out player takes first — same
-                    guestName state and field either way, entered once. */}
+                {/* Not logged in: a nickname is required to join (any mode
+                    — see room-actions/index.ts join_room), which is the
+                    only thing a logged-out player can do here now (every
+                    room-size/Paar card requires login — see
+                    handleSelectRoomMode). Kept above the join row below
+                    rather than moved into that card, since it used to also
+                    cover creating a duel/2er room as a guest and there's no
+                    strong reason to relocate it now that that's gone. */}
                 {!currentUser && (
                   <TextInput
                     style={[styles.guestNameInput, isRtl && styles.rtl]}
@@ -1566,15 +1536,19 @@ export default function PartyScreen() {
                   />
                 )}
 
-                {/* Step 1: room-size mode cards — 2er/2-8er/Big Party each
-                    set selectedRoomMode and advance to the category/arena
+                {/* Step 1: room-size mode cards — 2-8er/Big Party each set
+                    selectedRoomMode and advance to the category/arena
                     picker below (step 2, handleCreate(arenaId) actually
-                    creates the room from there); Paar-Modus is a straight
+                    creates the room from there); both require login (see
+                    handleSelectRoomMode) — there used to be a 3rd, "duel"
+                    (2er), creatable without an account, removed as
+                    redundant with 2-8er. Paar-Modus is a straight
                     navigation to its own screen, unchanged — couple.tsx owns
                     its whole room-creation flow independently, this is just
-                    a 4th card alongside the other 3. Only "duel" (2er) is
-                    creatable without an account (see handleSelectRoomMode) —
-                    2-8er/Big Party still gate on login exactly as before.
+                    another card alongside the room-size ones, given its own
+                    full-width row (modeCardWrapFull) so it doesn't share a
+                    line with 2-8er/Big Party now that there are only 2 of
+                    them instead of 3.
                     2-column grid — flexRow(isRtl) on the grid container
                     mirrors column order in RTL the same way every other
                     multi-column row in this screen does (see styleGrid).
@@ -1619,14 +1593,21 @@ export default function PartyScreen() {
                   {/* Couple mode — a private 2-person room, same
                       infrastructure as Party (mode='couple'), its own
                       screen. t.couple.cardTitle already carries its own
-                      leading emoji (see lib/i18n.ts), unlike the 3 room-size
+                      leading emoji (see lib/i18n.ts), unlike the room-size
                       cards above, so this card has no separate small icon —
                       only the decorative background flourish, using the
-                      same emoji (COUPLE_EMOJI) for visual consistency. */}
+                      same emoji (COUPLE_EMOJI) for visual consistency.
+                      Full-width (modeCardWrapFull) — with 2-8er/Big Party
+                      exactly filling the row above it (2 cards x 47.5% +
+                      gap), a half-width Paar card would sit alone in a row
+                      shared with nothing, wasting half the width; full-width
+                      reads as a clean single-card row instead and puts it
+                      right below the room-size pair, ahead of whosaidit/
+                      impostor/guessme further down. */}
                   <TouchableOpacity
                     onPress={() => router.push("/(tabs)/play/couple")}
                     activeOpacity={0.85}
-                    style={styles.modeCardWrap}
+                    style={[styles.modeCardWrap, styles.modeCardWrapFull]}
                   >
                     <LinearGradient
                       colors={entryCardGradient(COUPLE_CARD_COLOR)}
@@ -1748,8 +1729,7 @@ export default function PartyScreen() {
 
                 {/* Join by code — dashed-border card, separated from the
                     mode grid above by the divider. Nickname field for this
-                    (if logged out) lives above the mode grid, shared with
-                    duel guest-creation. */}
+                    (if logged out) lives above the mode grid. */}
                 <View style={styles.inviteCard}>
                   <Text style={[styles.inviteLabel, isRtl && styles.rtl]}>{t.party.inviteLabel}</Text>
                   <View style={[styles.joinRow, flexRow(isRtl)]}>
@@ -1785,7 +1765,7 @@ export default function PartyScreen() {
               back-arrow behavior as before the step-1 redesign; now
               restyled to match (entryModeCard* styles, mode-color accent),
               so it reads as a continuation of step 1 rather than a
-              different screen. selectedRoomMode is always a duel/group/big
+              different screen. selectedRoomMode is always a group/big
               PartyRoomMode here (couple mode never sets it — see its own
               card in step 1), so .color/.icon are always defined.
           ════════════════════════════════════════════════ */}
@@ -1803,7 +1783,7 @@ export default function PartyScreen() {
                 <Text style={styles.categoryBackTxt}>{t.party.backToModes}</Text>
               </TouchableOpacity>
 
-              {/* Selected-mode accent badge — "Duell ⚔️" in the mode's own
+              {/* Selected-mode accent badge — "Crew 👥" in the mode's own
                   color, so the category step visibly carries step 1's
                   color identity forward instead of resetting to neutral. */}
               <View
@@ -2592,6 +2572,9 @@ const styles = StyleSheet.create({
   // wrap), no visual styling tied to either step's card redesign.
   modeGrid:         { flexWrap: "wrap", gap: Spacing.sm, marginBottom: Spacing.md },
   modeCardWrap:     { width: "47.5%" },
+  // Breaks a card out of the 2-per-row flow onto its own full-width row —
+  // used by the Paar card below the 2-8er/Big Party pair (see its comment).
+  modeCardWrapFull: { width: "100%" },
 
   // Step 1 + step 2 mode/category cards — each a diagonal tint of its own
   // accent color (see entryCardGradient) with a matching low-opacity
@@ -2631,7 +2614,7 @@ const styles = StyleSheet.create({
   backIcon:        { fontSize: 18, color: Colors.text },
   categoryBackTxt: { ...Typography.button, color: Colors.text },
 
-  // Selected-mode accent badge at the top of step 2 ("Duell ⚔️" etc.) —
+  // Selected-mode accent badge at the top of step 2 ("Crew 👥" etc.) —
   // carries step 1's per-mode color identity into the category picker.
   categoryModePill:    { borderWidth: 1, borderRadius: BorderRadius.full, paddingHorizontal: Spacing.sm, paddingVertical: 4, marginBottom: Spacing.sm },
   categoryModePillTxt: { ...Typography.label, fontWeight: "800" },
