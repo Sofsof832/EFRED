@@ -65,13 +65,12 @@ interface CommentSectionProps {
   // player has to tap again themselves. Feed/Heute never pass this —
   // every thread there still starts collapsed, unchanged.
   startExpanded?: boolean;
-  // app/(tabs)/profile.tsx (own profile) passes true on every answer
-  // shown there — every one of them is the signed-in player's own, and
-  // commenting on your own answer isn't a supported action. Hides the
-  // input row + char counter, leaving the thread itself (and the
-  // report/block menu on other people's comments) untouched. Default
-  // false everywhere else, notably app/player/[id].tsx's public profile
-  // — that's the actual "leave a comment on someone else's answer" flow.
+  // Hides the input row + char counter when true, leaving the thread
+  // itself (and the report/block menu on other people's comments)
+  // untouched. Commenting on your own answer is a supported action
+  // (app/(tabs)/profile.tsx passes readOnly={false} like everywhere
+  // else) — the RPC already allows it, this flag is just for screens
+  // that genuinely have no posting affordance.
   readOnly?: boolean;
 }
 

@@ -21,7 +21,7 @@ import {
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
 import { Colors, Spacing, Typography, BorderRadius } from "../constants/design";
-import { auth } from "../lib/supabase";
+import { auth, pushTokens } from "../lib/supabase";
 import { useLangStore, useAuthStore, useNotificationStore, useSoundStore } from "../store";
 import { translations, LANGS, type Lang } from "../lib/i18n";
 import { flexRow } from "../lib/rtl";
@@ -101,6 +101,14 @@ export default function SettingsScreen() {
   const handleLogout = async () => {
     setLoggingOut(true);
     try {
+      // Best-effort — a failure here must never block the actual sign-out
+      // below (e.g. a network blip deleting the row shouldn't strand the
+      // player in a logged-in-looking state).
+      try {
+        await pushTokens.unregister();
+      } catch (err) {
+        console.warn("[settings] pushTokens.unregister failed:", err);
+      }
       await auth.signOut();
       useAuthStore.getState().resetAuth();
       router.replace("/(tabs)/profile");

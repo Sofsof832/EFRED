@@ -933,9 +933,9 @@ export default function ProfileScreen() {
                     answer cards. */}
                 <ReactionBar answerId={entry.id} isRtl={isRtl} isOwn />
                 {/* Every answer on this screen is the signed-in player's
-                    own — readOnly hides the input, they can still read
-                    what others left. */}
-                <CommentSection answerId={entry.id} isRtl={isRtl} startExpanded={false} readOnly />
+                    own — commenting on your own answer is allowed, same as
+                    everywhere else CommentSection is mounted. */}
+                <CommentSection answerId={entry.id} isRtl={isRtl} startExpanded={false} readOnly={false} />
               </View>
             );
           })

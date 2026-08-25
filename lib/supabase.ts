@@ -2200,6 +2200,21 @@ export const pushTokens = {
     if (error) throw error;
     return (data?.length ?? 0) > 0;
   },
+
+  // Deletes every push_tokens row for the signed-in user — called on
+  // logout so a device switching accounts stops receiving pushes for the
+  // account that just signed out. Requires push_tokens_delete_own
+  // (supabase/sql/push_tokens.sql). Guests have no session/rows to
+  // delete, same silently-skipped convention as register() above.
+  unregister: async (): Promise<void> => {
+    const { data: { user } } = await supabase.auth.getUser();
+    if (!user) return;
+    const { error } = await supabase
+      .from("push_tokens")
+      .delete()
+      .eq("user_id", user.id);
+    if (error) throw error;
+  },
 };
 
 // ── PUSH REGISTRATION LOG ────────────────────────────────────
