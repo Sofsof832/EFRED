@@ -9,6 +9,7 @@ import React, { forwardRef, useEffect, useImperativeHandle, useRef, useState } f
 import { View, Animated, Easing, StyleSheet, Image, type ImageSourcePropType } from "react-native";
 import Svg, { Defs, LinearGradient, Stop, Polygon, Path } from "react-native-svg";
 import { COMPANIONS, type CompanionType, type CompanionStage } from "../lib/companions";
+import { Colors } from "../constants/design";
 
 interface CompanionProps {
   type: CompanionType;
@@ -226,7 +227,7 @@ function ParticleDot({
           height,
           left: effectiveSize / 2 - width / 2,
           top: STREAK_Y[index] * effectiveSize,
-          backgroundColor: index % 2 === 0 ? "#FFFFFF" : "#14B8A6",
+          backgroundColor: index % 2 === 0 ? Colors.text : Colors.teal,
           opacity: Animated.add(opacity, gustOpacity),
           transform: [{ translateX: Animated.add(baseX, gustX) }],
         }}
@@ -450,7 +451,7 @@ export const Companion = forwardRef<CompanionHandle, CompanionProps>(function Co
             borderRadius: auraSize / 2,
             top: (effectiveSize - auraSize) / 2,
             left: (effectiveSize - auraSize) / 2,
-            backgroundColor: "#FCD34D",
+            backgroundColor: Colors.gold,
             opacity: winAuraAnim,
           },
         ]}
@@ -641,7 +642,7 @@ export function CompanionEgg({ size = 140 }: { size?: number }) {
             borderRadius: auraSize / 2,
             top: (size - auraSize) / 2,
             left: (size - auraSize) / 2,
-            backgroundColor: "#8B5CF6",
+            backgroundColor: Colors.accent,
             opacity: auraOpacity,
           },
         ]}
@@ -649,8 +650,8 @@ export function CompanionEgg({ size = 140 }: { size?: number }) {
       <Svg width={size * 0.6} height={size * 0.6} viewBox="0 0 100 100">
         <Defs>
           <LinearGradient id="egg-grad" x1="0%" y1="0%" x2="0%" y2="100%">
-            <Stop offset="0%" stopColor="#C4B5FD" />
-            <Stop offset="100%" stopColor="#6D28D9" />
+            <Stop offset="0%" stopColor={Colors.purpleLight} />
+            <Stop offset="100%" stopColor={Colors.accent} />
           </LinearGradient>
         </Defs>
         <Path d="M50,10 C75,10 85,55 85,70 C85,90 68,96 50,96 C32,96 15,90 15,70 C15,55 25,10 50,10 Z" fill="url(#egg-grad)" opacity={0.9} />

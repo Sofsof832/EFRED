@@ -2331,7 +2331,7 @@ const styles = StyleSheet.create({
 
   categoryTag: { borderRadius: BorderRadius.sm, borderWidth: 1, paddingHorizontal: 8, paddingVertical: 2 },
   categoryTagTxt: { ...Typography.label, fontWeight: "700" },
-  inactiveTag: { backgroundColor: Colors.surfaceHigh, borderRadius: BorderRadius.sm, paddingHorizontal: 8, paddingVertical: 2, borderWidth: 1, borderColor: Colors.muted },
+  inactiveTag: { backgroundColor: Colors.surfaceHigh, borderRadius: BorderRadius.sm, paddingHorizontal: 8, paddingVertical: 2, borderWidth: 1, borderColor: Colors.border },
   inactiveTagTxt: { ...Typography.label, color: Colors.muted, fontWeight: "700" },
 
   spinner: { marginTop: Spacing.lg },

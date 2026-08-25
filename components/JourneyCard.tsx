@@ -34,12 +34,10 @@ import { showAlert } from "../lib/alert";
 
 const MAX_LEN = 500;
 
-// Tile restyle (2026-08 "bring color back" pass) — same treatment as
-// TimeCapsuleCard.tsx's tile, teal instead of amber. Static gradient/
-// flourish, no Animated.Value involved.
-const JOURNEY_TEAL = "#5DCAA5";
-const JOURNEY_TEAL_LIGHT = "#B8F0DD";
-const JOURNEY_GRADIENT: [string, string] = [JOURNEY_TEAL + "33", Colors.surface];
+// Tile — same treatment as TimeCapsuleCard.tsx's tile, teal (the app's
+// secondary accent) instead of gold. Static gradient/flourish, no
+// Animated.Value involved.
+const JOURNEY_GRADIENT: [string, string] = [Colors.teal + "33", Colors.surface];
 
 function pickLang(de: string, ar: string, en: string | null, lang: Lang): string {
   if (lang === "DE") return de;
@@ -402,7 +400,7 @@ const styles = StyleSheet.create({
     flex: 1,
     borderRadius: BorderRadius.lg,
     borderWidth: 1,
-    borderColor: JOURNEY_TEAL + "59",
+    borderColor: Colors.teal + "59",
     backgroundColor: Colors.surface,
     paddingVertical: Spacing.md,
     alignItems: "center",
@@ -411,8 +409,8 @@ const styles = StyleSheet.create({
   },
   tileFlourish: { position: "absolute", bottom: -14, fontSize: 56, opacity: 0.15 },
   tileIcon: { fontSize: 22 },
-  tileLabel: { ...Typography.caption, color: JOURNEY_TEAL_LIGHT, fontWeight: "700" },
-  tileStatus: { ...Typography.label, color: JOURNEY_TEAL + "99" },
+  tileLabel: { ...Typography.caption, color: Colors.text, fontWeight: "700" },
+  tileStatus: { ...Typography.label, color: Colors.teal },
 
   // ── List-picker modal, opened from the tile ──
   listModalCard: {
@@ -486,7 +484,7 @@ const styles = StyleSheet.create({
 
   submitBtn: { borderRadius: BorderRadius.md, paddingVertical: 12, alignItems: "center", marginTop: Spacing.xs },
   submitBtnDisabled: { opacity: 0.4 },
-  submitBtnTxt: { ...Typography.button, color: "#fff" },
+  submitBtnTxt: { ...Typography.button, color: Colors.text },
 
   // ── Completion celebration ──
   celebrateWrap: { alignItems: "center", gap: Spacing.xs, paddingVertical: Spacing.sm },

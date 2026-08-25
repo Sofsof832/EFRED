@@ -20,7 +20,7 @@ import * as Haptics from "expo-haptics";
 import * as Clipboard from "expo-clipboard";
 import { safeImpact, safeNotification } from "../../../lib/haptics";
 import { playSound } from "../../../lib/sound";
-import { Colors, Spacing, Typography, BorderRadius } from "../../../constants/design";
+import { Colors, Spacing, Typography, BorderRadius, PartyModeColors, CategoryColors } from "../../../constants/design";
 import { useLangStore, useAuthStore, useRoomStore, useGameStore, useProgressStore, type Room, type Participant, type Answer } from "../../../store";
 import { ComboBadge } from "../../../components/ComboBadge";
 import { rooms as roomsApi, answers as answersApi, questions as questionsApi, social } from "../../../lib/supabase";
@@ -36,6 +36,9 @@ import { ShareCard } from "../../../components/ShareCard";
 import { captureAndShare } from "../../../lib/share";
 import { showAlert } from "../../../lib/alert";
 import { ReportModal } from "../../../components/ReportModal";
+import { SectionHeaderLine } from "../../../components/SectionHeaderLine";
+import { TimeCapsuleCard } from "../../../components/TimeCapsuleCard";
+import { JourneyCard } from "../../../components/JourneyCard";
 
 // ── Types ──────────────────────────────────────────────────────
 type Phase = "entry" | "lobby" | "style" | "answering" | "voting" | "scoreboard";
@@ -77,7 +80,7 @@ interface RevealCard {
 // ── Static content ─────────────────────────────────────────────
 const STYLE_META: { key: Style; emoji: string; color: string }[] = [
   { key: "funny",   emoji: "😂", color: Colors.amber   },
-  { key: "honest",  emoji: "💙", color: "#0F766E" },
+  { key: "honest",  emoji: "💙", color: Colors.teal   },
   { key: "brave",   emoji: "🔥", color: Colors.red     },
   { key: "empathy", emoji: "🤝", color: Colors.accent  },
 ];
@@ -99,17 +102,21 @@ interface PartyRoomMode {
   maxPlayers: number;
   color: string;
 }
+// Each mode's color identity now lives in constants/design.ts's
+// PartyModeColors (fill/shadow/text per card-game "hard bottom shadow"
+// treatment — see entryModeCardShadow/entryModeCard below), keyed by the
+// same ids used here.
 const PARTY_ROOM_MODES: PartyRoomMode[] = [
-  { id: "group", icon: "👥", maxPlayers: 8,   color: "#4A9DD4" },
-  { id: "big",   icon: "🎉", maxPlayers: 100, color: "#EF9F27" },
+  { id: "group", icon: "👥", maxPlayers: 8,   color: PartyModeColors.group.fill },
+  { id: "big",   icon: "🎉", maxPlayers: 100, color: PartyModeColors.big.fill },
 ];
-// Couple's own entry-phase card — a color/emoji pair distinct from
+// Couple's own entry-phase card — an emoji pair distinct from
 // PARTY_ROOM_MODES since couple mode isn't a room-size pick (it's a
 // straight navigation to app/(tabs)/play/couple.tsx, see the card below).
-// Deliberately local to this screen's redesign rather than added to
-// constants/design.ts's CoupleColors, which couple.tsx's own screen still
-// owns and uses unchanged.
-const COUPLE_CARD_COLOR = "#A855F7";
+// Its color (PartyModeColors.couple) is deliberately local to this
+// screen's card grid rather than reusing constants/design.ts's
+// CoupleColors, which couple.tsx's own screen still owns and uses
+// unchanged for its own in-game gradient.
 const COUPLE_EMOJI = "💜"; // matches the emoji already embedded in t.couple.cardTitle
 
 // "Wer hat das gesagt?" — social-deduction Party variant, own screen
@@ -117,22 +124,13 @@ const COUPLE_EMOJI = "💜"; // matches the emoji already embedded in t.couple.c
 // above (not a room-size pick — it's a distinct game_mode with its own
 // answering->guessing->reveal phase machine, so it gets its own screen
 // rather than a 4th PARTY_ROOM_MODES entry).
-const WHOSAIDIT_CARD_COLOR = "#5DCAA5";
 const WHOSAIDIT_EMOJI = "🕵️"; // matches the emoji already embedded in t.whosaidit.cardTitle
 
 // "Der Hochstapler" — hidden-role deduction Party variant, own screen
 // (app/(tabs)/play/impostor.tsx), same navigation-card pattern as
 // whosaidit above (own answering->accusing->reveal phase machine).
-const IMPOSTOR_CARD_COLOR = "#C4453F";
 const IMPOSTOR_EMOJI = "🎭"; // matches the emoji already embedded in t.impostor.cardTitle
-const GUESSME_CARD_COLOR = "#8B7FE8";
 const GUESSME_EMOJI = "🔮"; // matches the emoji already embedded in t.guessme.cardTitle
-
-// Entry-phase mode cards' background: a subtle diagonal tint of the mode's
-// own color fading into the screen bg, not the old bright 2-color gradient.
-function entryCardGradient(color: string): [string, string] {
-  return [color + "35", Colors.bg];
-}
 
 // The results-reveal "ranking" sequence (see startReveal below) only ever
 // shows the bottom N losers one-by-one before the winner's own finale —
@@ -146,7 +144,7 @@ function entryCardGradient(color: string): [string, string] {
 // an oversight.
 const MAX_REVEAL_CARDS = 7;
 const CONFETTI_COUNT = 24;
-const CONFETTI_COLORS = [Colors.amber, Colors.accent, "#EF4444", "#22C55E", "#3B82F6"];
+const CONFETTI_COLORS = [Colors.gold, Colors.teal, Colors.accent, Colors.coral, Colors.pink];
 const WAVE_CHAR_SLOTS = 20;
 
 // Stable module-level refetch helpers — read fresh state via getState()
@@ -1558,6 +1556,7 @@ export default function PartyScreen() {
                 <View style={[styles.modeGrid, flexRow(isRtl)]}>
                   {PARTY_ROOM_MODES.map((m) => {
                     const copy = t.party.roomModes[m.id];
+                    const hue = PartyModeColors[m.id];
                     return (
                       <TouchableOpacity
                         key={m.id}
@@ -1566,26 +1565,24 @@ export default function PartyScreen() {
                         disabled={busy}
                         style={styles.modeCardWrap}
                       >
-                        <LinearGradient
-                          colors={entryCardGradient(m.color)}
-                          start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }}
-                          style={[styles.entryModeCard, { borderColor: m.color + "40" }]}
-                        >
-                          <Text
-                            style={[styles.entryModeCardEmojiBg, isRtl ? { left: -10 } : { right: -10 }]}
-                            numberOfLines={1}
-                          >
-                            {m.icon}
-                          </Text>
-                          <View>
-                            <Text style={styles.entryModeCardEmoji}>{m.icon}</Text>
-                            <Text style={[styles.entryModeCardTitle, isRtl && styles.rtl]} numberOfLines={1}>{copy.title}</Text>
-                            <Text style={[styles.entryModeCardSub, isRtl && styles.rtl]} numberOfLines={2}>{copy.subtitle}</Text>
+                        <View style={[styles.entryModeCardShadow, { backgroundColor: hue.shadow }]}>
+                          <View style={[styles.entryModeCard, { backgroundColor: hue.fill }]}>
+                            <Text
+                              style={[styles.entryModeCardEmojiBg, isRtl ? { left: -10 } : { right: -10 }]}
+                              numberOfLines={1}
+                            >
+                              {m.icon}
+                            </Text>
+                            <View>
+                              <Text style={styles.entryModeCardEmoji}>{m.icon}</Text>
+                              <Text style={[styles.entryModeCardTitle, { color: hue.text }, isRtl && styles.rtl]} numberOfLines={1}>{copy.title}</Text>
+                              <Text style={[styles.entryModeCardSub, { color: hue.text }, isRtl && styles.rtl]} numberOfLines={2}>{copy.subtitle}</Text>
+                            </View>
+                            <View style={[styles.entryModeCardBadge, { alignSelf: isRtl ? "flex-end" : "flex-start" }]}>
+                              <Text style={[styles.entryModeCardBadgeTxt, { color: hue.text }]}>{copy.badge}</Text>
+                            </View>
                           </View>
-                          <View style={[styles.entryModeCardBadge, { backgroundColor: m.color + "26", alignSelf: isRtl ? "flex-end" : "flex-start" }]}>
-                            <Text style={[styles.entryModeCardBadgeTxt, { color: m.color }]}>{copy.badge}</Text>
-                          </View>
-                        </LinearGradient>
+                        </View>
                       </TouchableOpacity>
                     );
                   })}
@@ -1609,25 +1606,23 @@ export default function PartyScreen() {
                     activeOpacity={0.85}
                     style={[styles.modeCardWrap, styles.modeCardWrapFull]}
                   >
-                    <LinearGradient
-                      colors={entryCardGradient(COUPLE_CARD_COLOR)}
-                      start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }}
-                      style={[styles.entryModeCard, { borderColor: COUPLE_CARD_COLOR + "40" }]}
-                    >
-                      <Text
-                        style={[styles.entryModeCardEmojiBg, isRtl ? { left: -10 } : { right: -10 }]}
-                        numberOfLines={1}
-                      >
-                        {COUPLE_EMOJI}
-                      </Text>
-                      <View>
-                        <Text style={[styles.entryModeCardTitle, isRtl && styles.rtl]} numberOfLines={1}>{t.couple.cardTitle}</Text>
-                        <Text style={[styles.entryModeCardSub, isRtl && styles.rtl]} numberOfLines={2}>{t.couple.cardSubtitle}</Text>
+                    <View style={[styles.entryModeCardShadow, { backgroundColor: PartyModeColors.couple.shadow }]}>
+                      <View style={[styles.entryModeCard, { backgroundColor: PartyModeColors.couple.fill }]}>
+                        <Text
+                          style={[styles.entryModeCardEmojiBg, isRtl ? { left: -10 } : { right: -10 }]}
+                          numberOfLines={1}
+                        >
+                          {COUPLE_EMOJI}
+                        </Text>
+                        <View>
+                          <Text style={[styles.entryModeCardTitle, { color: PartyModeColors.couple.text }, isRtl && styles.rtl]} numberOfLines={1}>{t.couple.cardTitle}</Text>
+                          <Text style={[styles.entryModeCardSub, { color: PartyModeColors.couple.text }, isRtl && styles.rtl]} numberOfLines={2}>{t.couple.cardSubtitle}</Text>
+                        </View>
+                        <View style={[styles.entryModeCardBadge, { alignSelf: isRtl ? "flex-end" : "flex-start" }]}>
+                          <Text style={[styles.entryModeCardBadgeTxt, { color: PartyModeColors.couple.text }]}>{t.couple.badgeLabel}</Text>
+                        </View>
                       </View>
-                      <View style={[styles.entryModeCardBadge, { backgroundColor: COUPLE_CARD_COLOR + "26", alignSelf: isRtl ? "flex-end" : "flex-start" }]}>
-                        <Text style={[styles.entryModeCardBadgeTxt, { color: COUPLE_CARD_COLOR }]}>{t.couple.badgeLabel}</Text>
-                      </View>
-                    </LinearGradient>
+                    </View>
                   </TouchableOpacity>
 
                   {/* "Wer hat das gesagt?" — 5th card, same
@@ -1639,25 +1634,23 @@ export default function PartyScreen() {
                     activeOpacity={0.85}
                     style={styles.modeCardWrap}
                   >
-                    <LinearGradient
-                      colors={entryCardGradient(WHOSAIDIT_CARD_COLOR)}
-                      start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }}
-                      style={[styles.entryModeCard, { borderColor: WHOSAIDIT_CARD_COLOR + "40" }]}
-                    >
-                      <Text
-                        style={[styles.entryModeCardEmojiBg, isRtl ? { left: -10 } : { right: -10 }]}
-                        numberOfLines={1}
-                      >
-                        {WHOSAIDIT_EMOJI}
-                      </Text>
-                      <View>
-                        <Text style={[styles.entryModeCardTitle, isRtl && styles.rtl]} numberOfLines={1}>{t.whosaidit.cardTitle}</Text>
-                        <Text style={[styles.entryModeCardSub, isRtl && styles.rtl]} numberOfLines={2}>{t.whosaidit.cardSubtitle}</Text>
+                    <View style={[styles.entryModeCardShadow, { backgroundColor: PartyModeColors.whosaidit.shadow }]}>
+                      <View style={[styles.entryModeCard, { backgroundColor: PartyModeColors.whosaidit.fill }]}>
+                        <Text
+                          style={[styles.entryModeCardEmojiBg, isRtl ? { left: -10 } : { right: -10 }]}
+                          numberOfLines={1}
+                        >
+                          {WHOSAIDIT_EMOJI}
+                        </Text>
+                        <View>
+                          <Text style={[styles.entryModeCardTitle, { color: PartyModeColors.whosaidit.text }, isRtl && styles.rtl]} numberOfLines={1}>{t.whosaidit.cardTitle}</Text>
+                          <Text style={[styles.entryModeCardSub, { color: PartyModeColors.whosaidit.text }, isRtl && styles.rtl]} numberOfLines={2}>{t.whosaidit.cardSubtitle}</Text>
+                        </View>
+                        <View style={[styles.entryModeCardBadge, { alignSelf: isRtl ? "flex-end" : "flex-start" }]}>
+                          <Text style={[styles.entryModeCardBadgeTxt, { color: PartyModeColors.whosaidit.text }]}>{t.whosaidit.badgeLabel}</Text>
+                        </View>
                       </View>
-                      <View style={[styles.entryModeCardBadge, { backgroundColor: WHOSAIDIT_CARD_COLOR + "26", alignSelf: isRtl ? "flex-end" : "flex-start" }]}>
-                        <Text style={[styles.entryModeCardBadgeTxt, { color: WHOSAIDIT_CARD_COLOR }]}>{t.whosaidit.badgeLabel}</Text>
-                      </View>
-                    </LinearGradient>
+                    </View>
                   </TouchableOpacity>
 
                   {/* "Der Hochstapler" — 6th card, same straight-navigation
@@ -1668,25 +1661,23 @@ export default function PartyScreen() {
                     activeOpacity={0.85}
                     style={styles.modeCardWrap}
                   >
-                    <LinearGradient
-                      colors={entryCardGradient(IMPOSTOR_CARD_COLOR)}
-                      start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }}
-                      style={[styles.entryModeCard, { borderColor: IMPOSTOR_CARD_COLOR + "40" }]}
-                    >
-                      <Text
-                        style={[styles.entryModeCardEmojiBg, isRtl ? { left: -10 } : { right: -10 }]}
-                        numberOfLines={1}
-                      >
-                        {IMPOSTOR_EMOJI}
-                      </Text>
-                      <View>
-                        <Text style={[styles.entryModeCardTitle, isRtl && styles.rtl]} numberOfLines={1}>{t.impostor.cardTitle}</Text>
-                        <Text style={[styles.entryModeCardSub, isRtl && styles.rtl]} numberOfLines={2}>{t.impostor.cardSubtitle}</Text>
+                    <View style={[styles.entryModeCardShadow, { backgroundColor: PartyModeColors.impostor.shadow }]}>
+                      <View style={[styles.entryModeCard, { backgroundColor: PartyModeColors.impostor.fill }]}>
+                        <Text
+                          style={[styles.entryModeCardEmojiBg, isRtl ? { left: -10 } : { right: -10 }]}
+                          numberOfLines={1}
+                        >
+                          {IMPOSTOR_EMOJI}
+                        </Text>
+                        <View>
+                          <Text style={[styles.entryModeCardTitle, { color: PartyModeColors.impostor.text }, isRtl && styles.rtl]} numberOfLines={1}>{t.impostor.cardTitle}</Text>
+                          <Text style={[styles.entryModeCardSub, { color: PartyModeColors.impostor.text }, isRtl && styles.rtl]} numberOfLines={2}>{t.impostor.cardSubtitle}</Text>
+                        </View>
+                        <View style={[styles.entryModeCardBadge, { alignSelf: isRtl ? "flex-end" : "flex-start" }]}>
+                          <Text style={[styles.entryModeCardBadgeTxt, { color: PartyModeColors.impostor.text }]}>{t.impostor.badgeLabel}</Text>
+                        </View>
                       </View>
-                      <View style={[styles.entryModeCardBadge, { backgroundColor: IMPOSTOR_CARD_COLOR + "26", alignSelf: isRtl ? "flex-end" : "flex-start" }]}>
-                        <Text style={[styles.entryModeCardBadgeTxt, { color: IMPOSTOR_CARD_COLOR }]}>{t.impostor.badgeLabel}</Text>
-                      </View>
-                    </LinearGradient>
+                    </View>
                   </TouchableOpacity>
 
                   {/* "Errate meine Antwort" — 7th card, same straight-
@@ -1698,25 +1689,23 @@ export default function PartyScreen() {
                     activeOpacity={0.85}
                     style={styles.modeCardWrap}
                   >
-                    <LinearGradient
-                      colors={entryCardGradient(GUESSME_CARD_COLOR)}
-                      start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }}
-                      style={[styles.entryModeCard, { borderColor: GUESSME_CARD_COLOR + "40" }]}
-                    >
-                      <Text
-                        style={[styles.entryModeCardEmojiBg, isRtl ? { left: -10 } : { right: -10 }]}
-                        numberOfLines={1}
-                      >
-                        {GUESSME_EMOJI}
-                      </Text>
-                      <View>
-                        <Text style={[styles.entryModeCardTitle, isRtl && styles.rtl]} numberOfLines={1}>{t.guessme.cardTitle}</Text>
-                        <Text style={[styles.entryModeCardSub, isRtl && styles.rtl]} numberOfLines={2}>{t.guessme.cardSubtitle}</Text>
+                    <View style={[styles.entryModeCardShadow, { backgroundColor: PartyModeColors.guessme.shadow }]}>
+                      <View style={[styles.entryModeCard, { backgroundColor: PartyModeColors.guessme.fill }]}>
+                        <Text
+                          style={[styles.entryModeCardEmojiBg, isRtl ? { left: -10 } : { right: -10 }]}
+                          numberOfLines={1}
+                        >
+                          {GUESSME_EMOJI}
+                        </Text>
+                        <View>
+                          <Text style={[styles.entryModeCardTitle, { color: PartyModeColors.guessme.text }, isRtl && styles.rtl]} numberOfLines={1}>{t.guessme.cardTitle}</Text>
+                          <Text style={[styles.entryModeCardSub, { color: PartyModeColors.guessme.text }, isRtl && styles.rtl]} numberOfLines={2}>{t.guessme.cardSubtitle}</Text>
+                        </View>
+                        <View style={[styles.entryModeCardBadge, { alignSelf: isRtl ? "flex-end" : "flex-start" }]}>
+                          <Text style={[styles.entryModeCardBadgeTxt, { color: PartyModeColors.guessme.text }]}>{t.guessme.badgeLabel}</Text>
+                        </View>
                       </View>
-                      <View style={[styles.entryModeCardBadge, { backgroundColor: GUESSME_CARD_COLOR + "26", alignSelf: isRtl ? "flex-end" : "flex-start" }]}>
-                        <Text style={[styles.entryModeCardBadgeTxt, { color: GUESSME_CARD_COLOR }]}>{t.guessme.badgeLabel}</Text>
-                      </View>
-                    </LinearGradient>
+                    </View>
                   </TouchableOpacity>
                 </View>
 
@@ -1753,6 +1742,26 @@ export default function PartyScreen() {
                     >
                       <Text style={styles.joinBtnTxt}>{t.party.join}</Text>
                     </TouchableOpacity>
+                  </View>
+                </View>
+
+                {/* ── Solo-Abenteuer: Zeitkapsel / Reisen — moved here from
+                    the Heute screen (were its "Mehr entdecken" section,
+                    same label/tiles, just relocated). Below everything
+                    else in step 1 (mode grid + join card), separated by a
+                    thin plain divider since it's an unrelated, secondary
+                    section rather than another alternative to "join by
+                    code" above it (which is why this isn't the same
+                    dividerRow/"oder" treatment). TimeCapsuleCard/
+                    JourneyCard are fully self-contained tiles — gradient,
+                    border, flourish emoji, own modals — reused exactly as
+                    on Heute, nothing about them changed. */}
+                <View style={[styles.dividerLine, styles.soloDivider]} />
+                <View style={styles.soloSection}>
+                  <SectionHeaderLine emoji="🧭" label={t.home.discoverSectionTitle} isRtl={isRtl} />
+                  <View style={[styles.soloTileRow, flexRow(isRtl)]}>
+                    <TimeCapsuleCard lang={lang} />
+                    <JourneyCard lang={lang} />
                   </View>
                 </View>
               </View>
@@ -1808,18 +1817,24 @@ export default function PartyScreen() {
                   side. "Freies Spiel" (mixed, no category filter) is the
                   first card; every other Arena (lib/arenas.ts) follows, all
                   in the same 2-column grid as step 1 — same modeGrid/
-                  modeCardWrap and entryModeCard* card styles step 1 uses,
-                  tinted with the selected mode's own color instead of each
-                  card getting a distinct one (a.colors, unused here, is
-                  still Arena's own field — untouched). No bottom pill badge
-                  here (not asked for); the busy-state spinner sits in that
-                  same bottom slot instead when this exact card is creating
-                  the room. */}
+                  modeCardWrap and entryModeCard* card styles step 1 uses.
+                  Each card gets its own distinct fill from
+                  constants/design.ts's CategoryColors (keyed by Arena id),
+                  not step 1's selected-mode color — the player just saw
+                  that color one screen ago, so reusing it here would read
+                  as "everything is still purple/blue/whatever" instead of
+                  helping tell categories apart. (a.colors, Arena's own
+                  gradient field, is still unused — CategoryColors is the
+                  real source of truth for this screen.) No bottom pill
+                  badge here (not asked for); the busy-state spinner sits in
+                  that same bottom slot instead when this exact card is
+                  creating the room. */}
               <View style={[styles.modeGrid, flexRow(isRtl)]}>
                 {ARENAS.map((a) => {
                   const isMixed = a.id === "mixed";
                   const title = isMixed ? t.party.freePlayTitle : a.names[langKey];
                   const subtitle = isMixed ? t.party.freePlaySubtitle : t.party.arenaCardSubtitle(a.names[langKey]);
+                  const hue = CategoryColors[a.id];
                   return (
                     <TouchableOpacity
                       key={a.id}
@@ -1828,24 +1843,22 @@ export default function PartyScreen() {
                       disabled={busy}
                       style={styles.modeCardWrap}
                     >
-                      <LinearGradient
-                        colors={entryCardGradient(selectedRoomMode.color)}
-                        start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }}
-                        style={[styles.entryModeCard, { borderColor: selectedRoomMode.color + "40" }]}
-                      >
-                        <Text
-                          style={[styles.entryModeCardEmojiBg, isRtl ? { left: -10 } : { right: -10 }]}
-                          numberOfLines={1}
-                        >
-                          {a.icon}
-                        </Text>
-                        <View>
-                          <Text style={styles.entryModeCardEmoji}>{a.icon}</Text>
-                          <Text style={[styles.entryModeCardTitle, isRtl && styles.rtl]} numberOfLines={1}>{title}</Text>
-                          <Text style={[styles.entryModeCardSub, isRtl && styles.rtl]} numberOfLines={2}>{subtitle}</Text>
+                      <View style={[styles.entryModeCardShadow, { backgroundColor: hue.shadow }]}>
+                        <View style={[styles.entryModeCard, { backgroundColor: hue.fill }]}>
+                          <Text
+                            style={[styles.entryModeCardEmojiBg, isRtl ? { left: -10 } : { right: -10 }]}
+                            numberOfLines={1}
+                          >
+                            {a.icon}
+                          </Text>
+                          <View>
+                            <Text style={styles.entryModeCardEmoji}>{a.icon}</Text>
+                            <Text style={[styles.entryModeCardTitle, { color: hue.text }, isRtl && styles.rtl]} numberOfLines={1}>{title}</Text>
+                            <Text style={[styles.entryModeCardSub, { color: hue.text }, isRtl && styles.rtl]} numberOfLines={2}>{subtitle}</Text>
+                          </View>
+                          {pendingArenaId === a.id && <ActivityIndicator color={hue.text} />}
                         </View>
-                        {pendingArenaId === a.id && <ActivityIndicator color="#fff" />}
-                      </LinearGradient>
+                      </View>
                     </TouchableOpacity>
                   );
                 })}
@@ -2576,24 +2589,41 @@ const styles = StyleSheet.create({
   // used by the Paar card below the 2-8er/Big Party pair (see its comment).
   modeCardWrapFull: { width: "100%" },
 
-  // Step 1 + step 2 mode/category cards — each a diagonal tint of its own
-  // accent color (see entryCardGradient) with a matching low-opacity
-  // border, a large low-opacity flourish emoji in the top corner, and (step
-  // 1 only) a color pill badge pinned to the bottom via justify:space-
-  // between on the card itself; step 2 leaves that slot empty except for
-  // its own busy-state spinner.
-  entryModeCard:        { borderRadius: BorderRadius.xl, borderWidth: 1, padding: Spacing.md, minHeight: 156, justifyContent: "space-between", overflow: "hidden" },
-  entryModeCardEmojiBg: { position: "absolute", top: -10, fontSize: 72, opacity: 0.12 },
+  // Step 1 + step 2 mode/category cards — card-game "hard bottom shadow"
+  // treatment: entryModeCardShadow is the outer wrapper, painted in a
+  // darker shade of the card's own hue (PartyModeColors/CategoryColors,
+  // see constants/design.ts); entryModeCard sits inside it with a 3px
+  // marginBottom, so a flat 3px strip of the shadow color always peeks out
+  // underneath — a solid offset edge, not a blurred shadowRadius, and it
+  // reads correctly on both iOS and Android since it's just two stacked
+  // Views, not native shadow/elevation. entryModeCard itself is now a
+  // flat, fully saturated fill (no gradient, no border — "a full colored
+  // surface, not just a border" per the redesign) with a large low-opacity
+  // flourish emoji in the top corner, and (step 1 only) a badge pinned to
+  // the bottom via justify:space-between on the card itself; step 2 leaves
+  // that slot empty except for its own busy-state spinner. Title/sub/badge
+  // text color is passed inline per-card (hue.text) since it flips between
+  // white and dark depending on how light the specific fill is.
+  entryModeCardShadow: { borderRadius: BorderRadius.xl },
+  entryModeCard:        { borderRadius: BorderRadius.xl, padding: Spacing.md, minHeight: 156, marginBottom: 3, justifyContent: "space-between", overflow: "hidden" },
+  entryModeCardEmojiBg: { position: "absolute", top: -10, fontSize: 72, opacity: 0.18 },
   entryModeCardEmoji:   { fontSize: 22, marginBottom: 4 },
-  entryModeCardTitle:   { ...Typography.h3, color: Colors.text },
-  entryModeCardSub:     { ...Typography.caption, color: Colors.sub, marginTop: 2 },
-  entryModeCardBadge:   { borderRadius: BorderRadius.full, paddingHorizontal: Spacing.sm, paddingVertical: 3, marginTop: Spacing.xs },
+  entryModeCardTitle:   { ...Typography.h3 },
+  entryModeCardSub:     { ...Typography.caption, opacity: 0.85, marginTop: 2 },
+  entryModeCardBadge:   { backgroundColor: "rgba(0,0,0,0.15)", borderRadius: BorderRadius.full, paddingHorizontal: Spacing.sm, paddingVertical: 3, marginTop: Spacing.xs },
   entryModeCardBadgeTxt: { ...Typography.label, fontWeight: "800" },
 
   dividerRow:  { flexDirection: "row", alignItems: "center", gap: Spacing.sm, marginBottom: Spacing.lg },
   dividerLine: { flex: 1, height: 1, backgroundColor: Colors.border },
   dividerTxt:  { ...Typography.caption, color: Colors.muted },
   guestNameInput: { backgroundColor: Colors.surface, borderRadius: BorderRadius.lg, borderWidth: 1, borderColor: Colors.border, paddingHorizontal: Spacing.md, paddingVertical: 14, ...Typography.body, color: Colors.text, marginBottom: Spacing.sm },
+
+  // ── Solo-Abenteuer section (Zeitkapsel/Reisen, moved from Heute) —
+  // dividerLine is reused bare (no wrapping row/text) since this is a
+  // plain visual break, not the "oder" connector between two alternatives.
+  soloDivider:  { marginTop: Spacing.lg, marginBottom: Spacing.lg },
+  soloSection:  {},
+  soloTileRow:  { gap: Spacing.sm },
 
   // Join-by-code — dashed-border card, visually separated from the mode
   // grid above by the divider.

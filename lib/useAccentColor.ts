@@ -6,14 +6,16 @@ const STYLE_INDEX: Record<string, number> = {
   funny: 0, honest: 1, brave: 2, empathy: 3,
 };
 
-const COLOR_RANGE = ["#D97706", "#0F766E", "#DC2626", "#6D28D9"] as const;
+// Kept as literals matching constants/design.ts's StyleColors, not an
+// import — see that file's StyleColors comment for why.
+const COLOR_RANGE = ["#FFB627", "#3DD9C0", "#E14868", "#A855F7"] as const;
 
 // 4% opacity tint per style for the atmosphere overlay
 const TINT_RANGE = [
-  "rgba(217,119,6,0.04)",
-  "rgba(15,118,110,0.04)",
-  "rgba(220,38,38,0.04)",
-  "rgba(109,40,217,0.04)",
+  "rgba(255,182,39,0.04)",
+  "rgba(61,217,192,0.04)",
+  "rgba(225,72,104,0.04)",
+  "rgba(168,85,247,0.04)",
 ] as const;
 
 /**

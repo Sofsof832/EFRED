@@ -26,7 +26,7 @@ import {
 } from "react-native";
 import { useRouter } from "expo-router";
 import { LinearGradient } from "expo-linear-gradient";
-import { Colors, Spacing, Typography, BorderRadius, StyleColors, type StyleKey } from "../constants/design";
+import { Colors, Spacing, Typography, BorderRadius, StyleColors, textOn, type StyleKey } from "../constants/design";
 import { translations, type Lang } from "../lib/i18n";
 import { flexRow } from "../lib/rtl";
 import { questions as questionsApi, answers as answersApi, auth, supabase } from "../lib/supabase";
@@ -70,12 +70,7 @@ const STYLE_META: { key: StyleKey; emoji: string }[] = [
 
 const CATCH_UP_XP = 5;
 
-// This screen's own "premium discovery" palette — deliberately distinct
-// from constants/design.ts's Colors.accent/amber (kept local rather than
-// added to the shared design tokens since nothing else uses them).
-const PURPLE_ACCENT = "#534AB7";
-const AMBER = "#EF9F27";
-const ANSWERED_GRADIENT: [string, string] = [PURPLE_ACCENT + "2E", Colors.surfaceHigh];
+const ANSWERED_GRADIENT: [string, string] = [Colors.accent + "2E", Colors.surfaceHigh];
 
 function pickQuestionText(row: ArchiveRow, lang: Lang): string {
   if (lang === "DE") return row.text_de;
@@ -277,7 +272,7 @@ export function WeeklyArchive({ lang }: WeeklyArchiveProps) {
           {/* marginBottom:0 — headerLeft's own `gap:2` already spaces this
               from statsLine below it; SectionHeaderLine's default margin
               would otherwise double up that spacing. */}
-          <SectionHeaderLine emoji="🗓️" label={t.weeklyArchive.sectionTitle} color={Colors.blue} isRtl={isRtl} style={{ marginBottom: 0 }} />
+          <SectionHeaderLine emoji="🗓️" label={t.weeklyArchive.sectionTitle} isRtl={isRtl} style={{ marginBottom: 0 }} />
           {!loading && rows.length > 0 && (
             <Text style={[styles.statsLine, isRtl && styles.rtl]}>
               {t.weeklyArchive.statsLine(totalAnswers, totalQuestions)}
@@ -468,7 +463,10 @@ export function WeeklyArchive({ lang }: WeeklyArchiveProps) {
                     activeOpacity={0.8}
                   >
                     <Text style={styles.styleChipEmoji}>{s.emoji}</Text>
-                    <Text style={[styles.styleChipTxt, catchUpStyle === s.key && styles.styleChipTxtOn]}>
+                    <Text style={[
+                      styles.styleChipTxt,
+                      catchUpStyle === s.key && { color: textOn(StyleColors[s.key]) },
+                    ]}>
                       {t.common.styles[s.key]}
                     </Text>
                   </TouchableOpacity>
@@ -497,7 +495,7 @@ export function WeeklyArchive({ lang }: WeeklyArchiveProps) {
                 activeOpacity={0.85}
               >
                 {catchUpSubmitting
-                  ? <ActivityIndicator size="small" color="#fff" />
+                  ? <ActivityIndicator size="small" color={Colors.text} />
                   : <Text style={styles.modalSubmitTxt}>{t.common.submitAnswer}</Text>}
               </TouchableOpacity>
             </ScrollView>
@@ -517,12 +515,12 @@ const styles = StyleSheet.create({
   statsLine: { ...Typography.caption, color: Colors.sub },
 
   openPill: {
-    backgroundColor: AMBER + "22",
+    backgroundColor: Colors.gold + "22",
     borderRadius: BorderRadius.full,
     paddingHorizontal: Spacing.sm,
     paddingVertical: 4,
   },
-  openPillTxt: { ...Typography.label, color: AMBER, fontWeight: "800" },
+  openPillTxt: { ...Typography.label, color: Colors.gold, fontWeight: "800" },
 
   emptyTxt: { ...Typography.body, color: Colors.muted, textAlign: "center", marginTop: Spacing.sm },
 
@@ -538,13 +536,13 @@ const styles = StyleSheet.create({
     alignItems: "center",
     gap: 2,
   },
-  dayTileUnanswered: { borderWidth: 2, borderColor: AMBER },
-  dayTileSelected: { backgroundColor: PURPLE_ACCENT, borderColor: PURPLE_ACCENT },
+  dayTileUnanswered: { borderWidth: 2, borderColor: Colors.gold },
+  dayTileSelected: { backgroundColor: Colors.accent, borderColor: Colors.accent },
   dayTileEmpty: { opacity: 0.5 },
   dayTileWeekday: { ...Typography.label, color: Colors.muted, fontWeight: "700" },
-  dayTileWeekdayUnanswered: { color: AMBER },
+  dayTileWeekdayUnanswered: { color: Colors.gold },
   dayTileNumber: { ...Typography.body, color: Colors.text, fontWeight: "700" },
-  dayTileTextSelected: { color: "#fff" },
+  dayTileTextSelected: { color: Colors.text },
 
   cardsWrap: { marginTop: Spacing.md, gap: Spacing.md },
 
@@ -557,7 +555,7 @@ const styles = StyleSheet.create({
   answeredCard: {
     borderRadius: BorderRadius.lg,
     borderLeftWidth: 2,
-    borderLeftColor: PURPLE_ACCENT,
+    borderLeftColor: Colors.accent,
     padding: Spacing.md,
     gap: Spacing.sm,
   },
@@ -570,35 +568,35 @@ const styles = StyleSheet.create({
   answeredBadgeTxt: { ...Typography.label, color: Colors.green, fontWeight: "800" },
 
   quoteBox: {
-    backgroundColor: "rgba(0,0,0,0.28)",
+    backgroundColor: Colors.well,
     borderRadius: BorderRadius.md,
     padding: Spacing.sm,
     gap: 3,
   },
-  quoteLabel: { ...Typography.label, color: AMBER, fontWeight: "700" },
+  quoteLabel: { ...Typography.label, color: Colors.gold, fontWeight: "700" },
   quoteTxt: { ...Typography.caption, color: Colors.sub, fontStyle: "italic", lineHeight: 18 },
   quoteMeta: { ...Typography.label, color: Colors.muted },
 
   cardFooterRow: { alignItems: "center", justifyContent: "space-between" },
   footerTxt: { ...Typography.caption, color: Colors.muted },
-  viewAllTxt: { ...Typography.label, color: PURPLE_ACCENT, fontWeight: "800" },
+  viewAllTxt: { ...Typography.label, color: Colors.accent, fontWeight: "800" },
 
   unansweredCard: {
     backgroundColor: Colors.surface,
     borderRadius: BorderRadius.lg,
     borderLeftWidth: 2,
-    borderLeftColor: AMBER,
+    borderLeftColor: Colors.gold,
     padding: Spacing.md,
     gap: Spacing.sm,
   },
   waitingTxt: { ...Typography.caption, color: Colors.sub },
   catchUpBtn: {
-    backgroundColor: AMBER,
+    backgroundColor: Colors.gold,
     borderRadius: BorderRadius.lg,
     paddingVertical: 14,
     alignItems: "center",
   },
-  catchUpBtnTxt: { ...Typography.button, color: "#fff", fontSize: 15 },
+  catchUpBtnTxt: { ...Typography.button, color: textOn(Colors.gold), fontSize: 15 },
 
   // ── Catch-up modal ──
   modalOverlay: { flex: 1, backgroundColor: "rgba(5,5,10,0.88)", justifyContent: "center", padding: Spacing.lg },
@@ -630,7 +628,6 @@ const styles = StyleSheet.create({
   },
   styleChipEmoji: { fontSize: 14 },
   styleChipTxt: { ...Typography.label, color: Colors.sub, fontWeight: "700" },
-  styleChipTxtOn: { color: "#fff" },
 
   modalInput: {
     ...Typography.body,
@@ -648,5 +645,5 @@ const styles = StyleSheet.create({
 
   modalSubmitBtn: { backgroundColor: Colors.accent, borderRadius: BorderRadius.lg, paddingVertical: 14, alignItems: "center" },
   modalSubmitBtnOff: { opacity: 0.35 },
-  modalSubmitTxt: { ...Typography.button, color: "#fff", fontSize: 16 },
+  modalSubmitTxt: { ...Typography.button, color: Colors.text, fontSize: 16 },
 });

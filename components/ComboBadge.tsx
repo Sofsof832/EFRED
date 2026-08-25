@@ -48,7 +48,7 @@ const styles = StyleSheet.create({
   badge: {
     position: "absolute",
     zIndex: 50,
-    backgroundColor: "rgba(220,38,38,0.16)",
+    backgroundColor: Colors.redDim,
     borderWidth: 1,
     borderColor: Colors.red + "88",
     borderRadius: BorderRadius.full,
@@ -63,6 +63,6 @@ const styles = StyleSheet.create({
   txt: {
     ...Typography.caption,
     fontWeight: "800",
-    color: "#FCA5A5",
+    color: Colors.red,
   },
 });

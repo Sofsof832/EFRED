@@ -25,8 +25,7 @@ import { useAuthStore } from "../store";
 import { translations, type Lang } from "../lib/i18n";
 import { submissions } from "../lib/supabase";
 
-const SUBMIT_PINK = "#D4537E";
-const SUBMIT_GRADIENT: [string, string] = [SUBMIT_PINK + "26", Colors.surface];
+const SUBMIT_GRADIENT: [string, string] = [Colors.pink + "26", Colors.surface];
 
 type GuardState = "default" | "submittedToday" | "limitReached";
 
@@ -100,7 +99,7 @@ const styles = StyleSheet.create({
     marginTop: Spacing.md,
     borderRadius: BorderRadius.xl,
     borderWidth: 1,
-    borderColor: SUBMIT_PINK + "59",
+    borderColor: Colors.pink + "59",
     backgroundColor: Colors.surface,
     overflow: "hidden",
     alignItems: "center",
@@ -113,10 +112,10 @@ const styles = StyleSheet.create({
   body: { ...Typography.caption, color: Colors.sub, textAlign: "center", lineHeight: 18, marginBottom: Spacing.xs },
   btn: {
     marginTop: Spacing.xs,
-    backgroundColor: SUBMIT_PINK,
+    backgroundColor: Colors.pink,
     borderRadius: BorderRadius.lg,
     paddingVertical: 12,
     paddingHorizontal: Spacing.xl,
   },
-  btnTxt: { ...Typography.button, color: "#fff", fontWeight: "800" },
+  btnTxt: { ...Typography.button, color: Colors.text, fontWeight: "800" },
 });

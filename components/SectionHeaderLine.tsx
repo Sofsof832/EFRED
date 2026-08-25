@@ -1,10 +1,13 @@
 // components/SectionHeaderLine.tsx
-// Shared section-header treatment (2026-08 "bring color back" pass):
-// emoji + the label in its section's own accent color + a thin gradient
-// rule fading from that color to transparent, filling the remaining row
-// width. Replaces the small-caps muted-grey label used across Heute/
-// Profil/WeeklyArchive. Purely presentational — no data fetching, no
-// navigation, nothing to keep in sync with a parent.
+// Shared section-header treatment: emoji + the label in gold (purple-theme
+// visual-language rule: section headers are always gold, bold) + a thin
+// gold-to-transparent gradient rule filling the remaining row width.
+// Purely presentational — no data fetching, no navigation, nothing to
+// keep in sync with a parent.
+//
+// `color` is an optional override, kept for the rare case a caller has a
+// real semantic reason to diverge (e.g. an admin stat category color) —
+// omit it and every section header matches everywhere else in the app.
 //
 // Gradient direction is RTL-aware: the rule always fades AWAY from the
 // label (opaque where it meets the label, transparent at the far edge),
@@ -15,18 +18,18 @@
 import React from "react";
 import { View, Text, StyleSheet, type ViewStyle } from "react-native";
 import { LinearGradient } from "expo-linear-gradient";
-import { Typography, Spacing } from "../constants/design";
+import { Typography, Spacing, Colors } from "../constants/design";
 import { flexRow } from "../lib/rtl";
 
 interface SectionHeaderLineProps {
   emoji: string;
   label: string;
-  color: string;
+  color?: string;
   isRtl: boolean;
   style?: ViewStyle;
 }
 
-export function SectionHeaderLine({ emoji, label, color, isRtl, style }: SectionHeaderLineProps) {
+export function SectionHeaderLine({ emoji, label, color = Colors.gold, isRtl, style }: SectionHeaderLineProps) {
   return (
     <View style={[styles.row, flexRow(isRtl), style]}>
       <Text style={styles.emoji}>{emoji}</Text>

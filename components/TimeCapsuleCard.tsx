@@ -28,7 +28,7 @@ import {
   Platform,
 } from "react-native";
 import { LinearGradient } from "expo-linear-gradient";
-import { Colors, Spacing, Typography, BorderRadius } from "../constants/design";
+import { Colors, Spacing, Typography, BorderRadius, textOn } from "../constants/design";
 import { useAuthStore } from "../store";
 import { translations, type Lang } from "../lib/i18n";
 import { flexRow } from "../lib/rtl";
@@ -38,14 +38,11 @@ import { scheduleTimeCapsuleNotification } from "../lib/notifications";
 
 const MAX_LEN = 500;
 
-// Tile restyle (2026-08 "bring color back" pass) — a distinct amber from
-// Colors.amber, per spec. Gradient is a plain (non-Animated) background,
-// separate from tileGlowBorder's own native-driver-only opacity pulse
-// below (see the file header note — nothing here mixes a JS-driven value
-// into that animation's style array).
-const TIME_CAPSULE_AMBER = "#EF9F27";
-const TIME_CAPSULE_AMBER_LIGHT = "#FFCB80";
-const TIME_CAPSULE_GRADIENT: [string, string] = [TIME_CAPSULE_AMBER + "33", Colors.surface];
+// Tile gradient — gold (Colors.gold), the app's primary accent. Plain
+// (non-Animated) background, separate from tileGlowBorder's own
+// native-driver-only opacity pulse below (see the file header note —
+// nothing here mixes a JS-driven value into that animation's style array).
+const TIME_CAPSULE_GRADIENT: [string, string] = [Colors.gold + "33", Colors.surface];
 
 function pickText(
   row: { text_de: string; text_ar: string; text_en: string | null } | null,
@@ -348,7 +345,7 @@ function WriteModal({
                     disabled={busy || !text.trim()}
                   >
                     {busy
-                      ? <ActivityIndicator size="small" color="#fff" />
+                      ? <ActivityIndicator size="small" color={textOn(Colors.gold)} />
                       : <Text style={styles.sealBtnTxt}>{t.timeCapsule.sealBtn}</Text>}
                   </TouchableOpacity>
                 </View>
@@ -500,7 +497,7 @@ function RevealModal({
                     disabled={busy || !reflection.trim()}
                   >
                     {busy
-                      ? <ActivityIndicator size="small" color="#fff" />
+                      ? <ActivityIndicator size="small" color={textOn(Colors.gold)} />
                       : <Text style={styles.sealBtnTxt}>{t.timeCapsule.reflectSubmitBtn}</Text>}
                   </TouchableOpacity>
                 </>
@@ -540,15 +537,15 @@ const styles = StyleSheet.create({
     flex: 1,
     borderRadius: BorderRadius.lg,
     borderWidth: 1,
-    borderColor: TIME_CAPSULE_AMBER + "59",
+    borderColor: Colors.gold + "59",
     backgroundColor: Colors.surface,
     paddingVertical: Spacing.md,
     alignItems: "center",
     gap: 4,
     overflow: "hidden",
   },
-  tileLocked: { borderColor: "rgba(217,119,6,0.35)", backgroundColor: "#181410" },
-  tileReady: { borderColor: Colors.amber, backgroundColor: "#221a0d" },
+  tileLocked: { borderColor: Colors.gold + "59", backgroundColor: Colors.well },
+  tileReady: { borderColor: Colors.gold, backgroundColor: Colors.well },
   tileFlourish: { position: "absolute", bottom: -14, fontSize: 56, opacity: 0.15 },
   tileGlowBorder: {
     ...StyleSheet.absoluteFillObject,
@@ -557,8 +554,8 @@ const styles = StyleSheet.create({
   tileGlowBorderLocked: { borderWidth: 1.5, borderColor: Colors.amber },
   tileGlowBorderReady: { borderWidth: 2, borderColor: Colors.amber },
   tileIcon: { fontSize: 22 },
-  tileLabel: { ...Typography.caption, color: TIME_CAPSULE_AMBER_LIGHT, fontWeight: "700" },
-  tileStatus: { ...Typography.label, color: TIME_CAPSULE_AMBER + "99" },
+  tileLabel: { ...Typography.caption, color: Colors.text, fontWeight: "700" },
+  tileStatus: { ...Typography.label, color: Colors.gold },
   tileStatusReadyTxt: { color: Colors.amber, fontWeight: "700" },
 
   // ── Modals (shared) ──
@@ -573,7 +570,7 @@ const styles = StyleSheet.create({
     padding: Spacing.lg,
     gap: Spacing.sm,
   },
-  revealCard: { borderColor: "rgba(217,119,6,0.35)" },
+  revealCard: { borderColor: Colors.gold + "59" },
 
   closeBtn: { position: "absolute", top: Spacing.sm, zIndex: 1, padding: Spacing.xs },
   closeBtnRight: { right: Spacing.sm },
@@ -598,7 +595,7 @@ const styles = StyleSheet.create({
   cancelBtnTxt: { ...Typography.caption, color: Colors.sub, fontWeight: "700" },
   sealBtn: { flex: 1, backgroundColor: Colors.amber, borderRadius: BorderRadius.md, paddingVertical: 12, alignItems: "center" },
   sealBtnDisabled: { opacity: 0.4 },
-  sealBtnTxt: { ...Typography.caption, color: "#1A1305", fontWeight: "800" },
+  sealBtnTxt: { ...Typography.caption, color: textOn(Colors.gold), fontWeight: "800" },
 
   // ── Seal confirmation ──
   sealedWrap: { alignItems: "center", gap: Spacing.xs, paddingVertical: Spacing.sm },
@@ -606,7 +603,7 @@ const styles = StyleSheet.create({
   sealedTitle: { ...Typography.h2, color: Colors.text },
   sealedMsg: { ...Typography.body, color: Colors.sub, textAlign: "center" },
   doneBtn: { marginTop: Spacing.sm, backgroundColor: Colors.amber, borderRadius: BorderRadius.md, paddingVertical: 12, paddingHorizontal: Spacing.xl, alignItems: "center", alignSelf: "center" },
-  doneBtnTxt: { ...Typography.button, color: "#1A1305" },
+  doneBtnTxt: { ...Typography.button, color: textOn(Colors.gold) },
 
   // ── Reveal flow ──
   unlockWrap: { alignItems: "center", paddingVertical: Spacing.xl },

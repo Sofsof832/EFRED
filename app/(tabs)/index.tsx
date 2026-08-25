@@ -47,8 +47,6 @@ import { requestPermissionAndEnable, syncDailyReminder, shouldShowReEnablePrompt
 import { ReactionBar } from "../../components/ReactionBar";
 import { ReportModal } from "../../components/ReportModal";
 import { CommentSection } from "../../components/CommentSection";
-import { TimeCapsuleCard } from "../../components/TimeCapsuleCard";
-import { JourneyCard } from "../../components/JourneyCard";
 import { SubmitQuestionTile } from "../../components/SubmitQuestionTile";
 import { SubmitQuestionPrompt } from "../../components/SubmitQuestionPrompt";
 import { QuestionAttribution } from "../../components/QuestionAttribution";
@@ -96,20 +94,28 @@ interface Answer {
 // ── Static content ─────────────────────────────────────────────
 const STYLE_META: { key: Style; emoji: string; color: string }[] = [
   { key: "funny",   emoji: "😂", color: Colors.amber  },
-  { key: "honest",  emoji: "💙", color: "#0F766E" },
+  { key: "honest",  emoji: "💙", color: Colors.teal   },
   { key: "brave",   emoji: "🔥", color: Colors.red    },
   { key: "empathy", emoji: "🤝", color: Colors.accent },
 ];
 
-// Daily question card restyle (2026-08 "bring color back" pass) — deep
-// violet -> Colors.bg diagonal, and one flourish emoji per
-// questions.question_type (supabase/sql/question_types.sql). Emoji only;
-// the label text is looked up per-render via t.home.typeX (see
-// questionTypeLabel below) since it needs the active language.
-const QUESTION_CARD_GRADIENT: [string, string] = ["#2B1854", Colors.bg];
-// "Antwort des Tages" card background — diagonal amber -> dark, same
+// Daily question card — the app-wide questionCardGradient token (3-stop
+// bold purple diagonal), not a locally-invented gradient. Text painted
+// directly on this gradient is hardcoded white (see qText/typeBadgeTxt
+// below) rather than Colors.text — same value today, but this gradient is
+// always dark purple regardless of theme, so it shouldn't follow a token
+// that could mean "dark text for a light card" elsewhere. One flourish
+// emoji per questions.question_type (supabase/sql/question_types.sql).
+// Emoji only; the label text is looked up per-render via t.home.typeX
+// (see questionTypeLabel below) since it needs the active language.
+const QUESTION_CARD_GRADIENT = Colors.questionCardGradient;
+// "Antwort des Tages" card background — diagonal amber -> bg, same
 // tinted-toward-surface idiom as WeeklyArchive.tsx's own ANSWERED_GRADIENT.
 const AOTD_GRADIENT: [string, string] = [Colors.amber + "35", Colors.bg];
+// Whole-screen background — deep purple diagonal (never neutral gray/
+// black), painted behind everything as the root's first child (see the
+// JSX below) instead of styles.root's flat backgroundColor fallback.
+const SCREEN_BG_GRADIENT: [string, string, string] = [Colors.bgGradientStart, Colors.bgGradientMid, Colors.bgGradientEnd];
 const QUESTION_TYPE_EMOJI: Record<string, string> = {
   hypothetical: "💭",
   confession:   "🤫",
@@ -215,9 +221,9 @@ export default function HomeScreen() {
 
   // ── Pull-to-refresh ──
   const [refreshing, setRefreshing] = useState(false);
-  // Bumped on every pull-to-refresh to force-remount TimeCapsuleCard/
-  // JourneyCard below (each self-fetches via its own useFocusEffect keyed
-  // on user id, with no refetch prop of its own) — see handleRefresh.
+  // Bumped on every pull-to-refresh to force-remount SubmitQuestionPrompt/
+  // SubmitQuestionTile below (each self-fetches via its own useFocusEffect
+  // keyed on user id, with no refetch prop of its own) — see handleRefresh.
   const [refreshKey, setRefreshKey] = useState(0);
 
   // ── Post-answer reaction overlay: brief celebratory moment, ~2s total
@@ -947,8 +953,9 @@ export default function HomeScreen() {
   // phase. The daily-questions resume flow (fetchDailyQuestions) is only
   // re-run outside style/answering: re-deriving it mid-answer could yank
   // the question out from under a typed-but-unsubmitted answer and reset
-  // the timer. TimeCapsuleCard/JourneyCard self-fetch on focus and expose
-  // no refetch of their own, so refreshKey force-remounts them instead.
+  // the timer. SubmitQuestionPrompt/SubmitQuestionTile self-fetch on focus
+  // and expose no refetch of their own, so refreshKey force-remounts them
+  // instead.
   const handleRefresh = async () => {
     setRefreshing(true);
     try {
@@ -1716,6 +1723,17 @@ export default function HomeScreen() {
 
   return (
     <View style={styles.root}>
+      {/* ── Whole-screen background (light-theme pilot) ── plain,
+          non-Animated LinearGradient — no native/JS-driver risk, nothing
+          here ever animates. Sits below the atmosphere tint and
+          everything else, painted once. */}
+      <LinearGradient
+        colors={SCREEN_BG_GRADIENT}
+        start={{ x: 0, y: 0 }}
+        end={{ x: 1, y: 1 }}
+        style={StyleSheet.absoluteFillObject}
+      />
+
       {/* ── Full-screen atmosphere tint (behind everything) ── */}
       <Animated.View
         pointerEvents="none"
@@ -2073,7 +2091,7 @@ export default function HomeScreen() {
                     (see accentColorHex comment above) */}
                 <View style={[
                   styles.submitBtnShadow,
-                  { backgroundColor: accentColorHex },
+                  { backgroundColor: accentColorHex, shadowColor: accentColorHex },
                   !input.trim() && styles.submitBtnShadowOff,
                 ]}>
                   <AnimatedTouchable
@@ -2301,7 +2319,7 @@ export default function HomeScreen() {
                 <View style={styles.playAgainWrap}>
                   {hasMoreDaily ? (
                     // Shadow on a plain wrapper — see accentColorHex comment above
-                    <View style={[styles.playAgainBtnShadow, { backgroundColor: accentColorHex }]}>
+                    <View style={[styles.playAgainBtnShadow, { backgroundColor: accentColorHex, shadowColor: accentColorHex }]}>
                       <AnimatedTouchable
                         style={[styles.playAgainBtn, { backgroundColor: accentColor }]}
                         onPress={() => {
@@ -2352,26 +2370,6 @@ export default function HomeScreen() {
               </>
             )}
 
-            {/* ── Mehr entdecken: Zeitkapsel / Reisen / Frage vorschlagen ──
-                Two tiles side by side plus a full-width third one below,
-                not three across — "Frage vorschlagen" runs meaningfully
-                longer than "Zeitkapsel"/"Reisen" (17 chars vs. 10/6), and a
-                three-way split of a narrow-phone content width leaves each
-                tile only ~100-110px, not enough room for that label plus a
-                status line to both stay legible at this type scale. The two
-                short-labeled tiles fit that width fine, which is why they
-                keep the side-by-side row. */}
-            <View style={styles.discoverSection}>
-              <SectionHeaderLine emoji="🧭" label={t.home.discoverSectionTitle} color={Colors.accent} isRtl={isRtl} />
-              <View style={[styles.discoverTileRow, flexRow(isRtl)]}>
-                <TimeCapsuleCard lang={lang} key={`tc-${refreshKey}`} />
-                <JourneyCard lang={lang} key={`jc-${refreshKey}`} />
-              </View>
-              <View style={styles.discoverTileFullRow}>
-                <SubmitQuestionTile lang={lang} key={`sqt-${refreshKey}`} />
-              </View>
-            </View>
-
             {/* ── Community: yesterday's top-voted answer ──────────── */}
             {answerOfTheDay && (() => {
               const aotdQuestionText = lang === "AR"
@@ -2382,7 +2380,7 @@ export default function HomeScreen() {
               const m = STYLE_META.find((s) => s.key === answerOfTheDay.style);
               return (
                 <View style={styles.communitySection}>
-                  <SectionHeaderLine emoji="🎙️" label={t.home.communitySectionTitle} color={Colors.amber} isRtl={isRtl} />
+                  <SectionHeaderLine emoji="🎙️" label={t.home.communitySectionTitle} isRtl={isRtl} />
                   <LinearGradient
                     colors={AOTD_GRADIENT}
                     start={{ x: 0, y: 0 }}
@@ -2462,6 +2460,17 @@ export default function HomeScreen() {
               </View>
               <Text style={styles.companionRowChevron}>{isRtl ? "‹" : "›"}</Text>
             </TouchableOpacity>
+
+            {/* ── Frage vorschlagen: standalone slim row, end of screen ──
+                Used to be the 3rd tile in the "Mehr entdecken" section
+                alongside Zeitkapsel/Reisen (moved to the Party screen) —
+                already its own full-width horizontal layout (see
+                SubmitQuestionTile's header comment), so it needs no new
+                wrapper styling here, just its own top margin now that
+                nothing else groups it. */}
+            <View style={styles.submitQuestionRow}>
+              <SubmitQuestionTile lang={lang} key={`sqt-${refreshKey}`} />
+            </View>
 
             <CompanionShowcase
               visible={showcaseVisible}
@@ -2754,41 +2763,56 @@ function CliffhangerCard({ lang }: { lang: Lang }) {
   };
 
   return (
-    <View style={cliffStyles.card}>
-      <Text style={[cliffStyles.blurredTitle, isRtl && styles.centerRtl]} numberOfLines={1}>
-        {t.progress.cliffhangerTitle}
-      </Text>
-      <View style={cliffStyles.scrim} />
-
-      <View style={cliffStyles.centerContent}>
-        <View style={cliffStyles.lockWrap}>
-          <Text style={cliffStyles.lockIcon}>🔒</Text>
-        </View>
-        <Text style={cliffStyles.countdown}>{countdown}</Text>
-        <Text style={cliffStyles.countdownSuffix}>{t.progress.cliffhangerCountdownSuffix}</Text>
-        <Text style={cliffStyles.lockedHint}>{t.progress.cliffhangerLockedHint}</Text>
-      </View>
-
-      <TouchableOpacity
-        style={[cliffStyles.remindBtn, reminderOn && cliffStyles.remindBtnOn]}
-        onPress={handleRemindMe}
-        activeOpacity={0.85}
-        disabled={reminderOn}
-      >
-        <Text style={[cliffStyles.remindTxt, reminderOn && cliffStyles.remindTxtOn]}>
-          {reminderOn ? t.progress.reminderOn : t.progress.remindMe}
+    // Shadow lives on this outer wrapper (no overflow:hidden, or the
+    // shadow itself gets clipped) — the inner View below keeps
+    // overflow:hidden for the scrim, which does need clipping to the
+    // rounded corners. Same split as questionCardShadow/questionCard
+    // elsewhere on this screen.
+    <View style={cliffStyles.cardShadow}>
+      <View style={cliffStyles.card}>
+        <Text style={[cliffStyles.blurredTitle, isRtl && styles.centerRtl]} numberOfLines={1}>
+          {t.progress.cliffhangerTitle}
         </Text>
-      </TouchableOpacity>
+        <View style={cliffStyles.scrim} />
+
+        <View style={cliffStyles.centerContent}>
+          <View style={cliffStyles.lockWrap}>
+            <Text style={cliffStyles.lockIcon}>🔒</Text>
+          </View>
+          <Text style={cliffStyles.countdown}>{countdown}</Text>
+          <Text style={cliffStyles.countdownSuffix}>{t.progress.cliffhangerCountdownSuffix}</Text>
+          <Text style={cliffStyles.lockedHint}>{t.progress.cliffhangerLockedHint}</Text>
+        </View>
+
+        <TouchableOpacity
+          style={[cliffStyles.remindBtn, reminderOn && cliffStyles.remindBtnOn]}
+          onPress={handleRemindMe}
+          activeOpacity={0.85}
+          disabled={reminderOn}
+        >
+          <Text style={[cliffStyles.remindTxt, reminderOn && cliffStyles.remindTxtOn]}>
+            {reminderOn ? t.progress.reminderOn : t.progress.remindMe}
+          </Text>
+        </TouchableOpacity>
+      </View>
     </View>
   );
 }
 
 const cliffStyles = StyleSheet.create({
-  card: {
+  cardShadow: {
     marginTop: Spacing.lg,
     borderRadius: BorderRadius.xl,
-    borderWidth: 1,
-    borderColor: Colors.border,
+    shadowColor: Colors.accent,
+    shadowOffset: { width: 0, height: 6 },
+    shadowOpacity: 0.15,
+    shadowRadius: 12,
+    elevation: 3,
+  },
+  card: {
+    borderRadius: BorderRadius.xl,
+    borderWidth: 2,
+    borderColor: Colors.accent + "40",
     backgroundColor: Colors.surface,
     overflow: "hidden",
     paddingBottom: Spacing.md,
@@ -2879,9 +2903,14 @@ const emotionStyles = StyleSheet.create({
     backgroundColor: Colors.surface,
     borderRadius: BorderRadius.xl,
     padding: Spacing.lg,
-    borderWidth: 1,
-    borderColor: Colors.border,
+    borderWidth: 2,
+    borderColor: Colors.accent + "40",
     marginTop: Spacing.md,
+    shadowColor: Colors.accent,
+    shadowOffset: { width: 0, height: 6 },
+    shadowOpacity: 0.15,
+    shadowRadius: 12,
+    elevation: 3,
   },
   title: { ...Typography.label, color: Colors.muted, textTransform: "uppercase", letterSpacing: 1.2, marginBottom: Spacing.md },
   row:   { flexDirection: "row", alignItems: "center", gap: Spacing.sm, marginBottom: 12 },
@@ -2998,15 +3027,19 @@ function ProfileBanner({ lang }: { lang: Lang }) {
 }
 
 const bannerStyles = StyleSheet.create({
+  // Was hardcoded dark literals throughout (bypassing the Colors token
+  // system entirely, so the light-theme alias at the top of this file
+  // couldn't reach them) — now built from Colors.* like everything else
+  // on this screen, so it follows the same light/playful palette.
   outer: {
     marginTop: Spacing.sm,
     marginBottom: Spacing.md,
     borderRadius: BorderRadius.xl,
     padding: 1.5,
-    backgroundColor: "#6D28D9",
+    backgroundColor: Colors.accent,
   },
   card: {
-    backgroundColor: "#0E0E1C",
+    backgroundColor: Colors.surface,
     borderRadius: BorderRadius.xl - 1,
     padding: Spacing.lg,
     alignItems: "center",
@@ -3017,17 +3050,17 @@ const bannerStyles = StyleSheet.create({
     position: "absolute",
     top: 0, left: 0, right: 0,
     height: 60,
-    backgroundColor: "rgba(109,40,217,0.12)",
+    backgroundColor: Colors.accentDim,
   },
-  icon:   { fontSize: 22, color: "#A78BFA" },
-  msg:    { ...Typography.body, color: "rgba(255,255,255,0.75)", textAlign: "center", lineHeight: 22 },
+  icon:   { fontSize: 22, color: Colors.accent },
+  msg:    { ...Typography.body, color: Colors.sub, textAlign: "center", lineHeight: 22 },
   btn: {
     marginTop: Spacing.xs,
-    backgroundColor: "#6D28D9",
+    backgroundColor: Colors.accent,
     borderRadius: BorderRadius.lg,
     paddingVertical: 13,
     paddingHorizontal: Spacing.xl,
-    shadowColor: "#6D28D9",
+    shadowColor: Colors.accent,
     shadowOffset: { width: 0, height: 6 },
     shadowOpacity: 0.4,
     shadowRadius: 14,
@@ -3065,11 +3098,16 @@ const styles = StyleSheet.create({
   comingSoonCard: {
     backgroundColor: Colors.surface,
     borderRadius: BorderRadius.xl,
-    borderWidth: 1,
-    borderColor: Colors.border,
+    borderWidth: 2,
+    borderColor: Colors.accent + "40",
     padding: Spacing.xl,
     alignItems: "center",
     marginBottom: Spacing.lg,
+    shadowColor: Colors.accent,
+    shadowOffset: { width: 0, height: 6 },
+    shadowOpacity: 0.15,
+    shadowRadius: 12,
+    elevation: 3,
   },
   comingSoonEmoji: { fontSize: 40, marginBottom: Spacing.sm },
   comingSoonTxt: { ...Typography.body, color: Colors.muted, textAlign: "center", fontWeight: "600" },
@@ -3077,15 +3115,27 @@ const styles = StyleSheet.create({
   // End-of-day state — all 3 daily questions answered, replaces the
   // playAgainBtn in playAgainWrap. EFRED universe artwork as a celebratory
   // card background — dark overlay underneath the text keeps it readable
-  // over the busy image.
+  // over the busy image. The artwork itself has a baked-in dark scene
+  // (checked in the Step 0 asset audit) that isn't being repainted, so it's
+  // framed as an intentional "window into the world" instead — a 2px gold
+  // border (celebratory/completion moment, matches the visual-language
+  // gold-for-achieved-state rule) plus a black drop shadow to lift it off
+  // the purple background, same idiom as the other feature cards on this
+  // screen. The black scrim overlay stays black: it's legibility contrast
+  // over the image, not a surface color.
   dailyDoneCard: {
-    backgroundColor: Colors.surface,
+    backgroundColor: Colors.well,
     borderRadius: BorderRadius.xl,
-    borderWidth: 1,
-    borderColor: Colors.border,
+    borderWidth: 2,
+    borderColor: Colors.gold,
     padding: Spacing.lg,
     alignItems: "center",
     overflow: "hidden",
+    shadowColor: "#000",
+    shadowOffset: { width: 0, height: 6 },
+    shadowOpacity: 0.35,
+    shadowRadius: 12,
+    elevation: 4,
   },
   dailyDoneImage: { borderRadius: BorderRadius.xl },
   dailyDoneOverlay: { ...StyleSheet.absoluteFillObject, backgroundColor: "rgba(0,0,0,0.55)" },
@@ -3110,10 +3160,10 @@ const styles = StyleSheet.create({
   // wipe without needing transformOrigin.
   sloganDivider: { alignSelf: "center", width: 64, height: 2, borderRadius: 1, marginBottom: Spacing.lg },
 
-  // "Mehr entdecken" — compact Zeitkapsel/Reisen tiles side by side.
-  discoverSection: { marginBottom: Spacing.lg },
-  discoverTileRow: { gap: Spacing.sm },
-  discoverTileFullRow: { marginTop: Spacing.sm },
+  // "Frage vorschlagen" — standalone slim row, end of screen (Zeitkapsel/
+  // Reisen, formerly grouped with it here under "Mehr entdecken", moved
+  // to the Party screen).
+  submitQuestionRow: { marginTop: Spacing.lg },
 
   // "Community" — wraps the "Antwort des Tages" card (moved here from
   // just under the slogan, see the restructure note above).
@@ -3126,11 +3176,16 @@ const styles = StyleSheet.create({
     gap: Spacing.sm,
     backgroundColor: Colors.surface,
     borderRadius: BorderRadius.lg,
-    borderWidth: 1,
-    borderColor: Colors.border,
+    borderWidth: 2,
+    borderColor: Colors.accent + "40",
     paddingVertical: Spacing.sm,
     paddingHorizontal: Spacing.md,
     marginBottom: Spacing.lg,
+    shadowColor: Colors.accent,
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.15,
+    shadowRadius: 10,
+    elevation: 3,
   },
   companionIconWrap: { width: 44, height: 44, borderRadius: 22, alignItems: "center", justifyContent: "center" },
   companionRowBody: { flex: 1, gap: 6 },
@@ -3147,11 +3202,16 @@ const styles = StyleSheet.create({
   aotdCard: {
     backgroundColor: Colors.amberDim,
     borderRadius: BorderRadius.xl,
-    borderWidth: 1,
+    borderWidth: 2,
     borderColor: Colors.amber + "66",
     padding: Spacing.lg,
     marginBottom: Spacing.lg,
     gap: Spacing.xs,
+    shadowColor: Colors.amber,
+    shadowOffset: { width: 0, height: 6 },
+    shadowOpacity: 0.2,
+    shadowRadius: 12,
+    elevation: 4,
   },
   aotdTitle: { fontSize: 16, fontWeight: "800", color: Colors.amber, textAlign: "center" },
   aotdSubtitle: { ...Typography.caption, color: Colors.muted, textAlign: "center", marginBottom: Spacing.xs },
@@ -3171,7 +3231,7 @@ const styles = StyleSheet.create({
   // stays fully dynamic (animates to the picked answer style's color).
   // This View is plain (not Animated), so adding a static border carries
   // none of the native/JS-driver risk documented throughout this file.
-  questionCardShadow: { position: "relative", borderRadius: BorderRadius.xl, borderWidth: 1, borderColor: Colors.accent + "59", shadowOffset: { width: 0, height: 0 }, shadowRadius: 20, shadowOpacity: 0.2, elevation: 8 },
+  questionCardShadow: { position: "relative", borderRadius: BorderRadius.xl, borderWidth: 2, borderColor: Colors.accent + "59", shadowOffset: { width: 0, height: 0 }, shadowRadius: 20, shadowOpacity: 0.25, elevation: 8 },
   // Companion mascot "presenting" the question — peeks above the card's
   // top corner, on the questionCardShadow layer (no overflow:hidden there)
   // so it isn't clipped by questionCard's rounded corners below it.
@@ -3188,7 +3248,10 @@ const styles = StyleSheet.create({
   liveBadge:    { alignItems: "center", gap: 6, backgroundColor: Colors.surfaceHigh, borderRadius: BorderRadius.full, paddingHorizontal: 10, paddingVertical: 4 },
   liveDot:      { width: 6, height: 6, borderRadius: 3 },
   liveBadgeTxt: { ...Typography.label, color: Colors.text, fontWeight: "700", letterSpacing: 1 },
-  qText:        { fontSize: 23, fontWeight: "700", color: Colors.text, lineHeight: 31, letterSpacing: -0.2 },
+  // White, not Colors.text — this sits directly on QUESTION_CARD_GRADIENT's
+  // saturated purple/pink, not a white card; Colors.text (dark, for
+  // white-card contexts) would be nearly unreadable here.
+  qText:        { fontSize: 23, fontWeight: "700", color: "#fff", lineHeight: 31, letterSpacing: -0.2 },
   qLoadingWrap: { flexDirection: "row", alignItems: "center", gap: Spacing.sm, marginVertical: 6 },
 
   // Question-type pill + background flourish (2026-08 "bring color back").
@@ -3197,7 +3260,9 @@ const styles = StyleSheet.create({
     backgroundColor: Colors.accentDim, borderRadius: BorderRadius.full,
     paddingHorizontal: 10, paddingVertical: 3, marginBottom: Spacing.xs,
   },
-  typeBadgeTxt: { ...Typography.caption, color: Colors.purpleLight, fontWeight: "700" },
+  // White, same reasoning as qText above — this pill sits on a translucent
+  // wash (accentDim) over the gradient card, not an opaque light surface.
+  typeBadgeTxt: { ...Typography.caption, color: "#fff", fontWeight: "700" },
 
   // World Pulse Teaser — pre-answer FOMO strip.
   worldPulse:     { alignItems: "center", gap: Spacing.sm, marginBottom: Spacing.lg, marginTop: -Spacing.xs },
@@ -3212,7 +3277,10 @@ const styles = StyleSheet.create({
 
   sectionLabel: { ...Typography.label, color: Colors.muted, textTransform: "uppercase", letterSpacing: 1.2, marginBottom: Spacing.sm },
 
-  inputWrap: { backgroundColor: Colors.surface, borderRadius: BorderRadius.lg, borderWidth: 1, borderColor: Colors.border, padding: Spacing.md, marginBottom: Spacing.sm },
+  // 2px accent-tinted border — the answer input is the primary interactive
+  // element on this screen, so it gets the same "obviously tappable"
+  // treatment as the buttons rather than inputWrap's old neutral 1px.
+  inputWrap: { backgroundColor: Colors.surface, borderRadius: BorderRadius.lg, borderWidth: 2, borderColor: Colors.accent + "45", padding: Spacing.md, marginBottom: Spacing.sm },
   input:     { ...Typography.body, color: Colors.text, minHeight: 80, textAlignVertical: "top" },
   charCount: { ...Typography.caption, textAlign: "right", marginTop: 6 },
 
@@ -3336,7 +3404,20 @@ const styles = StyleSheet.create({
     marginTop: Spacing.md,
   },
 
-  winnerCard: { backgroundColor: Colors.surface, borderRadius: BorderRadius.xl, padding: Spacing.lg, borderWidth: 1, borderColor: Colors.amber, marginBottom: Spacing.lg, overflow: "hidden" },
+  winnerCard: {
+    backgroundColor: Colors.surface,
+    borderRadius: BorderRadius.xl,
+    padding: Spacing.lg,
+    borderWidth: 2,
+    borderColor: Colors.amber,
+    marginBottom: Spacing.lg,
+    overflow: "hidden",
+    shadowColor: Colors.amber,
+    shadowOffset: { width: 0, height: 8 },
+    shadowOpacity: 0.25,
+    shadowRadius: 14,
+    elevation: 5,
+  },
   winnerGlow: { position: "absolute", top: 0, left: 0, right: 0, height: 3, backgroundColor: Colors.amber },
   winnerTxt:  { fontSize: 18, fontWeight: "700", color: Colors.text, lineHeight: 26, marginBottom: Spacing.sm },
   winnerVotes:{ ...Typography.caption, color: Colors.amber, fontWeight: "700" },
@@ -3385,16 +3466,21 @@ const styles = StyleSheet.create({
     textShadowRadius: 24,
   },
 
-  // Answer-reaction overlay
+  // Answer-reaction overlay — a joyful beat (companion celebrating right
+  // after answering), not a modal backdrop, so it gets the same light/
+  // playful wash as the rest of the screen instead of a dark scrim: a
+  // translucent cream wash (still dims the content behind it enough to
+  // draw focus) with dark saturated text, rather than the dark-scrim +
+  // white-text pattern modalScrim/dailyDoneOverlay use for actual modals.
   reactionOverlay: {
     position: "absolute",
     top: 0, left: 0, right: 0, bottom: 0,
-    backgroundColor: "rgba(10,10,15,0.55)",
+    backgroundColor: "rgba(255,248,240,0.88)",
     justifyContent: "center",
     alignItems: "center",
   },
   reactionCard: { alignItems: "center", gap: Spacing.md },
-  reactionText: { ...Typography.h2, color: "#fff", textAlign: "center" },
+  reactionText: { ...Typography.h2, color: Colors.accent, textAlign: "center" },
 
   // Off-screen ShareCard mount point — see the render comment above for
   // why this is position:absolute far outside the viewport rather than
@@ -3415,11 +3501,16 @@ const styles = StyleSheet.create({
     maxWidth: 340,
     backgroundColor: Colors.surface,
     borderRadius: BorderRadius.xl,
-    borderWidth: 1,
-    borderColor: Colors.border,
+    borderWidth: 2,
+    borderColor: Colors.accent + "40",
     padding: Spacing.xl,
     alignItems: "center",
     gap: Spacing.sm,
+    shadowColor: Colors.accent,
+    shadowOffset: { width: 0, height: 8 },
+    shadowOpacity: 0.2,
+    shadowRadius: 16,
+    elevation: 6,
   },
   modalIcon:  { fontSize: 40, marginBottom: 4 },
   modalTitle: { ...Typography.h1, fontSize: 20, color: Colors.text, textAlign: "center" },

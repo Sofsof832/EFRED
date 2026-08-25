@@ -27,9 +27,7 @@ import { translations, type Lang } from "../lib/i18n";
 import { flexRow } from "../lib/rtl";
 import { submissions } from "../lib/supabase";
 
-const SUBMIT_PINK = "#D4537E";
-const SUBMIT_PINK_LIGHT = "#F1B1C6";
-const SUBMIT_GRADIENT: [string, string] = [SUBMIT_PINK + "33", Colors.surface];
+const SUBMIT_GRADIENT: [string, string] = [Colors.pink + "33", Colors.surface];
 
 type GuardState = "default" | "submittedToday" | "limitReached";
 
@@ -109,7 +107,7 @@ const styles = StyleSheet.create({
   tile: {
     borderRadius: BorderRadius.lg,
     borderWidth: 1,
-    borderColor: SUBMIT_PINK + "59",
+    borderColor: Colors.pink + "59",
     backgroundColor: Colors.surface,
     paddingVertical: Spacing.md,
     paddingHorizontal: Spacing.md,
@@ -120,8 +118,8 @@ const styles = StyleSheet.create({
   row: { alignItems: "center", gap: Spacing.sm },
   icon: { fontSize: 22 },
   body: { flex: 1, gap: 2 },
-  title: { ...Typography.caption, color: SUBMIT_PINK_LIGHT, fontWeight: "700" },
-  status: { ...Typography.label, color: SUBMIT_PINK + "99" },
-  statusDone: { color: SUBMIT_PINK, fontWeight: "700" },
-  chevron: { fontSize: 20, color: SUBMIT_PINK + "99", fontWeight: "700" },
+  title: { ...Typography.caption, color: Colors.text, fontWeight: "700" },
+  status: { ...Typography.label, color: Colors.pink },
+  statusDone: { color: Colors.pink, fontWeight: "700" },
+  chevron: { fontSize: 20, color: Colors.pink, fontWeight: "700" },
 });

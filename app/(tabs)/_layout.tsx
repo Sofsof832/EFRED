@@ -35,11 +35,11 @@ function TabIcon({ focused, color, size, outline, filled }: {
 // Root cause is upstream (see app/_layout.tsx's SCREEN_OPTIONS comment).
 const TABS_SCREEN_OPTIONS = {
   headerShown: false,
-  tabBarActiveTintColor: Colors.purple,
+  tabBarActiveTintColor: Colors.gold,
   tabBarInactiveTintColor: Colors.muted,
   tabBarStyle: {
-    backgroundColor: "#13131F",
-    borderTopColor: "#1E1E2E",
+    backgroundColor: Colors.surface,
+    borderTopColor: Colors.border,
     borderTopWidth: 1,
     height: 60,
     paddingBottom: 8,

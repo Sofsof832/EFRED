@@ -262,7 +262,7 @@ export function CommentSection({ answerId, isRtl, onBlocked, startExpanded, read
                   disabled={!input.trim() || posting}
                 >
                   {posting
-                    ? <ActivityIndicator size="small" color="#fff" />
+                    ? <ActivityIndicator size="small" color={Colors.text} />
                     : <Text style={styles.postBtnTxt}>{t.comments.postBtn}</Text>}
                 </TouchableOpacity>
               </View>
@@ -341,7 +341,7 @@ const styles = StyleSheet.create({
 
   postBtn: { backgroundColor: Colors.accent, borderRadius: BorderRadius.md, paddingHorizontal: 14, paddingVertical: 9 },
   postBtnDisabled: { opacity: 0.5 },
-  postBtnTxt: { ...Typography.caption, color: "#fff", fontWeight: "800" },
+  postBtnTxt: { ...Typography.caption, color: Colors.text, fontWeight: "800" },
 
   charCounter: { ...Typography.caption, color: Colors.muted, alignSelf: "flex-end", fontSize: 10 },
 

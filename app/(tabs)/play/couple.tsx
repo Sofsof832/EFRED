@@ -1113,7 +1113,7 @@ const pathStyles = StyleSheet.create({
   activeSlot: { width: PATH_ICON_SIZE, height: PATH_ICON_SIZE },
   ghostCircle: {
     position: "absolute", top: 0, left: 0, width: PATH_ICON_SIZE, height: PATH_ICON_SIZE,
-    borderRadius: PATH_ICON_SIZE / 2, borderWidth: 2, borderStyle: "dashed", borderColor: Colors.muted,
+    borderRadius: PATH_ICON_SIZE / 2, borderWidth: 2, borderStyle: "dashed", borderColor: Colors.border,
     alignItems: "center", justifyContent: "center",
   },
   ghostCircleTxt: { ...Typography.body, color: Colors.muted, fontWeight: "800" },
