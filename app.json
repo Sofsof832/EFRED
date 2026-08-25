@@ -26,6 +26,7 @@
     },
     "android": {
       "package": "app.efred.mobile",
+      "googleServicesFile": "./google-services.json",
       "adaptiveIcon": {
         "foregroundImage": "./assets/icon.png",
         "backgroundColor": "#6D28D9"

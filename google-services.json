@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "878445993367",
+    "project_id": "efred-41117",
+    "storage_bucket": "efred-41117.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:878445993367:android:1d98752bdc24c694a9f8d2",
+        "android_client_info": {
+          "package_name": "app.efred.mobile"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyDrZszj6bJqim9UGm85bIVNdxXyPC_Wkio"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
