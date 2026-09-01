@@ -73,34 +73,25 @@ export interface Room {
   // coupleCategoryForRound in supabase/functions/room-actions/index.ts).
   category?: string | null;
   // 'lobby' before the host starts the game, 'playing' for the duration of
-  // the match, 'scoring' for the brief window close_round/resolve_tie_continue/
-  // sudden_death hold an exclusive claim on a round while they mark
-  // winners/award XP (see room-actions/index.ts — this is what makes them
-  // idempotent under concurrent calls), 'tie_pending' when a round tied and
-  // the host hasn't yet chosen "Continue" or "Sudden Death", 'sudden_death'
-  // during the 15s same-question blitz, 'guessing' ("Wer hat das gesagt?"
-  // only — every player is assigning authors to anonymous answers; see
+  // the match, 'scoring' for the brief window close_round holds an
+  // exclusive claim on a round while it marks winners/awards XP (see
+  // room-actions/index.ts — this is what makes it idempotent under
+  // concurrent calls; a tie is resolved in the same call, no separate
+  // hold), 'guessing' ("Wer hat das gesagt?" only — every player is
+  // assigning authors to anonymous answers; see
   // rooms.closeAnswering/submitGuesses/closeGuessingRound in
   // lib/supabase.ts), 'accusing' ("Der Hochstapler" only — every player
   // has answered their own assigned question variant and is now voting on
   // who they think got the odd one out; see
   // rooms.closeImpostorAnswering/submitImpostorVote/closeImpostorRound in
-  // lib/supabase.ts), 'ended' once the final round's close_round (or its
-  // tie/sudden-death follow-up, or whosaidit's/impostor's advance_round)
-  // has run. Host-driven only (see rooms.startGame / rooms.closeRound /
-  // rooms.resolveTie / rooms.startSuddenDeath in lib/supabase.ts).
+  // lib/supabase.ts), 'ended' once the final round's close_round (or
+  // whosaidit's/impostor's advance_round) has run. Host-driven only (see
+  // rooms.startGame / rooms.closeRound in lib/supabase.ts).
   // 'closed' — new, host force-ended the room early via room-actions'
   // end_room (supabase/sql/room_force_end.sql), distinct from a
   // genuinely completed round's 'ended' — see party.tsx's room.phase ===
   // 'closed' effect for why those two need different client handling.
-  phase: "lobby" | "playing" | "scoring" | "tie_pending" | "sudden_death" | "guessing" | "accusing" | "predicting" | "judging" | "ended" | "closed";
-  // Only set while phase === 'sudden_death' — the 15s blitz deadline,
-  // as a real timestamp column (not a bare realtime broadcast) so a
-  // late-joining or reconnecting client computes the same countdown.
-  sudden_death_deadline?: string | null;
-  // Only set while phase === 'sudden_death' — the tied players' user ids,
-  // the only ones allowed to submit a winning blitz answer.
-  sudden_death_eligible_user_ids?: string[] | null;
+  phase: "lobby" | "playing" | "scoring" | "guessing" | "accusing" | "predicting" | "judging" | "ended" | "closed";
   // Bumped to now() by the host's "Continue" tap leaving the scoreboard
   // (room-actions/index.ts's advance_round, called from party.tsx's
   // handleNewRound) — a real column, not a bare Realtime broadcast, so a
@@ -592,7 +583,7 @@ interface RoomState {
   // Guest duel host only (see Room.host_id/host_guest_name and
   // room-actions/index.ts's isRoomHost) — this session's own
   // client-generated credential for this room's host-only actions
-  // (start_game/close_round/resolve_tie_continue). null for every
+  // (start_game/close_round). null for every
   // logged-in host; never persisted (this store isn't wrapped in
   // persist(), same as isHost — guest host status, like real host
   // status, doesn't survive an app restart).

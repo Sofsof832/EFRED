@@ -22,13 +22,24 @@ import type ViewShot from "react-native-view-shot";
 // — from the user's side, indistinguishable from the button doing
 // nothing. Racing against a timeout turns that hang into an actual
 // rejection so callers' catch/finally still run.
-const CAPTURE_TIMEOUT_MS = 8000;
+export const CAPTURE_TIMEOUT_MS = 8000;
+// DailySummaryShareCard (the "share all 3" composite) is a visibly
+// heavier off-screen view than any single ShareCard — three stacked
+// quote blocks, a gradient, and a companion image, at a taller capture
+// resolution — so it can take meaningfully longer to paint and capture,
+// especially on a slower device. Callers sharing that card should pass
+// this instead of the default above.
+export const CAPTURE_TIMEOUT_MS_SUMMARY = 15000;
 
-export async function captureAndShare(ref: RefObject<ViewShot>, dialogTitle: string): Promise<void> {
+export async function captureAndShare(
+  ref: RefObject<ViewShot>,
+  dialogTitle: string,
+  timeoutMs: number = CAPTURE_TIMEOUT_MS
+): Promise<void> {
   const uri = await Promise.race([
     ref.current?.capture?.(),
     new Promise<never>((_, reject) =>
-      setTimeout(() => reject(new Error("ShareCard capture timed out")), CAPTURE_TIMEOUT_MS)
+      setTimeout(() => reject(new Error("ShareCard capture timed out")), timeoutMs)
     ),
   ]);
   if (!uri) throw new Error("ShareCard capture returned no image");

@@ -1,10 +1,11 @@
 // supabase/functions/notify-engagement/index.ts
-// Fire-and-forget: tells an answer's author someone commented on or
-// reacted to it. Called right after comments.post() (components/
-// CommentSection.tsx) or reactions.toggle() adding a fresh reaction
-// (components/ReactionBar.tsx) succeeds — both call sites wrap this in
-// try/catch (lib/supabase.ts's engagement.notify), so a failure here never
-// blocks or fails the comment/reaction itself.
+// Fire-and-forget: tells a user someone commented on their answer, reacted
+// to their answer, or followed them. Called right after comments.post()
+// (components/CommentSection.tsx), reactions.toggle() adding a fresh
+// reaction (components/ReactionBar.tsx), or followUser() (lib/supabase.ts)
+// succeeds — every call site wraps this in try/catch (lib/supabase.ts's
+// engagement.notify), so a failure here never blocks or fails the
+// comment/reaction/follow itself.
 //
 // Same template as notify-admin-submission/index.ts: service-role client,
 // JWT-verified caller. The acting user's id is re-derived from that
@@ -26,7 +27,7 @@ const corsHeaders = {
 
 const EXPO_PUSH_URL = "https://exp.host/--/api/v2/push/send";
 
-type EngagementType = "comment" | "reaction";
+type EngagementType = "comment" | "reaction" | "follow";
 
 // Recipient's own users.language (public.language_code: 'de'|'ar'|'en',
 // not null, default 'de') picks the text — never the actor's language.
@@ -34,14 +35,17 @@ const TEXTS: Record<"de" | "ar" | "en", Record<EngagementType, (username: string
   de: {
     comment:  (u) => `💬 ${u} hat auf deine Antwort geantwortet`,
     reaction: (u) => `🔥 ${u} hat auf deine Antwort reagiert`,
+    follow:   (u) => `👤 ${u} folgt dir jetzt`,
   },
   ar: {
     comment:  (u) => `علق ${u} على إجابتك`,
     reaction: (u) => `تفاعل ${u} مع إجابتك`,
+    follow:   (u) => `بدأ ${u} بمتابعتك`,
   },
   en: {
     comment:  (u) => `${u} commented on your answer`,
     reaction: (u) => `${u} reacted to your answer`,
+    follow:   (u) => `${u} started following you`,
   },
 };
 
@@ -65,29 +69,49 @@ serve(async (req: Request) => {
   }
 
   try {
-    const { answer_id, type } = await req.json();
-    if (!answer_id || (type !== "comment" && type !== "reaction")) {
-      return new Response(JSON.stringify({ ok: false, error: "answer_id and type ('comment'|'reaction') required" }), {
-        status: 400,
-        headers: { ...corsHeaders, "Content-Type": "application/json" },
-      });
+    const { answer_id, following_id, type } = await req.json();
+    const validType = type === "comment" || type === "reaction" || type === "follow";
+    // follow carries following_id (the followed user — no answer involved);
+    // comment/reaction carry answer_id, same as before.
+    if (!validType || (type === "follow" ? !following_id : !answer_id)) {
+      return new Response(
+        JSON.stringify({
+          ok: false,
+          error: "type ('comment'|'reaction'|'follow') required, plus answer_id (comment/reaction) or following_id (follow)",
+        }),
+        { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+      );
     }
 
-    const { data: answer } = await supabase
-      .from("answers")
-      .select("id, user_id")
-      .eq("id", answer_id)
-      .maybeSingle();
+    // Recipient: the answer's author for comment/reaction, or the followed
+    // user directly for follow — follows.following_id is never null (not
+    // nullable, unlike answers.user_id for a guest answer), so there's no
+    // "guest" case to skip here the way there is below.
+    let recipientId: string;
+    if (type === "follow") {
+      recipientId = following_id;
+    } else {
+      const { data: answer } = await supabase
+        .from("answers")
+        .select("id, user_id")
+        .eq("id", answer_id)
+        .maybeSingle();
 
-    // Guest answer (user_id null) — no account to notify, silent no-op.
-    if (!answer?.user_id) {
-      return new Response(JSON.stringify({ ok: true, skipped: "guest_answer" }), {
-        headers: { ...corsHeaders, "Content-Type": "application/json" },
-      });
+      // Guest answer (user_id null) — no account to notify, silent no-op.
+      if (!answer?.user_id) {
+        return new Response(JSON.stringify({ ok: true, skipped: "guest_answer" }), {
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+      recipientId = answer.user_id;
     }
 
-    // Never notify someone about their own comment/reaction on their own answer.
-    if (answer.user_id === actor.id) {
+    // Never notify someone about their own comment/reaction/follow. A
+    // self-follow is already impossible (follows_table.sql's own `check
+    // (follower_id <> following_id)`), so this branch is unreachable for
+    // "follow" today — kept anyway, same defense-in-depth reasoning as the
+    // rest of this function's "never trust the caller" posture.
+    if (recipientId === actor.id) {
       return new Response(JSON.stringify({ ok: true, skipped: "self" }), {
         headers: { ...corsHeaders, "Content-Type": "application/json" },
       });
@@ -96,7 +120,7 @@ serve(async (req: Request) => {
     const { data: author } = await supabase
       .from("users")
       .select("username, language, notify_on_engagement")
-      .eq("id", answer.user_id)
+      .eq("id", recipientId)
       .maybeSingle();
 
     // Explicit opt-out only. Missing row / missing column (e.g. this ran
@@ -111,7 +135,7 @@ serve(async (req: Request) => {
     const { data: tokens } = await supabase
       .from("push_tokens")
       .select("expo_push_token")
-      .eq("user_id", answer.user_id);
+      .eq("user_id", recipientId);
 
     // No permission granted (see lib/notifications.ts) -> no row here ->
     // silent no-op, exactly per spec.
@@ -137,7 +161,10 @@ serve(async (req: Request) => {
       sound: "default",
       title: "efred",
       body,
-      data: { type: `engagement_${type}`, answer_id },
+      data:
+        type === "follow"
+          ? { type: "engagement_follow", follower_id: actor.id }
+          : { type: `engagement_${type}`, answer_id },
     }));
 
     const expoRes = await fetch(EXPO_PUSH_URL, {

@@ -42,6 +42,7 @@ import {
   Share,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { useLocalSearchParams } from "expo-router";
 import { LinearGradient } from "expo-linear-gradient";
 import * as Haptics from "expo-haptics";
 import * as Clipboard from "expo-clipboard";
@@ -124,6 +125,7 @@ export default function GuessmeScreen() {
   const langKey = lang.toLowerCase() as "de" | "ar" | "en";
   const isRtl = lang === "AR";
   const currentUser = useAuthStore((s) => s.user);
+  const { prefillCode } = useLocalSearchParams<{ prefillCode?: string }>();
 
   const { room, participants, isHost, setRoom, setParticipants, setChannel, setIsHost, leaveRoom } = useRoomStore();
 
@@ -179,6 +181,18 @@ export default function GuessmeScreen() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // Pre-fills the join field when arriving here via party.tsx's redirect
+  // (a guessme-room code typed into the Party tab's generic join field) —
+  // see handleJoin there. Same pattern as couple.tsx. A plain useEffect
+  // (not a lazy useState initializer) so it still applies if this tab is
+  // already mounted from an earlier visit and the param changes on a
+  // fresh push.
+  useEffect(() => {
+    if (typeof prefillCode === "string" && prefillCode) {
+      setJoinInput(prefillCode.toUpperCase().slice(0, 6));
+    }
+  }, [prefillCode]);
+
   const armForceAdvanceTimer = () => {
     if (forceAdvanceTimerRef.current) clearTimeout(forceAdvanceTimerRef.current);
     setForceAdvanceReady(false);
@@ -223,20 +237,41 @@ export default function GuessmeScreen() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [room?.phase, room?.round_number]);
 
+  // Anchored to room.round_advanced_at (+ANSWER_TIME) instead of counting
+  // down a local integer — a bare per-tick decrement drifts between
+  // devices (JS timer imprecision, worse under Android's more aggressive
+  // background/low-power throttling than iOS), and every client reading
+  // the same DB timestamp gives everyone the same countdown instead of
+  // each starting their own clock whenever their socket happened to
+  // receive the round-start update. Falls back to Date.now() when
+  // round_advanced_at isn't set yet (round 1 — start_game never writes
+  // it, see room-actions/index.ts). enterAnswering awaits
+  // fetchGuessmeRoundWithRetry before calling this — reading the deadline
+  // fresh here (not captured earlier) correctly reflects any time already
+  // lost to that retry loop, same as every other client's clock.
   const startTimer = () => {
-    setTimeLeft(ANSWER_TIME);
-    timerRef.current = setInterval(() => {
-      setTimeLeft((prev) => {
-        if (prev <= 1) {
-          if (timerRef.current) clearInterval(timerRef.current);
-          handleTimeUp();
-          return 0;
-        }
-        const next = prev - 1;
-        if (next <= 5 && next > 0) safeImpact(Haptics.ImpactFeedbackStyle.Light);
-        return next;
-      });
-    }, 1000);
+    if (timerRef.current) clearInterval(timerRef.current);
+    const currentRoom = useRoomStore.getState().room;
+    const anchorMs = currentRoom?.round_advanced_at
+      ? new Date(currentRoom.round_advanced_at).getTime()
+      : Date.now();
+    const deadline = anchorMs + ANSWER_TIME * 1000;
+
+    let lastRemaining = Infinity;
+    const tick = () => {
+      const remaining = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
+      if (remaining !== lastRemaining) {
+        if (remaining <= 5 && remaining > 0) safeImpact(Haptics.ImpactFeedbackStyle.Light);
+        lastRemaining = remaining;
+      }
+      setTimeLeft(remaining);
+      if (remaining <= 0) {
+        if (timerRef.current) clearInterval(timerRef.current);
+        handleTimeUp();
+      }
+    };
+    tick();
+    timerRef.current = setInterval(tick, 1000);
   };
   const stopTimer = () => {
     if (timerRef.current) clearInterval(timerRef.current);
@@ -431,9 +466,10 @@ export default function GuessmeScreen() {
       await answersApi.submit({
         question_id: currentRoom.question_id,
         text: input.trim(),
-        // No style-pick step in this mode — required only because it
-        // reuses the shared answers.submit path unchanged. Never shown.
-        style: "honest" as Enums<"answer_style">,
+        // No style-pick step in this mode — same as every other
+        // Party/group mode now (see app/(tabs)/index.tsx's daily flow,
+        // the first place this went null).
+        style: null,
         language: lang.toLowerCase() as Enums<"language_code">,
         room_id: currentRoom.id,
       });

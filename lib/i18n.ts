@@ -202,6 +202,7 @@ export interface Translations {
     invalidCodeTitle: string;
     invalidCodeMsg: string;
     wrongModeCoupleMsg: string;
+    wrongModeUnknownMsg: string;
     roomCodeLabel: string;
     shareCode: string;
     copyCode: string;
@@ -241,14 +242,6 @@ export interface Translations {
     tieTitle: string;
     tieMsg: string;
     tieXpToast: string;
-    suddenDeathBtn: string;
-    suddenDeathTitle: string;
-    suddenDeathHint: string;
-    suddenDeathWinner: (name: string) => string;
-    // Accessibility label for the Sudden Death overlay's close button
-    // (party.tsx) — a real, always-visible way out, separate from the
-    // header's own ✕ which that overlay visually covers.
-    leaveLabel: string;
     // Shown to every OTHER participant when the host ends the room early
     // (handleLeave -> end_room) — see room.phase === 'closed' handling.
     // Distinct from a natural game-over ('ended'), which has its own
@@ -588,7 +581,6 @@ export interface Translations {
     minPlayersHint: (current: number) => string;
     leaveLobby: string;
     roundLabel: (n: number, total: number) => string;
-    pickStyleTitle: string;
     placeholder: string;
     submit: string;
     waitingForOthers: string;
@@ -1196,6 +1188,7 @@ export const translations: Record<Lang, Translations> = {
       invalidCodeTitle: "Ungültiger Code",
       invalidCodeMsg:   "Bitte gib einen 6-stelligen Code ein.",
       wrongModeCoupleMsg: "Das ist ein Paar-Modus-Raum 💜 — nutze den „Zu zweit“ Bereich",
+      wrongModeUnknownMsg: "Dieser Code gehört zu einem anderen Spielmodus.",
       roomCodeLabel:    "Raum-Code",
       shareCode:        "Teile diesen Code mit deinen Freunden",
       copyCode:         "📋 Code kopieren",
@@ -1227,11 +1220,6 @@ export const translations: Record<Lang, Translations> = {
       tieTitle:         "Unentschieden! 🤝",
       tieMsg:           "Gleichstand — alle gewinnen!",
       tieXpToast:       "+50 XP alle",
-      suddenDeathBtn:   "⚡ Sudden Death",
-      suddenDeathTitle: "SUDDEN DEATH",
-      suddenDeathHint:  "Erste Antwort gewinnt!",
-      suddenDeathWinner:(name) => `${name} war am schnellsten!`,
-      leaveLabel: "Verlassen",
       roomClosedTitle: "Raum geschlossen",
       roomClosedMsg:   "Der Gastgeber hat das Spiel beendet.",
     },
@@ -1543,7 +1531,6 @@ export const translations: Record<Lang, Translations> = {
       minPlayersHint:       (current) => `Mindestens 3 Spieler nötig (aktuell ${current})`,
       leaveLobby:           "Lobby verlassen",
       roundLabel:           (n, total) => `Runde ${n} von ${total}`,
-      pickStyleTitle:       "Wähle deinen Stil",
       placeholder:          "Deine Antwort… (max. 80 Zeichen)",
       submit:               "Antwort senden",
       waitingForOthers:     "Warte auf die anderen Spieler …",
@@ -2089,6 +2076,7 @@ export const translations: Record<Lang, Translations> = {
       invalidCodeTitle: "رمز غير صالح",
       invalidCodeMsg:   "يرجى إدخال رمز من 6 أحرف.",
       wrongModeCoupleMsg: "ده أوضة وضع الأزواج 💜 — استخدم قسم «مع بعض»",
+      wrongModeUnknownMsg: "هذا الكود يخص وضع لعب مختلف.",
       roomCodeLabel:    "رمز الغرفة",
       shareCode:        "شارك هذا الرمز مع أصدقائك",
       copyCode:         "📋 انسخ الكود",
@@ -2120,11 +2108,6 @@ export const translations: Record<Lang, Translations> = {
       tieTitle:         "تعادل! 🤝",
       tieMsg:           "تعادل — الجميع يفوز!",
       tieXpToast:       "+50 XP للجميع",
-      suddenDeathBtn:   "⚡ الموت المفاجئ",
-      suddenDeathTitle: "الموت المفاجئ",
-      suddenDeathHint:  "أول إجابة تفوز!",
-      suddenDeathWinner:(name) => `${name} كان الأسرع!`,
-      leaveLabel: "مغادرة",
       roomClosedTitle: "أُغلقت الغرفة",
       roomClosedMsg:   "أنهى المضيف اللعبة.",
     },
@@ -2436,7 +2419,6 @@ export const translations: Record<Lang, Translations> = {
       minPlayersHint:       (current) => `لازم 3 لاعبين على الأقل (دلوقتي ${current})`,
       leaveLobby:           "اخرج من الأوضة",
       roundLabel:           (n, total) => `جولة ${n} من ${total}`,
-      pickStyleTitle:       "اختار أسلوبك",
       placeholder:          "إجابتك… (حد أقصى 80 حرف)",
       submit:               "ابعت الإجابة",
       waitingForOthers:     "بنستنى باقي اللاعبين …",
@@ -2982,6 +2964,7 @@ export const translations: Record<Lang, Translations> = {
       invalidCodeTitle: "Invalid code",
       invalidCodeMsg:   "Please enter a 6-character code.",
       wrongModeCoupleMsg: "That's a Couple Mode room 💜 — use the \"Together\" section",
+      wrongModeUnknownMsg: "That code belongs to a different game mode.",
       roomCodeLabel:    "Room code",
       shareCode:        "Share this code with your friends",
       copyCode:         "📋 Copy code",
@@ -3013,11 +2996,6 @@ export const translations: Record<Lang, Translations> = {
       tieTitle:         "Tie! 🤝",
       tieMsg:           "Tie — everyone wins!",
       tieXpToast:       "+50 XP each",
-      suddenDeathBtn:   "⚡ Sudden Death",
-      suddenDeathTitle: "SUDDEN DEATH",
-      suddenDeathHint:  "First answer wins!",
-      suddenDeathWinner:(name) => `${name} was fastest!`,
-      leaveLabel: "Leave",
       roomClosedTitle: "Room closed",
       roomClosedMsg:   "The host ended the game.",
     },
@@ -3329,7 +3307,6 @@ export const translations: Record<Lang, Translations> = {
       minPlayersHint:       (current) => `Need at least 3 players (currently ${current})`,
       leaveLobby:           "Leave lobby",
       roundLabel:           (n, total) => `Round ${n} of ${total}`,
-      pickStyleTitle:       "Pick your style",
       placeholder:          "Your answer… (max. 80 characters)",
       submit:               "Submit answer",
       waitingForOthers:     "Waiting for other players …",

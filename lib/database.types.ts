@@ -1377,8 +1377,6 @@ export type Database = {
           question_skipped_round: number | null
           round_advanced_at: string | null
           round_number: number
-          sudden_death_deadline: string | null
-          sudden_death_eligible_user_ids: string[] | null
           tier: Database["public"]["Enums"]["question_tier"]
           total_rounds: number
           used_question_ids: string[]
@@ -1402,8 +1400,6 @@ export type Database = {
           question_skipped_round?: number | null
           round_advanced_at?: string | null
           round_number?: number
-          sudden_death_deadline?: string | null
-          sudden_death_eligible_user_ids?: string[] | null
           tier?: Database["public"]["Enums"]["question_tier"]
           total_rounds?: number
           used_question_ids?: string[]
@@ -1427,8 +1423,6 @@ export type Database = {
           question_skipped_round?: number | null
           round_advanced_at?: string | null
           round_number?: number
-          sudden_death_deadline?: string | null
-          sudden_death_eligible_user_ids?: string[] | null
           tier?: Database["public"]["Enums"]["question_tier"]
           total_rounds?: number
           used_question_ids?: string[]
@@ -2151,6 +2145,10 @@ export type Database = {
           username: string
           xp: number
         }[]
+      }
+      get_room_mode_by_code: {
+        Args: { p_code: string }
+        Returns: string
       }
       get_round_answers: {
         Args: { p_room_id: string; p_round_number: number }

@@ -96,18 +96,17 @@ async function fetchRandomQuestion(
   return data ?? [];
 }
 
-// Shared by close_round's sole-winner path, resolve_tie_continue, and
-// sudden_death's submit stage — every place a round's outcome is finally
-// settled (i.e. NOT held at 'tie_pending'/'sudden_death') needs to move
-// the room to its next question or end the game identically. Extracted so
-// this logic — which determines round_number/question_id for every
-// client — exists exactly once instead of drifting across three call
-// sites that are each hard to exercise in isolation.
+// Shared by close_round's sole-winner/tie path and advance_round's
+// whosaidit branch — every place a round's outcome is finally settled
+// needs to move the room to its next question or end the game
+// identically. Extracted so this logic — which determines
+// round_number/question_id for every client — exists exactly once instead
+// of drifting across call sites that are each hard to exercise in
+// isolation.
 // applied: whether this call's own UPDATE actually matched a row. Every
-// existing caller (close_round, resolve_tie_continue, sudden_death's
-// submit stage) already holds an exclusive claim on the room at phase
-// 'scoring' from its own atomic 'X'->'scoring' transition immediately
-// before calling this — the added `.eq("phase", "scoring")` guard below is
+// existing caller (close_round) already holds an exclusive claim on the
+// room at phase 'scoring' from its own atomic 'X'->'scoring' transition
+// immediately before calling this — the added `.eq("phase", "scoring")` guard below is
 // therefore always true for them (zero behavior change; they don't read
 // `applied` at all). It exists so a NEW caller (advance_round's whosaidit
 // branch, which calls this directly from the host's "Continue" tap with no
@@ -128,7 +127,7 @@ async function advanceRoomRound(
   if (isLastRound) {
     const { data: updated } = await supabase
       .from("rooms")
-      .update({ is_active: false, phase: "ended", sudden_death_deadline: null, sudden_death_eligible_user_ids: null })
+      .update({ is_active: false, phase: "ended" })
       .eq("id", room.id)
       .eq("phase", fromPhase)
       .select("id")
@@ -158,8 +157,6 @@ async function advanceRoomRound(
         question_id: nextQ?.id,
         used_question_ids: nextQ ? [...usedIds, nextQ.id] : usedIds,
         phase: "playing",
-        sudden_death_deadline: null,
-        sudden_death_eligible_user_ids: null,
       })
       .eq("id", room.id)
       .eq("phase", fromPhase)
@@ -169,8 +166,8 @@ async function advanceRoomRound(
   }
 }
 
-// Authorizes a host-only action (start_game/close_round/
-// resolve_tie_continue/etc.) — the caller's own resolved `user` must
+// Authorizes a host-only action (start_game/close_round/etc.) — the
+// caller's own resolved `user` must
 // match room.host_id exactly. This used to also accept a guest-hosted
 // 2-player Duel room (room.host_id null), verified via a client-generated
 // token against the separate room_host_tokens table — removed along with
@@ -227,7 +224,7 @@ serve(async (req: Request) => {
   // join_room is the only action a guest (no account — the client sends
   // the anon key as its bearer token, see lib/supabase.ts rooms.join) can
   // ever reach: create_room and every host-only action (start_game/
-  // close_round/resolve_tie_continue/advance_round/skip_question/etc.)
+  // close_round/advance_round/skip_question/etc.)
   // require a resolved user. This used to also let a guest through for
   // create_room (mode:'party', max_players:2 — the 2-player Duel room)
   // and for the host-only actions on a room they'd guest-hosted that way,
@@ -250,10 +247,8 @@ serve(async (req: Request) => {
     join_room: { max: 20, windowSeconds: 3600 },
     start_game: { max: 10, windowSeconds: 3600 },
     close_round: { max: 50, windowSeconds: 3600 },
-    resolve_tie_continue: { max: 50, windowSeconds: 3600 },
     advance_round: { max: 50, windowSeconds: 3600 },
     skip_question: { max: 30, windowSeconds: 3600 },
-    sudden_death: { max: 50, windowSeconds: 3600 },
     couple_reveal: { max: 200, windowSeconds: 3600 },
     close_answering: { max: 50, windowSeconds: 3600 },
     close_impostor_answering: { max: 50, windowSeconds: 3600 },
@@ -768,9 +763,9 @@ serve(async (req: Request) => {
       // "Continue" tap rather than to close_guessing_round (a plpgsql RPC,
       // which can't reach fetchRandomQuestion's thin-Arena fallback) — see
       // supabase/sql/whosaidit_mode.sql's header comment. Every other mode
-      // already advanced round_number/question_id earlier (close_round/
-      // resolve_tie_continue/sudden_death), so for them this stays exactly
-      // what it always was: a bare round_advanced_at stamp.
+      // already advanced round_number/question_id earlier (close_round), so
+      // for them this stays exactly what it always was: a bare
+      // round_advanced_at stamp.
       if (room.mode === "whosaidit" && room.phase === "scoring") {
         const { applied } = await advanceRoomRound(supabase, room);
         if (!applied) {
@@ -1330,8 +1325,6 @@ serve(async (req: Request) => {
         .update({
           is_active: false,
           phase: "closed",
-          sudden_death_deadline: null,
-          sudden_death_eligible_user_ids: null,
         })
         .eq("id", room_id)
         .select()
@@ -1498,35 +1491,15 @@ serve(async (req: Request) => {
       // a tie, the tied "winners" too (a tie is never a combo win). Done
       // as its own pass over roundAnswers (not just `winners`) so it also
       // covers the "nobody voted, maxVotes=0" case where winners is empty.
-      // Safe to run immediately even for a tie we're about to hold open
-      // below — resetting to 0 is monotonic; if Sudden Death later
-      // produces a winner, their streak just starts fresh at 1 (the tie
-      // already broke whatever streak they had coming in).
       for (const a of roundAnswers) {
         if (!a.user_id || a.id === soleWinnerId) continue;
         await supabase.from("users").update({ win_streak: 0 }).eq("id", a.user_id);
       }
 
-      // ── Tie: hold instead of resolving ──────────────────────
-      // "Same question stays" for Sudden Death means close_round can no
-      // longer unconditionally advance round_number/question_id on a tie —
-      // it holds the room at 'tie_pending' (still the tied question, still
-      // this round_number) and defers both the award AND the round-advance
-      // to whichever the host picks next: resolve_tie_continue (accept the
-      // tie, same 50-XP-each behavior this branch used to run inline) or
-      // sudden_death (stage='start'). No XP is awarded and no answer is
-      // marked is_winner here — either follow-up action does that, exactly
-      // once, so a tie can never be double-paid.
-      if (isTie) {
-        await supabase.from("rooms").update({ phase: "tie_pending" }).eq("id", room_id);
-        console.log("[close_round] tie — holding at tie_pending, not advancing", {
-          room_id, round_number: room.round_number, winnerCount: winners.length,
-        });
-        return new Response(
-          JSON.stringify({ winners, is_tie: true, game_over: false }),
-          { headers: { ...corsHeaders, "Content-Type": "application/json" } }
-        );
-      }
+      // A tie (winners.length > 1) is resolved right here, same as a sole
+      // winner: xpPerWinner is already 50 (flat, non-combo, split evenly)
+      // for that case, and the winner-award loop below is fully generic
+      // over `winners` — no separate hold/accept step needed.
 
       // Advance round or end game. No extra WHERE guard needed here — the
       // 'scoring' claim above already guarantees this caller is the only
@@ -1622,304 +1595,6 @@ serve(async (req: Request) => {
         JSON.stringify({ winners, is_tie: isTie, game_over: isLastRound }),
         { headers: { ...corsHeaders, "Content-Type": "application/json" } }
       );
-    }
-
-    // ── ACCEPT TIE (host only) ─────────────────────────────
-    // The host's alternative to sudden_death after a close_round tie:
-    // award the flat, non-combo 50 XP each (win_streak was already reset
-    // to 0 for these players back in close_round) and advance the round,
-    // exactly what close_round used to do inline on a tie before Sudden
-    // Death required holding it open instead. Also accepts phase =
-    // 'sudden_death' as a host-triggered escape hatch — if nobody submits
-    // during the 15s blitz, there's no server-side timer to auto-resolve
-    // it, so the host falling back to "just accept the tie" is what
-    // prevents the room getting stuck forever.
-    case "resolve_tie_continue": {
-      const { room_id } = payload;
-
-      const { data: hostCheck } = await supabase
-        .from("rooms")
-        .select("host_id")
-        .eq("id", room_id)
-        .single();
-      if (!hostCheck || !isRoomHost(hostCheck.host_id, user)) {
-        return new Response("Forbidden", { status: 403, headers: corsHeaders });
-      }
-
-      const { data: claimedRoom } = await supabase
-        .from("rooms")
-        .update({ phase: "scoring" })
-        .eq("id", room_id)
-        .in("phase", ["tie_pending", "sudden_death"])
-        .select("id, question_id, round_number, total_rounds, used_question_ids, category")
-        .single();
-
-      if (!claimedRoom) {
-        return new Response(
-          JSON.stringify({ already_closed: true }),
-          { headers: { ...corsHeaders, "Content-Type": "application/json" } }
-        );
-      }
-      const room = claimedRoom;
-
-      const { data: tiedAnswers } = await supabase
-        .from("answers")
-        .select("id, user_id, vote_count")
-        .eq("room_id", room_id)
-        .eq("question_id", room.question_id)
-        .order("vote_count", { ascending: false });
-
-      const rows = tiedAnswers ?? [];
-      const maxVotes = rows[0]?.vote_count ?? 0;
-      const winners = maxVotes > 0 ? rows.filter((a) => a.vote_count === maxVotes) : [];
-
-      if (winners.length > 0) {
-        await supabase.from("answers").update({ is_winner: true, xp_earned: 50 }).in("id", winners.map((w) => w.id));
-
-        for (const winner of winners) {
-          if (!winner.user_id) continue;
-
-          const { data: winnerUser } = await supabase
-            .from("users")
-            .select("xp, total_wins")
-            .eq("id", winner.user_id)
-            .single();
-          if (winnerUser) {
-            const newXp = (winnerUser.xp ?? 0) + 50;
-            const { data: levelRow } = await supabase
-              .from("level_thresholds")
-              .select("level")
-              .lte("xp_required", newXp)
-              .order("xp_required", { ascending: false })
-              .limit(1)
-              .maybeSingle();
-
-            await supabase
-              .from("users")
-              .update({ xp: newXp, level: levelRow?.level ?? 1, total_wins: (winnerUser.total_wins ?? 0) + 1 })
-              .eq("id", winner.user_id);
-          }
-
-          const { data: winnerParticipant } = await supabase
-            .from("room_participants")
-            .select("score")
-            .eq("room_id", room_id)
-            .eq("user_id", winner.user_id)
-            .single();
-          if (winnerParticipant) {
-            await supabase
-              .from("room_participants")
-              .update({ score: (winnerParticipant.score ?? 0) + 50 })
-              .eq("room_id", room_id)
-              .eq("user_id", winner.user_id);
-          }
-        }
-      }
-
-      const { isLastRound } = await advanceRoomRound(supabase, room);
-      // Returned so the host's own client can update its local room state
-      // immediately instead of waiting on the realtime echo (see
-      // hostAppliedRoundEndRef in party.tsx) — same reasoning as why
-      // close_round's direct response, not realtime, drives the host.
-      const { data: freshRoom } = await supabase.from("rooms").select("*").eq("id", room_id).single();
-
-      return new Response(
-        JSON.stringify({ winners, is_tie: true, game_over: isLastRound, room: freshRoom }),
-        { headers: { ...corsHeaders, "Content-Type": "application/json" } }
-      );
-    }
-
-    // ── SUDDEN DEATH ────────────────────────────────────────
-    // Two stages, one action (payload.stage), mirroring how close_round's
-    // atomic claim works: 'start' (host only) moves the room from
-    // 'tie_pending' into a 15s blitz on the SAME question; 'submit' is
-    // called by a tied player right after they've posted a normal answer
-    // row (via the existing answers.submit path) — first eligible,
-    // in-window submitter to reach this wins outright, no voting.
-    case "sudden_death": {
-      const { room_id, stage, answer_id } = payload;
-
-      if (stage === "start") {
-        const { data: hostCheck } = await supabase
-          .from("rooms")
-          .select("host_id")
-          .eq("id", room_id)
-          .single();
-        if (hostCheck?.host_id !== user!.id) {
-          return new Response("Forbidden", { status: 403, headers: corsHeaders });
-        }
-
-        const { data: claimedRoom } = await supabase
-          .from("rooms")
-          .update({ phase: "sudden_death", sudden_death_deadline: new Date(Date.now() + 15000).toISOString() })
-          .eq("id", room_id)
-          .eq("phase", "tie_pending")
-          .select("id, question_id")
-          .single();
-
-        if (!claimedRoom) {
-          return new Response(
-            JSON.stringify({ already_closed: true }),
-            { headers: { ...corsHeaders, "Content-Type": "application/json" } }
-          );
-        }
-
-        // Eligible = whoever was actually tied for the win — recomputed
-        // fresh rather than trusting a client-supplied list. Written in a
-        // second, uncontested update (this call already holds the
-        // exclusive 'tie_pending'->'sudden_death' claim, so nothing else
-        // can be racing this room right now).
-        const { data: tiedAnswers } = await supabase
-          .from("answers")
-          .select("user_id, vote_count")
-          .eq("room_id", room_id)
-          .eq("question_id", claimedRoom.question_id);
-        const rows = tiedAnswers ?? [];
-        const maxVotes = rows.length ? Math.max(...rows.map((a) => a.vote_count ?? 0)) : 0;
-        const eligibleIds = rows
-          .filter((a) => a.vote_count === maxVotes && a.user_id)
-          .map((a) => a.user_id as string);
-
-        const { data: room } = await supabase
-          .from("rooms")
-          .update({ sudden_death_eligible_user_ids: eligibleIds })
-          .eq("id", room_id)
-          .select()
-          .single();
-
-        return new Response(
-          JSON.stringify({ room }),
-          { headers: { ...corsHeaders, "Content-Type": "application/json" } }
-        );
-      }
-
-      if (stage === "submit") {
-        // Cheap pre-check BEFORE the atomic claim — deliberately, so an
-        // ineligible or too-late caller never consumes the claim and
-        // strands a genuine, in-window tied player out of winning. Only a
-        // caller that passes every check here attempts the claim below.
-        const { data: room } = await supabase
-          .from("rooms")
-          .select("phase, question_id, round_number, total_rounds, used_question_ids, sudden_death_deadline, sudden_death_eligible_user_ids")
-          .eq("id", room_id)
-          .single();
-
-        if (!room || room.phase !== "sudden_death") {
-          return new Response(JSON.stringify({ error: "Not in sudden death" }), {
-            status: 409, headers: { ...corsHeaders, "Content-Type": "application/json" },
-          });
-        }
-        if (!(room.sudden_death_eligible_user_ids ?? []).includes(user!.id)) {
-          return new Response("Forbidden", { status: 403, headers: corsHeaders });
-        }
-        if (!room.sudden_death_deadline || Date.now() > new Date(room.sudden_death_deadline).getTime()) {
-          return new Response(JSON.stringify({ error: "Sudden death window has closed" }), {
-            status: 409, headers: { ...corsHeaders, "Content-Type": "application/json" },
-          });
-        }
-
-        // The submitted answer must be real, this player's own, and for
-        // this exact question/room — never trust answer_id alone.
-        const { data: answerRow } = await supabase
-          .from("answers")
-          .select("id, user_id, text, style, vote_count")
-          .eq("id", answer_id)
-          .eq("user_id", user!.id)
-          .eq("question_id", room.question_id)
-          .eq("room_id", room_id)
-          .single();
-        if (!answerRow) {
-          return new Response(JSON.stringify({ error: "Invalid answer" }), {
-            status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" },
-          });
-        }
-
-        // ── Atomic claim — same idiom as close_round's 'playing'->'scoring'.
-        // Only the first eligible, in-window, valid-answer caller to reach
-        // this line ever wins it; every later one gets 0 rows back.
-        const { data: claimedRoom } = await supabase
-          .from("rooms")
-          .update({ phase: "scoring" })
-          .eq("id", room_id)
-          .eq("phase", "sudden_death")
-          .select("id, question_id, round_number, total_rounds, used_question_ids, category")
-          .single();
-
-        if (!claimedRoom) {
-          return new Response(
-            JSON.stringify({ already_closed: true }),
-            { headers: { ...corsHeaders, "Content-Type": "application/json" } }
-          );
-        }
-
-        await supabase.from("answers").update({ is_winner: true, xp_earned: 100 }).eq("id", answerRow.id);
-
-        // Fresh sudden-death win always starts a new streak at 1 (1x) —
-        // win_streak was already reset to 0 for this player back when the
-        // original round tied, so there's nothing to multiply yet.
-        const { data: winnerUser } = await supabase
-          .from("users")
-          .select("xp, total_wins, win_streak")
-          .eq("id", user!.id)
-          .single();
-        let xpAward = 100;
-        if (winnerUser) {
-          const newStreak = (winnerUser.win_streak ?? 0) + 1;
-          const comboMultiplier = newStreak >= 3 ? 2 : newStreak >= 2 ? 1.5 : 1;
-          xpAward = Math.round(100 * comboMultiplier);
-
-          const newXp = (winnerUser.xp ?? 0) + xpAward;
-          const { data: levelRow } = await supabase
-            .from("level_thresholds")
-            .select("level")
-            .lte("xp_required", newXp)
-            .order("xp_required", { ascending: false })
-            .limit(1)
-            .maybeSingle();
-
-          await supabase
-            .from("users")
-            .update({
-              xp: newXp,
-              level: levelRow?.level ?? 1,
-              total_wins: (winnerUser.total_wins ?? 0) + 1,
-              win_streak: newStreak,
-            })
-            .eq("id", user!.id);
-
-          await supabase.from("answers").update({ xp_earned: xpAward }).eq("id", answerRow.id);
-        }
-
-        const { data: winnerParticipant } = await supabase
-          .from("room_participants")
-          .select("score")
-          .eq("room_id", room_id)
-          .eq("user_id", user!.id)
-          .single();
-        if (winnerParticipant) {
-          await supabase
-            .from("room_participants")
-            .update({ score: (winnerParticipant.score ?? 0) + xpAward })
-            .eq("room_id", room_id)
-            .eq("user_id", user!.id);
-        }
-
-        const { isLastRound } = await advanceRoomRound(supabase, claimedRoom);
-
-        return new Response(
-          JSON.stringify({
-            winners: [{ id: answerRow.id, user_id: user!.id, vote_count: answerRow.vote_count ?? 0 }],
-            is_tie: false,
-            game_over: isLastRound,
-            sudden_death: true,
-          }),
-          { headers: { ...corsHeaders, "Content-Type": "application/json" } }
-        );
-      }
-
-      return new Response(JSON.stringify({ error: "Unknown sudden_death stage" }), {
-        status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" },
-      });
     }
 
     // ── COUPLE MODE: "Das trifft es" mutual-love tap ───────────

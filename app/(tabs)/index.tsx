@@ -12,6 +12,7 @@ import {
   Platform,
   ActivityIndicator,
   RefreshControl,
+  Share,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
@@ -40,7 +41,7 @@ import {
   CARD_HEIGHT as SUMMARY_CARD_HEIGHT,
   type DailyQA,
 } from "../../components/DailySummaryShareCard";
-import { captureAndShare } from "../../lib/share";
+import { captureAndShare, CAPTURE_TIMEOUT_MS_SUMMARY } from "../../lib/share";
 import { showAlert, confirmAlert } from "../../lib/alert";
 import { maybeShowSignupNudge } from "../../lib/signupNudge";
 import { requestPermissionAndEnable, syncDailyReminder, shouldShowReEnablePrompt, maybeRetryPushTokenRegistration } from "../../lib/notifications";
@@ -1472,14 +1473,24 @@ export default function HomeScreen() {
 
   // Captures the off-screen ShareCard (rendered below, mounted whenever
   // phase === "results" so it's already had time to paint before this can
-  // even be tapped) and opens the native share sheet.
+  // even be tapped) and opens the native share sheet. Falls back to a
+  // plain-text share (question + answer) if the image capture fails for
+  // any reason — a slow/timed-out native capture on a weaker device would
+  // otherwise leave the player with no way to share at all.
   const handleShare = async () => {
     setShareBusy(true);
     try {
       await captureAndShare(shareCardRef, t.share.dialogTitle);
     } catch (err) {
-      console.error("[Home] share failed:", err);
-      showAlert("", t.share.shareFailed);
+      console.error("[Home] image share failed, falling back to text:", err);
+      try {
+        await Share.share({
+          message: `${questionText}\n\n"${ownAnswer?.text ?? ""}"\n\n${t.share.hookLine}`,
+        });
+      } catch (textErr) {
+        console.error("[Home] text share fallback also failed:", textErr);
+        showAlert("", t.share.shareFailed);
+      }
     } finally {
       setShareBusy(false);
     }
@@ -1487,14 +1498,29 @@ export default function HomeScreen() {
 
   // Same flow as handleShare, but for the end-of-day combined summary
   // card (see the DailySummaryShareCard mount further below, gated on
-  // dailySummaryItems being complete).
+  // dailySummaryItems being complete). CAPTURE_TIMEOUT_MS_SUMMARY, not the
+  // default — this off-screen view is visibly heavier (3 stacked quote
+  // blocks + gradient + companion image at a taller resolution) than a
+  // single ShareCard, so it needs more room before captureAndShare gives
+  // up and this falls back to text. The text fallback lists all three
+  // Q&A pairs, not just one.
   const handleShareAll = async () => {
     setShareAllBusy(true);
     try {
-      await captureAndShare(shareAllCardRef, t.share.shareAllDialogTitle);
+      await captureAndShare(shareAllCardRef, t.share.shareAllDialogTitle, CAPTURE_TIMEOUT_MS_SUMMARY);
     } catch (err) {
-      console.error("[Home] share-all failed:", err);
-      showAlert("", t.share.shareFailed);
+      console.error("[Home] image share-all failed, falling back to text:", err);
+      try {
+        const bodyLines = dailySummaryItems
+          .map((item, i) => `${i + 1}. ${item.questionText}\n"${item.answerText}"`)
+          .join("\n\n");
+        await Share.share({
+          message: `${t.share.shareAllSubhead}\n\n${bodyLines}\n\n${t.share.hookLine}`,
+        });
+      } catch (textErr) {
+        console.error("[Home] text share-all fallback also failed:", textErr);
+        showAlert("", t.share.shareFailed);
+      }
     } finally {
       setShareAllBusy(false);
     }

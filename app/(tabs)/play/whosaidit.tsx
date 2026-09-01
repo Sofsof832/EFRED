@@ -36,6 +36,7 @@ import {
   Share,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { useLocalSearchParams } from "expo-router";
 import { LinearGradient } from "expo-linear-gradient";
 import * as Haptics from "expo-haptics";
 import * as Clipboard from "expo-clipboard";
@@ -52,7 +53,7 @@ import { QuestionAttribution } from "../../../components/QuestionAttribution";
 import { ARENAS } from "../../../lib/arenas";
 import { showAlert } from "../../../lib/alert";
 
-type Phase = "entry" | "lobby" | "style" | "answering" | "guessing" | "reveal" | "ended";
+type Phase = "entry" | "lobby" | "answering" | "guessing" | "reveal" | "ended";
 type Style = "funny" | "honest" | "brave" | "empathy";
 
 const WHOSAIDIT_COLOR = "#5DCAA5";
@@ -61,12 +62,6 @@ const MIN_PLAYERS = 3;
 const MAX_PLAYERS = 8;
 const MAX_CARDS = 8;
 
-const STYLE_META: { key: Style; emoji: string; color: string }[] = [
-  { key: "funny",   emoji: "😂", color: Colors.amber },
-  { key: "honest",  emoji: "💙", color: "#0F766E" },
-  { key: "brave",   emoji: "🔥", color: Colors.red },
-  { key: "empathy", emoji: "🤝", color: Colors.accent },
-];
 const STYLE_EMOJI: Record<Style, string> = {
   funny: "😂", honest: "💙", brave: "🔥", empathy: "🤝",
 };
@@ -142,6 +137,7 @@ export default function WhoSaidItScreen() {
   const langKey = lang.toLowerCase() as "de" | "ar" | "en";
   const isRtl = lang === "AR";
   const currentUser = useAuthStore((s) => s.user);
+  const { prefillCode } = useLocalSearchParams<{ prefillCode?: string }>();
 
   const { room, participants, isHost, setRoom, setParticipants, setChannel, setIsHost, leaveRoom } = useRoomStore();
   const { answers, setAnswers } = useGameStore();
@@ -152,7 +148,6 @@ export default function WhoSaidItScreen() {
   const [pendingArenaId, setPendingArenaId] = useState<string | null>(null);
   const [codeCopied, setCodeCopied] = useState(false);
 
-  const [styleChoice, setStyleChoice] = useState<Style | null>(null);
   const [input, setInput] = useState("");
   const [timeLeft, setTimeLeft] = useState(ANSWER_TIME);
   const [submitted, setSubmitted] = useState(false);
@@ -183,6 +178,18 @@ export default function WhoSaidItScreen() {
     useRoomStore.getState().channel?.unsubscribe();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // Pre-fills the join field when arriving here via party.tsx's redirect
+  // (a whosaidit-room code typed into the Party tab's generic join field)
+  // — see handleJoin there. Same pattern as couple.tsx. A plain useEffect
+  // (not a lazy useState initializer) so it still applies if this tab is
+  // already mounted from an earlier visit and the param changes on a
+  // fresh push.
+  useEffect(() => {
+    if (typeof prefillCode === "string" && prefillCode) {
+      setJoinInput(prefillCode.toUpperCase().slice(0, 6));
+    }
+  }, [prefillCode]);
 
   // ── Question text for the room's current question_id ──────────
   useEffect(() => {
@@ -244,26 +251,48 @@ export default function WhoSaidItScreen() {
       return;
     }
     if (room.phase === "playing" && roundChanged) {
-      beginStylePick();
+      beginAnswering();
       return;
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [room?.phase, room?.round_number]);
 
+  // Anchored to room.round_advanced_at (+ANSWER_TIME) instead of counting
+  // down a local integer — a bare per-tick decrement drifts between
+  // devices (JS timer imprecision, worse under Android's more aggressive
+  // background/low-power throttling than iOS), and every client reading
+  // the same DB timestamp gives everyone the same countdown instead of
+  // each starting their own clock whenever their socket happened to
+  // receive the round-start update. Falls back to Date.now() when
+  // round_advanced_at isn't set yet (round 1 — start_game never writes
+  // it, see room-actions/index.ts). Unlike party.tsx, nothing here calls
+  // startTimer before its own server write lands (handleAdvanceRound just
+  // awaits roomsApi.advanceRound; the actual restart happens in the
+  // round-transition effect above, after room.round_advanced_at is
+  // already fresh), so no explicit-deadline override is needed.
   const startTimer = () => {
-    setTimeLeft(ANSWER_TIME);
-    timerRef.current = setInterval(() => {
-      setTimeLeft((prev) => {
-        if (prev <= 1) {
-          if (timerRef.current) clearInterval(timerRef.current);
-          handleTimeUp();
-          return 0;
-        }
-        const next = prev - 1;
-        if (next <= 5 && next > 0) safeImpact(Haptics.ImpactFeedbackStyle.Light);
-        return next;
-      });
-    }, 1000);
+    if (timerRef.current) clearInterval(timerRef.current);
+    const currentRoom = useRoomStore.getState().room;
+    const anchorMs = currentRoom?.round_advanced_at
+      ? new Date(currentRoom.round_advanced_at).getTime()
+      : Date.now();
+    const deadline = anchorMs + ANSWER_TIME * 1000;
+
+    let lastRemaining = Infinity;
+    const tick = () => {
+      const remaining = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
+      if (remaining !== lastRemaining) {
+        if (remaining <= 5 && remaining > 0) safeImpact(Haptics.ImpactFeedbackStyle.Light);
+        lastRemaining = remaining;
+      }
+      setTimeLeft(remaining);
+      if (remaining <= 0) {
+        if (timerRef.current) clearInterval(timerRef.current);
+        handleTimeUp();
+      }
+    };
+    tick();
+    timerRef.current = setInterval(tick, 1000);
   };
   const stopTimer = () => {
     if (timerRef.current) clearInterval(timerRef.current);
@@ -289,7 +318,7 @@ export default function WhoSaidItScreen() {
     });
     setChannel(channel);
 
-    if (roomRow.phase === "playing") beginStylePick();
+    if (roomRow.phase === "playing") beginAnswering();
     else if (roomRow.phase === "guessing") enterGuessing();
     else if (roomRow.phase === "scoring") enterReveal();
     else if (roomRow.phase === "ended") setPhase("ended");
@@ -379,7 +408,6 @@ export default function WhoSaidItScreen() {
     setPhase("entry");
     setJoinInput("");
     setInput("");
-    setStyleChoice(null);
     setGuesses({});
     setGuessesSubmitted(false);
     setSubmitted(false);
@@ -399,9 +427,8 @@ export default function WhoSaidItScreen() {
   };
 
   // ── Answering ────────────────────────────────────────────────
-  const beginStylePick = () => {
+  const beginAnswering = () => {
     stopTimer();
-    setStyleChoice(null);
     setInput("");
     mySubmittedAnswerId.current = null;
     setSubmitted(false);
@@ -410,19 +437,13 @@ export default function WhoSaidItScreen() {
     setGuesses({});
     setGuessesSubmitted(false);
     setRevealGuesses([]);
-    setPhase("style");
-  };
-
-  const handlePickStyle = (s: Style) => {
-    safeImpact(Haptics.ImpactFeedbackStyle.Light);
-    setStyleChoice(s);
     setPhase("answering");
     startTimer();
   };
 
   const submitAnswer = async () => {
     const currentRoom = useRoomStore.getState().room;
-    if (!input.trim() || busy || !currentRoom?.question_id || !styleChoice) return;
+    if (!input.trim() || busy || !currentRoom?.question_id) return;
     safeImpact(Haptics.ImpactFeedbackStyle.Medium);
     playSound("submit");
     setBusy(true);
@@ -430,7 +451,7 @@ export default function WhoSaidItScreen() {
       const real = await answersApi.submit({
         question_id: currentRoom.question_id,
         text: input.trim(),
-        style: styleChoice as Enums<"answer_style">,
+        style: null,
         language: lang.toLowerCase() as Enums<"language_code">,
         room_id: currentRoom.id,
       });
@@ -778,34 +799,6 @@ export default function WhoSaidItScreen() {
             </View>
           )}
 
-          {/* ══════════════ STYLE PICK ══════════════ */}
-          {phase === "style" && room && (
-            <View style={styles.answerWrap}>
-              <Text style={[styles.roundLabel, isRtl && styles.rtl]}>{t.whosaidit.roundLabel(room.round_number, room.total_rounds)}</Text>
-              <Text style={[styles.questionTxt, isRtl && styles.rtl]}>{questionText}</Text>
-              <QuestionAttribution
-                lang={lang}
-                submittedByUserId={questionCredit?.submittedByUserId}
-                showAuthor={questionCredit?.showAuthor}
-                submitterUsername={questionCredit?.submitterUsername}
-              />
-              <Text style={[styles.sectionLabel, isRtl && styles.rtl]}>{t.whosaidit.pickStyleTitle}</Text>
-              <View style={[styles.styleGrid, flexRow(isRtl)]}>
-                {STYLE_META.map((s) => (
-                  <TouchableOpacity
-                    key={s.key}
-                    onPress={() => handlePickStyle(s.key)}
-                    activeOpacity={0.85}
-                    style={[styles.styleCard, { borderColor: s.color + "60", backgroundColor: s.color + "18" }]}
-                  >
-                    <Text style={styles.styleCardEmoji}>{s.emoji}</Text>
-                    <Text style={[styles.styleCardTxt, { color: s.color }]}>{t.common.styles[s.key]}</Text>
-                  </TouchableOpacity>
-                ))}
-              </View>
-            </View>
-          )}
-
           {/* ══════════════ ANSWERING ══════════════ */}
           {phase === "answering" && room && (
             <View style={styles.answerWrap}>
@@ -1135,11 +1128,6 @@ const styles = StyleSheet.create({
   submitBtn: { borderRadius: BorderRadius.lg, paddingVertical: Spacing.md, paddingHorizontal: Spacing.xl, alignItems: "center", minWidth: 220 },
   submitBtnOff: { opacity: 0.4 },
   submitBtnTxt: { ...Typography.button, color: "#fff" },
-
-  styleGrid: { flexWrap: "wrap", gap: Spacing.sm, width: 300, justifyContent: "center" },
-  styleCard: { width: "47%", borderRadius: BorderRadius.lg, borderWidth: 1.5, paddingVertical: Spacing.lg, alignItems: "center" },
-  styleCardEmoji: { fontSize: 30 },
-  styleCardTxt: { ...Typography.button, marginTop: Spacing.xs },
 
   guessWrap: { alignItems: "stretch" },
   progressTxt: { ...Typography.body, color: WHOSAIDIT_COLOR, textAlign: "center", marginBottom: Spacing.md, fontWeight: "700" },

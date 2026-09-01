@@ -836,6 +836,19 @@ export const rooms = {
     return JSON.parse(bodyText).room;
   },
 
+  // join()'s "Room mode mismatch" tells a caller its expected_mode didn't
+  // match, but not what the room actually IS — this fills that gap so
+  // party.tsx's handleJoin can route a rejected code to the right screen
+  // instead of guessing. No session required (see
+  // supabase/sql/room_join_routing.sql — room codes are already public
+  // once shared for an invite); null covers both "no such code" and any
+  // now-inactive/expired room.
+  getModeByCode: async (code: string): Promise<string | null> => {
+    const { data, error } = await supabase.rpc("get_room_mode_by_code", { p_code: code });
+    if (error) throw error;
+    return data ?? null;
+  },
+
   // Current participant list, joined with username/avatar for display —
   // the initial snapshot; subscribeToRoom's onParticipantJoin/Update
   // callbacks are for what changes *after* this.
@@ -1033,76 +1046,6 @@ export const rooms = {
       throw new Error(err.error ?? "Failed to end room");
     }
     return (await res.json()).room;
-  },
-
-  // Host-only: accepts a tie as-is (flat 50 XP each, no combo — see
-  // supabase/functions/room-actions/index.ts) and advances the round.
-  // Also the escape hatch out of a stalled Sudden Death (nobody submitted
-  // in time) — the server accepts this from phase 'tie_pending' or
-  // 'sudden_death' alike. hostToken — see startGame above.
-  resolveTie: async (room_id: string, hostToken?: string) => {
-    const session = await supabase.auth.getSession();
-    const token = session.data.session?.access_token ?? SUPABASE_ANON_KEY;
-
-    const res = await fetch(`${SUPABASE_URL}/functions/v1/room-actions`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${token}`,
-      },
-      body: JSON.stringify({ action: "resolve_tie_continue", payload: { room_id, host_token: hostToken } }),
-    });
-    if (!res.ok) {
-      const err = await res.json().catch(() => ({}));
-      throw new Error(err.error ?? "Failed to resolve tie");
-    }
-    return res.json();
-  },
-
-  // Host-only: starts the 15s Sudden Death blitz on the still-tied
-  // question. Every client (host included) picks this up via the realtime
-  // `rooms` UPDATE subscription — the returned room is only a convenience
-  // for the host's own immediate UI update.
-  startSuddenDeath: async (room_id: string) => {
-    const session = await supabase.auth.getSession();
-    const token = session.data.session?.access_token;
-
-    const res = await fetch(`${SUPABASE_URL}/functions/v1/room-actions`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${token}`,
-      },
-      body: JSON.stringify({ action: "sudden_death", payload: { room_id, stage: "start" } }),
-    });
-    if (!res.ok) {
-      const err = await res.json().catch(() => ({}));
-      throw new Error(err.error ?? "Failed to start sudden death");
-    }
-    return res.json();
-  },
-
-  // Called by an eligible (originally tied) player right after they've
-  // posted a normal answer row for the SAME question (via answers.submit)
-  // — first eligible, in-window caller to reach this on the server wins
-  // outright. answer_id is that just-submitted answer's id.
-  submitSuddenDeath: async (room_id: string, answer_id: string) => {
-    const session = await supabase.auth.getSession();
-    const token = session.data.session?.access_token;
-
-    const res = await fetch(`${SUPABASE_URL}/functions/v1/room-actions`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${token}`,
-      },
-      body: JSON.stringify({ action: "sudden_death", payload: { room_id, stage: "submit", answer_id } }),
-    });
-    if (!res.ok) {
-      const err = await res.json().catch(() => ({}));
-      throw new Error(err.error ?? "Failed to submit sudden death answer");
-    }
-    return res.json();
   },
 
   // Couple mode only — current (room, question) mutual-love state, so a
@@ -1609,6 +1552,11 @@ export const social = {
       .from("follows")
       .insert({ follower_id: user.id, following_id: userId });
     if (error) throw error;
+    // Fire-and-forget push, same pattern as comments/reactions (see
+    // engagement.notifyFollow below) — not awaited, and its own internal
+    // try/catch means this never throws, so it can't block or fail the
+    // follow itself if the push send has a problem.
+    engagement.notifyFollow(userId);
   },
 
   unfollowUser: async (userId: string) => {
@@ -2256,11 +2204,13 @@ export const pushRegistrationLog = {
 };
 
 // ── ENGAGEMENT NOTIFICATIONS ─────────────────────────────────────
-// Fire-and-forget nudge to an answer's author — see
-// supabase/functions/notify-engagement/index.ts. components/
-// CommentSection.tsx and components/ReactionBar.tsx call this right after
-// their own action succeeds; it must never throw or these would start
-// failing/blocking the comment/reaction itself over a push hiccup.
+// Fire-and-forget nudge to an answer's author, or to a freshly-followed
+// user — see supabase/functions/notify-engagement/index.ts.
+// components/CommentSection.tsx and components/ReactionBar.tsx call
+// notify() right after their own action succeeds; users.followUser above
+// calls notifyFollow() the same way. Neither must ever throw, or these
+// would start failing/blocking the comment/reaction/follow itself over a
+// push hiccup.
 export const engagement = {
   notify: async (answerId: string, type: "comment" | "reaction"): Promise<void> => {
     try {
@@ -2282,6 +2232,30 @@ export const engagement = {
       });
     } catch (err) {
       console.error("[engagement.notify] failed (non-fatal):", err);
+    }
+  },
+
+  // Same shape as notify() above, for a fresh follow (users.followUser) —
+  // no answer involved, so this posts following_id instead of answer_id.
+  // See notify-engagement/index.ts's "follow" branch.
+  notifyFollow: async (followingId: string): Promise<void> => {
+    try {
+      const session = await supabase.auth.getSession();
+      const token = session.data.session?.access_token;
+      // followUser already requires auth before it ever calls this.
+      if (!token) return;
+      const url = `${SUPABASE_URL}/functions/v1/notify-engagement`;
+      await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        body: JSON.stringify({
+          following_id: followingId,
+          user_id: session.data.session?.user?.id ?? null,
+          type: "follow",
+        }),
+      });
+    } catch (err) {
+      console.error("[engagement.notifyFollow] failed (non-fatal):", err);
     }
   },
 };

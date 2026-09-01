@@ -41,7 +41,7 @@ import { TimeCapsuleCard } from "../../../components/TimeCapsuleCard";
 import { JourneyCard } from "../../../components/JourneyCard";
 
 // ── Types ──────────────────────────────────────────────────────
-type Phase = "entry" | "lobby" | "style" | "answering" | "voting" | "scoreboard";
+type Phase = "entry" | "lobby" | "answering" | "voting" | "scoreboard";
 type Style = "funny" | "honest" | "brave" | "empathy";
 
 interface RoundWinner {
@@ -244,7 +244,6 @@ export default function PartyScreen() {
   // spinner show on the exact card that was tapped instead of always the
   // "Freies Spiel" one, while `busy` still gates every card as disabled.
   const [pendingArenaId, setPendingArenaId] = useState<string | null>(null);
-  const [style,      setStyle]      = useState<Style | null>(null);
   const [input,      setInput]      = useState("");
   const [timeLeft,   setTimeLeft]   = useState(ANSWER_TIME);
   const [questionText, setQuestionText] = useState("");
@@ -257,16 +256,6 @@ export default function PartyScreen() {
   const [revealList, setRevealList] = useState<RevealCard[]>([]);
   const [followingIds, setFollowingIds] = useState<Set<string>>(new Set());
   const [followBusyId, setFollowBusyId] = useState<string | null>(null);
-
-  // ── Sudden Death ──────────────────────────────────────────────
-  const [blitzInput, setBlitzInput] = useState("");
-  const [suddenDeathBusy, setSuddenDeathBusy] = useState(false);
-  const [suddenDeathSecondsLeft, setSuddenDeathSecondsLeft] = useState(0);
-  // True once this round has passed through the 'sudden_death' phase —
-  // used only to label the eventual winner card "⚡ SUDDEN DEATH" instead
-  // of the plain trophy label. Reset when the next round starts.
-  const [wasSuddenDeath, setWasSuddenDeath] = useState(false);
-  const suddenDeathFlickerAnim = useRef(new Animated.Value(0.3)).current;
 
   // ── Share as image: "📤 Teilen" on a winning answer's own card ──
   const [shareBusy, setShareBusy] = useState(false);
@@ -431,7 +420,7 @@ export default function PartyScreen() {
   // new text via the effect right above this one, but a player who was
   // already mid-"answering" for the old question would otherwise be left
   // staring at their old typed input under a now-unrelated question. Safe
-  // to unconditionally drop back to "style": skip_question is rejected
+  // to unconditionally restart "answering": skip_question is rejected
   // server-side the moment anyone has actually submitted an answer (see
   // room-actions/index.ts), so nobody in the room can be past "answering"
   // yet when this fires.
@@ -444,15 +433,19 @@ export default function PartyScreen() {
     const sameRound = room.round_number === prev.roundNumber;
     if (!questionChanged || !sameRound) return;
     stopTimer();
-    setStyle(null);
     setInput("");
-    setPhase("style");
+    setPhase("answering");
+    // skip_question never touches round_advanced_at (see
+    // room-actions/index.ts) — an explicit deadline, not the default
+    // room.round_advanced_at anchor, is the only correct fresh start here.
+    startTimer(Date.now() + ANSWER_TIME * 1000);
   }, [room?.question_id, room?.round_number]);
 
   // ── Lobby -> playing, driven by the room row (host and joiners alike) ──
   useEffect(() => {
     if (room?.phase === "playing" && phase === "lobby") {
-      setPhase("style");
+      setPhase("answering");
+      startTimer();
     }
   }, [room?.phase, phase]);
 
@@ -504,15 +497,11 @@ export default function PartyScreen() {
       // still a server-set flag, just possibly a round behind.
     }
 
-    // A held tie (room.phase 'tie_pending') never sets is_winner — nothing
-    // is flagged yet, deliberately, so it can't be double-awarded once the
-    // host picks Continue or Sudden Death (see close_round in
-    // room-actions/index.ts). Non-host clients still need to *see* the tie
-    // reveal at that point, so this falls back to a fresh vote_count
-    // comparison only when literally nothing is flagged — safe here
-    // (unlike the anti-pattern the comment above warns against) because
-    // voting is already closed by the time phase leaves 'playing'; there's
-    // no in-flight vote left to race against.
+    // Falls back to a fresh vote_count comparison only when literally
+    // nothing is flagged yet (e.g. this client's refetch raced close_round's
+    // own writes) — safe here (unlike the anti-pattern the comment above
+    // warns against) because voting is already closed by the time phase
+    // leaves 'playing'; there's no in-flight vote left to race against.
     const anyWinnerFlagged = ending.some((a) => a.is_winner);
     const topAnswers = winnerIds
       ? ending.filter((a) => winnerIds.has(a.id))
@@ -546,10 +535,9 @@ export default function PartyScreen() {
     });
     // A sole winner earns the full 100 XP; a tie splits it to 50 XP each
     // (matches xpPerWinner in room-actions/index.ts close_round). Gated to
-    // anyWinnerFlagged: an unresolved tie (room.phase 'tie_pending') has
-    // nothing flagged yet — crediting a win here would be premature and,
-    // if the host later picks Sudden Death and this player loses the
-    // blitz, would leave a phantom "won" entry nothing ever corrects.
+    // anyWinnerFlagged so a client that raced close_round's own writes with
+    // its refetch doesn't credit a win before the server has actually
+    // flagged one.
     if (anyWinnerFlagged && topAnswers.some((w) => w.id === myAnswerId.current)) {
       updateLatestAnswer({ won: true, xpDelta: isTie ? 50 : 100 });
     }
@@ -569,12 +557,7 @@ export default function PartyScreen() {
     }
     const roundChanged = room.round_number !== lastRoundNumberRef.current;
     const justEnded = room.phase === "ended" && phase !== "scoreboard";
-    // A tie holds the room at 'tie_pending' without changing round_number
-    // (see close_round in room-actions/index.ts) — round_number alone
-    // can't signal "show the tie reveal" here, so a phase transition into
-    // 'tie_pending' is its own trigger, same idiom as justEnded above.
-    const enteredTiePending = room.phase === "tie_pending" && phase !== "scoreboard";
-    if (!roundChanged && !justEnded && !enteredTiePending) return;
+    if (!roundChanged && !justEnded) return;
 
     lastRoundNumberRef.current = room.round_number;
 
@@ -654,42 +637,6 @@ export default function PartyScreen() {
     handleNextRound();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [answers, participants.length, phase, isHost, room?.round_number, busy]);
-
-  // ── Sudden Death countdown — derived from the persisted deadline
-  // (sudden_death_deadline, a real timestamp column), not a bare
-  // broadcast, so a late-joining or reconnecting client computes the same
-  // countdown as everyone else from the same `rooms` UPDATE. ────────────
-  useEffect(() => {
-    if (room?.phase === "sudden_death") setWasSuddenDeath(true);
-  }, [room?.phase]);
-
-  useEffect(() => {
-    if (room?.phase !== "sudden_death" || !room.sudden_death_deadline) {
-      setSuddenDeathSecondsLeft(0);
-      return;
-    }
-    const deadline = new Date(room.sudden_death_deadline).getTime();
-    const tick = () => setSuddenDeathSecondsLeft(Math.max(0, Math.ceil((deadline - Date.now()) / 1000)));
-    tick();
-    const interval = setInterval(tick, 250);
-    return () => clearInterval(interval);
-  }, [room?.phase, room?.sudden_death_deadline]);
-
-  // ── Sudden Death red pulse — continuous flicker while the blitz is live.
-  useEffect(() => {
-    if (room?.phase !== "sudden_death") {
-      suddenDeathFlickerAnim.setValue(0.3);
-      return;
-    }
-    const loop = Animated.loop(
-      Animated.sequence([
-        Animated.timing(suddenDeathFlickerAnim, { toValue: 0.55, duration: 450, useNativeDriver: true }),
-        Animated.timing(suddenDeathFlickerAnim, { toValue: 0.25, duration: 450, useNativeDriver: true }),
-      ])
-    );
-    loop.start();
-    return () => loop.stop();
-  }, [room?.phase, suddenDeathFlickerAnim]);
 
   // ── Results reveal: countdown -> ranking -> finale -> done ──────
   // Cancels any in-flight timers/loops from a previous reveal (defensive —
@@ -905,23 +852,68 @@ export default function PartyScreen() {
     }
   };
 
-  // ── Timer (local pacing only — not synced across clients) ──────
-  const startTimer = () => {
-    setTimeLeft(ANSWER_TIME);
-    progressAnim.setValue(1);
+  // ── Timer — anchored to a shared deadline, not a decrementing local
+  // counter. A bare setInterval that subtracts 1 each tick drifts between
+  // devices: JS timer ticks aren't exactly 1000ms, and Android throttles
+  // background/low-power JS timers harder than iOS, so the two platforms
+  // fall out of sync over a 45s countdown. Every tick here instead
+  // recomputes remaining time from a fixed deadline against the real
+  // clock (Math.ceil((deadline - Date.now()) / 1000)), so a late or
+  // skipped tick self-corrects on the next one instead of accumulating
+  // error.
+  //
+  // `deadline` is normally derived from room.round_advanced_at (a real
+  // DB timestamp every client observes via the same `rooms` UPDATE — see
+  // room-actions/index.ts's advance_round), giving every player in the
+  // room the same countdown instead of each starting their own clock
+  // whenever their socket happened to receive the update. Falls back to
+  // Date.now() when round_advanced_at isn't set yet — round 1's
+  // start_game never writes it (see room-actions/index.ts), so this is
+  // exactly the "lobby" case.
+  //
+  // An explicit `deadline` argument is for the one case reading
+  // room.round_advanced_at at call time would be wrong: handleNewRound
+  // and the skip-question effect below both restart the timer
+  // synchronously, before their own signalRoundAdvance/skipQuestion
+  // network call has written anything server-side — room.round_advanced_at
+  // in the store at that instant is still the PREVIOUS round's value (or,
+  // for skip_question, never touched at all, see room-actions/index.ts).
+  // Passing Date.now() + ANSWER_TIME*1000 directly sidesteps reading that
+  // stale value.
+  const startTimer = (deadline?: number) => {
+    if (timerRef.current) clearInterval(timerRef.current);
+    if (deadline === undefined) {
+      const currentRoom = useRoomStore.getState().room;
+      const anchorMs = currentRoom?.round_advanced_at
+        ? new Date(currentRoom.round_advanced_at).getTime()
+        : Date.now();
+      deadline = anchorMs + ANSWER_TIME * 1000;
+    }
+
+    const msRemaining = Math.max(0, deadline - Date.now());
+    progressAnim.stopAnimation();
+    progressAnim.setValue(Math.min(1, msRemaining / (ANSWER_TIME * 1000)));
     Animated.timing(progressAnim, {
       toValue: 0,
-      duration: ANSWER_TIME * 1000,
+      duration: msRemaining,
       useNativeDriver: false,
     }).start();
-    timerRef.current = setInterval(() => {
-      setTimeLeft((tv) => {
-        if (tv <= 1) { clearInterval(timerRef.current!); handleTimeUp(); return 0; }
-        const next = tv - 1;
-        if (next <= 5 && next > 0) { safeImpact(Haptics.ImpactFeedbackStyle.Light); playSound("tick"); }
-        return next;
-      });
-    }, 1000);
+
+    let lastRemaining = Infinity;
+    const tick = () => {
+      const remaining = Math.max(0, Math.ceil((deadline! - Date.now()) / 1000));
+      if (remaining !== lastRemaining) {
+        if (remaining <= 5 && remaining > 0) { safeImpact(Haptics.ImpactFeedbackStyle.Light); playSound("tick"); }
+        lastRemaining = remaining;
+      }
+      setTimeLeft(remaining);
+      if (remaining <= 0) {
+        if (timerRef.current) clearInterval(timerRef.current);
+        handleTimeUp();
+      }
+    };
+    tick();
+    timerRef.current = setInterval(tick, 1000);
   };
 
   const stopTimer = () => {
@@ -953,7 +945,12 @@ export default function PartyScreen() {
     });
     setChannel(channel);
 
-    setPhase(roomRow.phase === "playing" ? "style" : roomRow.phase === "ended" ? "scoreboard" : "lobby");
+    if (roomRow.phase === "playing") {
+      setPhase("answering");
+      startTimer();
+    } else {
+      setPhase(roomRow.phase === "ended" ? "scoreboard" : "lobby");
+    }
   };
 
   // Entry phase, step 1 (mode card tap). Both room-size cards (group/big)
@@ -1063,14 +1060,39 @@ export default function PartyScreen() {
       enterRoom(roomRow as Room, roomRow.host_id === currentUser?.id);
     } catch (err) {
       // "Room mode mismatch" (see join_room's expected_mode check) means
-      // this succeeded in identifying a couple-room code typed into this
-      // generic field — same graceful redirect as the roomRow.mode branch
-      // above, just reached via the rejection path instead of a successful
-      // response, since the server now refuses the join outright rather
-      // than letting it through and returning the room.
+      // this code belongs to some other mode — the rejection itself never
+      // says which one, so get_room_mode_by_code (supabase/sql/
+      // room_join_routing.sql) looks it up directly rather than assuming
+      // couple, the only other mode that existed when this redirect was
+      // first written (that used to send every whosaidit/impostor/guessme
+      // code here too).
       if (err instanceof Error && err.message.includes("Room mode mismatch")) {
-        showAlert("", t.party.wrongModeCoupleMsg);
-        router.push({ pathname: "/(tabs)/play/couple", params: { prefillCode: code } });
+        let actualMode: string | null = null;
+        try {
+          actualMode = await roomsApi.getModeByCode(code);
+        } catch (lookupErr) {
+          console.error("[Party] getModeByCode failed:", lookupErr instanceof Error ? lookupErr.message : lookupErr);
+        }
+        switch (actualMode) {
+          case "couple":
+            showAlert("", t.party.wrongModeCoupleMsg);
+            router.push({ pathname: "/(tabs)/play/couple", params: { prefillCode: code } });
+            break;
+          case "whosaidit":
+            router.push({ pathname: "/(tabs)/play/whosaidit", params: { prefillCode: code } });
+            break;
+          case "impostor":
+            router.push({ pathname: "/(tabs)/play/impostor", params: { prefillCode: code } });
+            break;
+          case "guessme":
+            router.push({ pathname: "/(tabs)/play/guessme", params: { prefillCode: code } });
+            break;
+          default:
+            // Lookup failed, or the code matched no active room at all
+            // (e.g. it expired between the join attempt and this lookup) —
+            // no mode to route to, so just say so instead of guessing.
+            showAlert("", t.party.wrongModeUnknownMsg);
+        }
         return;
       }
       console.error("[Party] handleJoin failed:", err instanceof Error ? err.message : err);
@@ -1114,27 +1136,18 @@ export default function PartyScreen() {
     }
   };
 
-  // ── Style + answer ─────────────────────────────────────────────
-  const handleStyleSelect = (s: Style) => {
-    safeImpact(Haptics.ImpactFeedbackStyle.Light);
-    setStyle(s);
-    setPhase("answering");
-    startTimer();
-  };
-
   const submitAnswer = async (timedOut = false) => {
     if (!timedOut) { safeImpact(Haptics.ImpactFeedbackStyle.Medium); playSound("submit"); }
     stopTimer();
     const currentRoom = useRoomStore.getState().room;
     const text = timedOut || !input.trim() ? t.common.noAnswer : input.trim();
-    const chosenStyle = style ?? "honest";
 
     if (currentRoom?.question_id) {
       try {
         const real = await answersApi.submit({
           question_id: currentRoom.question_id,
           text,
-          style: chosenStyle,
+          style: null,
           language: lang.toLowerCase() as Enums<"language_code">,
           room_id: currentRoom.id,
           guest_name: currentUser ? undefined : guestName.trim() || undefined,
@@ -1144,7 +1157,7 @@ export default function PartyScreen() {
           addAnswerToHistory({
             question: questionText,
             answer: text,
-            style: chosenStyle,
+            style: null,
             xp: 10,
             date: new Date().toISOString(),
             won: false,
@@ -1198,14 +1211,11 @@ export default function PartyScreen() {
       // Realtime onRoomUpdate still drives round_number/phase for every
       // client, but the winner/tie *decision* comes only from this
       // response — never recomputed from local vote counts, which is what
-      // let host and non-host clients disagree in the first place.
-      //
-      // A tie holds the room at the same round_number ('tie_pending'), so
-      // there's no later round-number-change echo for this ref to
-      // suppress — leave it false so the *actual* resolution (Continue or
-      // a Sudden Death blitz winner), which does change round_number,
-      // isn't mistaken for an echo of this tie detection and skipped.
-      hostAppliedRoundEndRef.current = !result.is_tie;
+      // let host and non-host clients disagree in the first place. A tie
+      // is resolved (and round_number advanced) in this same close_round
+      // call, so suppress the round-change effect's own re-derivation of
+      // this round exactly like a normal, non-tie close.
+      hostAppliedRoundEndRef.current = true;
       await applyRoundEnd(
         new Set((result.winners ?? []).map((w: { id: string }) => w.id)),
         !!result.is_tie
@@ -1227,7 +1237,13 @@ export default function PartyScreen() {
   // round-advance effect below). round_number/question_id already moved
   // server-side when close_round ran; this only resets local round UI
   // state.
-  const applyNewRound = () => {
+  //
+  // `timerDeadline` is passed only by handleNewRound (the host's own tap)
+  // — see startTimer's comment for why reading room.round_advanced_at at
+  // that instant would be stale. The round_advanced_at-reactive effect
+  // below calls this with no argument, since by the time it fires
+  // room.round_advanced_at already IS the fresh value.
+  const applyNewRound = (timerDeadline?: number) => {
     stopReveal();
     setRevealStage("done");
     resetRound();
@@ -1237,10 +1253,9 @@ export default function PartyScreen() {
     // "the question currently being played" (see activeQuestionIdRef).
     activeQuestionIdRef.current = useRoomStore.getState().room?.question_id ?? null;
     setRoundResult(null);
-    setStyle(null);
     setInput("");
-    setWasSuddenDeath(false);
-    setPhase("style");
+    setPhase("answering");
+    startTimer(timerDeadline);
   };
 
   // Signals every other client to leave the scoreboard for the next round
@@ -1272,34 +1287,14 @@ export default function PartyScreen() {
   };
 
   // ── Host only: starts the next round for everyone at once ──────────
-  // If the round is still an unresolved tie ('tie_pending' — the host
-  // hasn't picked Sudden Death — or 'sudden_death' itself, if nobody
-  // submitted in time and the host is falling back), tapping "Continue"
-  // first has to resolve it server-side (award the flat tie XP, advance
-  // round_number) before there's anything to locally move on to.
   const handleNewRound = async () => {
     if (!isHost || busy) return;
-    const currentRoom = useRoomStore.getState().room;
-    if (currentRoom && (currentRoom.phase === "tie_pending" || currentRoom.phase === "sudden_death")) {
-      setBusy(true);
-      try {
-        // Suppress the round-change effect's own re-derivation once the
-        // realtime echo of this resolution lands — this call already
-        // moves the UI on directly below, same reasoning as
-        // handleNextRound's use of the same ref for a normal round end.
-        hostAppliedRoundEndRef.current = true;
-        const result = await roomsApi.resolveTie(currentRoom.id, hostToken ?? undefined);
-        if (result.room) useRoomStore.getState().setRoom(result.room);
-      } catch {
-        // Best-effort — leave the room at tie_pending/sudden_death; the
-        // host can just tap "Continue" again.
-        hostAppliedRoundEndRef.current = false;
-        setBusy(false);
-        return;
-      }
-      setBusy(false);
-    }
-    applyNewRound();
+    // signalRoundAdvance's DB write (round_advanced_at = now()) hasn't
+    // happened yet at this point — applyNewRound's default deadline would
+    // read the PREVIOUS round's stale room.round_advanced_at. Date.now()
+    // here is what the server is about to stamp anyway (this client IS
+    // the one causing that write), just without waiting on the round trip.
+    applyNewRound(Date.now() + ANSWER_TIME * 1000);
     signalRoundAdvance();
   };
 
@@ -1312,7 +1307,7 @@ export default function PartyScreen() {
   // 409 at all means a race (e.g. a double-tap before the first response
   // lands) — best-effort like every other host action here, no error UI.
   // Applies the returned room directly for instant feedback rather than
-  // waiting on the realtime echo, same as handleNewRound's resolveTie call.
+  // waiting on the realtime echo.
   const handleSkipQuestion = async () => {
     if (!isHost || !room || busy) return;
     setBusy(true);
@@ -1326,56 +1321,11 @@ export default function PartyScreen() {
     }
   };
 
-  // ── Host only: starts the 15s Sudden Death blitz on the same question ──
-  const handleStartSuddenDeath = async () => {
-    if (!isHost || !room || busy) return;
-    setBusy(true);
-    try {
-      await roomsApi.startSuddenDeath(room.id);
-      // Every client (host included) picks up phase='sudden_death' via the
-      // realtime `rooms` UPDATE subscription — no local state to set here.
-    } catch {
-      // Best-effort — the room stays at tie_pending; host can retry.
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  // ── Tied player only: submits a blitz answer and races to claim it ──
-  const handleSubmitSuddenDeath = async () => {
-    if (!room || suddenDeathBusy) return;
-    const iAmEligible = roundResult?.winners.some((w) => w.isMine) ?? false;
-    if (!iAmEligible) return;
-    setSuddenDeathBusy(true);
-    try {
-      const real = await answersApi.submit({
-        question_id: room.question_id!,
-        text: blitzInput.trim() || t.common.noAnswer,
-        style: style ?? "honest",
-        language: lang.toLowerCase() as Enums<"language_code">,
-        room_id: room.id,
-        guest_name: currentUser ? undefined : guestName.trim() || undefined,
-      });
-      await roomsApi.submitSuddenDeath(room.id, real.id);
-      // Win or lose the race, the room's phase/round_number transition
-      // (realtime `rooms` UPDATE) is what drives every client — including
-      // this one — to the resolved reveal via the round-change effect
-      // above. Nothing else to do here on success.
-    } catch {
-      // Lost the race (already_closed) or the window closed — best-effort;
-      // the realtime transition away from 'sudden_death' resolves this
-      // client the same way every non-winning client resolves it.
-    } finally {
-      setBlitzInput("");
-      setSuddenDeathBusy(false);
-    }
-  };
-
   const handleLeave = () => {
     // Host leaving ends the room for everyone, not just this client — see
     // room-actions/index.ts's end_room. Every host-only action (advancing
-    // a round, resolving a tie, sudden death's fallback, skipping a
-    // question) already made the room unusable for whoever's left the
+    // a round, skipping a question) already made the room unusable for
+    // whoever's left the
     // moment the host walked away; this just makes that visible to them
     // instead of leaving them waiting on a room nothing can ever move
     // again. Fire-and-forget: this client's own screen leaves immediately
@@ -1398,7 +1348,6 @@ export default function PartyScreen() {
     setPhase("entry");
     setSelectedRoomMode(null);
     setJoinInput("");
-    setStyle(null);
     setInput("");
     progressAnim.setValue(1);
   };
@@ -1428,18 +1377,6 @@ export default function PartyScreen() {
   // for a straggler who never votes.
   const roundVoteCount = answers.reduce((sum, a) => sum + (a.vote_count ?? 0), 0);
   const canControlRound = isHost && room?.phase === "playing" && phase === "voting" && roundVoteCount > 0;
-  // Duel's guest-hosted rooms are gone (see PARTY_ROOM_MODES/
-  // handleSelectRoomMode) — isHost now always implies a real, logged-in
-  // user, so this is permanently false. Left in place rather than deleted:
-  // a guest host's session token only ever covered start_game/close_round/
-  // resolve_tie_continue (see room-actions/index.ts), never Sudden Death,
-  // so this still correctly hides the button for the one case it could
-  // ever apply to (a still-open historical Duel room from before this
-  // change) instead of letting a stale client hit a silent 401 —
-  // handleStartSuddenDeath fails best-effort/silent on error, which would
-  // otherwise look exactly like the "nothing happens" Alert.alert bug this
-  // same file already had.
-  const isGuestHost = isHost && !currentUser;
   const maxRoundVotes = roundResult?.winners[0]?.votes || 1;
   // The player's own winning entry this round, if any — feeds both the
   // per-card "Teilen" button and the off-screen ShareCard below.
@@ -1549,10 +1486,11 @@ export default function PartyScreen() {
                     them instead of 3.
                     2-column grid — flexRow(isRtl) on the grid container
                     mirrors column order in RTL the same way every other
-                    multi-column row in this screen does (see styleGrid).
-                    Each card gets its own dedicated entryModeCard* styles
-                    (distinct from step 2's shared modeCard* styles below) so
-                    restyling this step never touches the category picker. */}
+                    multi-column row in this screen does (see modeGrid
+                    below). Each card gets its own dedicated entryModeCard*
+                    styles (distinct from step 2's shared modeCard* styles
+                    below) so restyling this step never touches the
+                    category picker. */}
                 <View style={[styles.modeGrid, flexRow(isRtl)]}>
                   {PARTY_ROOM_MODES.map((m) => {
                     const copy = t.party.roomModes[m.id];
@@ -1933,9 +1871,9 @@ export default function PartyScreen() {
           )}
 
           {/* ════════════════════════════════════════════════
-              PHASE: STYLE / ANSWERING — shared question card
+              PHASE: ANSWERING — shared question card
           ════════════════════════════════════════════════ */}
-          {(phase === "style" || phase === "answering" || phase === "voting") && (
+          {(phase === "answering" || phase === "voting") && (
             <View style={styles.questionCard}>
               <View style={styles.accentBar} />
               <Text style={[styles.qLabel, isRtl && styles.rtl]}>{t.party.partyRound}</Text>
@@ -1949,9 +1887,9 @@ export default function PartyScreen() {
             </View>
           )}
 
-          {/* Skip (host only) — style/answering only, hidden (not just
+          {/* Skip (host only) — answering only, hidden (not just
               disabled) once this round's one skip is used. */}
-          {isHost && (phase === "style" || phase === "answering") && room?.question_skipped_round !== room?.round_number && (
+          {isHost && phase === "answering" && room?.question_skipped_round !== room?.round_number && (
             <TouchableOpacity
               style={styles.skipQuestionBtn}
               onPress={handleSkipQuestion}
@@ -1962,27 +1900,6 @@ export default function PartyScreen() {
             </TouchableOpacity>
           )}
 
-          {phase === "style" && (
-            <View>
-              <Text style={[styles.sectionLabel, isRtl && styles.rtl]}>{t.common.chooseStyle}</Text>
-              <View style={styles.styleGrid}>
-                {STYLE_META.map(({ key, emoji, color }) => (
-                  <TouchableOpacity key={key}
-                    style={[styles.styleCard, { borderColor: color + "55" }]}
-                    onPress={() => handleStyleSelect(key)} activeOpacity={0.75}>
-                    <View style={[styles.styleIconWrap, { backgroundColor: color + "22" }]}>
-                      <Text style={styles.styleIcon}>{emoji}</Text>
-                    </View>
-                    <Text style={[styles.styleCardLabel, { color: Colors.text }]}>{t.common.styles[key]}</Text>
-                  </TouchableOpacity>
-                ))}
-              </View>
-            </View>
-          )}
-
-          {/* ════════════════════════════════════════════════
-              PHASE: ANSWERING
-          ════════════════════════════════════════════════ */}
           {phase === "answering" && (
             <View>
               {/* Timer — local pacing only, not synced across players */}
@@ -1995,16 +1912,6 @@ export default function PartyScreen() {
                 </View>
                 <Text style={[styles.timerNum, { color: timerColor }]}>{timeLeft}s</Text>
               </View>
-
-              {style && (() => {
-                const m = STYLE_META.find((s) => s.key === style)!;
-                return (
-                  <View style={[styles.activeBadge, { borderColor: m.color, backgroundColor: m.color + "18" }]}>
-                    <Text style={styles.activeBadgeEmoji}>{m.emoji}</Text>
-                    <Text style={[styles.activeBadgeTxt, { color: m.color }]}>{t.common.styles[style]}</Text>
-                  </View>
-                );
-              })()}
 
               <View style={styles.inputWrap}>
                 <TextInput
@@ -2212,11 +2119,6 @@ export default function PartyScreen() {
                         <Text style={styles.winnerLabel}>
                           {roundResult.isTie ? "🤝" : "🏆"} {w.isMine ? t.common.ownTag : (w.name ?? t.party.playerLabel(i + 1))}
                         </Text>
-                        {!roundResult.isTie && wasSuddenDeath && (
-                          <Text style={styles.suddenDeathWinnerTag}>
-                            {t.party.suddenDeathWinner(w.isMine ? t.common.ownTag : (w.name ?? t.party.playerLabel(i + 1)))}
-                          </Text>
-                        )}
                         <Text style={styles.winnerTxt}>{w.text}</Text>
                         <View style={[styles.winnerVotesRow, flexRow(isRtl)]}>
                           <Text style={styles.winnerVotes}>❤️ {w.votes}</Text>
@@ -2369,16 +2271,6 @@ export default function PartyScreen() {
                       </TouchableOpacity>
                     ) : isHost ? (
                       <Animated.View style={{ transform: [{ scale: newRoundBtnAnim }], opacity: newRoundBtnAnim, gap: Spacing.sm }}>
-                        {roundResult?.isTie && room?.phase === "tie_pending" && !isGuestHost && (
-                          <TouchableOpacity
-                            style={styles.suddenDeathBtn}
-                            onPress={handleStartSuddenDeath}
-                            disabled={busy}
-                            activeOpacity={0.85}
-                          >
-                            <Text style={styles.suddenDeathBtnTxt}>{t.party.suddenDeathBtn}</Text>
-                          </TouchableOpacity>
-                        )}
                         <TouchableOpacity style={styles.newRoundBtn} onPress={handleNewRound} disabled={busy} activeOpacity={0.85}>
                           <Text style={styles.newRoundTxt}>👑 {t.party.continueBtn}</Text>
                         </TouchableOpacity>
@@ -2430,75 +2322,6 @@ export default function PartyScreen() {
               ]}
             />
           ))}
-        </View>
-      )}
-
-      {/* ── Sudden Death: full-screen red pulse + countdown + blitz input ── */}
-      {room?.phase === "sudden_death" && (
-        <View style={styles.suddenDeathOverlay} pointerEvents="box-none">
-          <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFillObject, styles.suddenDeathPulse, { opacity: suddenDeathFlickerAnim }]} />
-
-          {/* This overlay is position:absolute + zIndex:60 with a near-opaque
-              background — it visually paints over the header's own "✕"
-              (handleLeave), which is still technically underneath and still
-              gets touches (the overlay's own pointerEvents is "box-none"),
-              but nobody can SEE it's there. A tied player who isn't the
-              host and doesn't want to type had no visible way out at all.
-              This is a real, separate close button, always shown regardless
-              of host/eligibility. */}
-          <TouchableOpacity
-            style={styles.suddenDeathCloseBtn}
-            onPress={handleLeave}
-            activeOpacity={0.7}
-            accessibilityLabel={t.party.leaveLabel}
-          >
-            <Text style={styles.suddenDeathCloseTxt}>✕</Text>
-          </TouchableOpacity>
-
-          <View style={styles.suddenDeathContent} pointerEvents="box-none">
-            <Text style={styles.suddenDeathTitle}>{t.party.suddenDeathTitle}</Text>
-            {/* Sudden Death replays the SAME question as the tied round
-                (see handleSubmitSuddenDeath's room.question_id!) — questionText
-                is already correct here, just never rendered before. */}
-            <Text style={[styles.suddenDeathQuestion, isRtl && styles.rtl]}>{questionText}</Text>
-            <Text style={styles.suddenDeathCountdown}>{suddenDeathSecondsLeft}</Text>
-            <Text style={[styles.suddenDeathHint, isRtl && styles.rtl]}>{t.party.suddenDeathHint}</Text>
-
-            {/* sudden_death is one of the actions the room-actions auth gate
-                requires a real account for (see index.ts) — a guest's
-                submitSuddenDeath call 401s regardless of eligibility, so
-                don't show an input that can never actually win. */}
-            {roundResult?.winners.some((w) => w.isMine) && !!currentUser && (
-              <View style={styles.suddenDeathInputWrap}>
-                <TextInput
-                  style={[styles.suddenDeathInput, isRtl && styles.rtl]}
-                  placeholder={t.party.placeholder}
-                  placeholderTextColor="rgba(255,255,255,0.55)"
-                  value={blitzInput}
-                  onChangeText={(text) => setBlitzInput(text.slice(0, 80))}
-                  maxLength={80}
-                  editable={!suddenDeathBusy}
-                  autoFocus
-                />
-                <TouchableOpacity
-                  style={[styles.suddenDeathSubmitBtn, suddenDeathBusy && styles.suddenDeathSubmitBtnOff]}
-                  onPress={handleSubmitSuddenDeath}
-                  disabled={suddenDeathBusy}
-                  activeOpacity={0.85}
-                >
-                  {suddenDeathBusy
-                    ? <ActivityIndicator size="small" color="#fff" />
-                    : <Text style={styles.suddenDeathSubmitTxt}>{t.party.submit}</Text>}
-                </TouchableOpacity>
-              </View>
-            )}
-
-            {isHost && (
-              <TouchableOpacity style={styles.suddenDeathFallbackBtn} onPress={handleNewRound} disabled={busy} activeOpacity={0.8}>
-                <Text style={styles.suddenDeathFallbackTxt}>{t.party.continueBtn}</Text>
-              </TouchableOpacity>
-            )}
-          </View>
         </View>
       )}
 
@@ -2579,8 +2402,8 @@ const styles = StyleSheet.create({
   entryBelowHero: { marginTop: Spacing.lg },
 
   // 2-column grid — flexRow(isRtl) on this container (see the JSX above)
-  // mirrors column order in RTL; wrap+gap lays cards out in pairs same as
-  // styleGrid below. Each card is ~47.5% wide so two plus the gap fit one row.
+  // mirrors column order in RTL; wrap+gap lays cards out in pairs. Each
+  // card is ~47.5% wide so two plus the gap fit one row.
   // Shared by both step 1 and step 2 — purely structural (just sizes the
   // wrap), no visual styling tied to either step's card redesign.
   modeGrid:         { flexWrap: "wrap", gap: Spacing.sm, marginBottom: Spacing.md },
@@ -2696,20 +2519,10 @@ const styles = StyleSheet.create({
   qLabel:       { ...Typography.label, color: Colors.accent, textTransform: "uppercase", letterSpacing: 1.5, marginBottom: Spacing.sm, marginTop: 2 },
   qText:        { fontSize: 20, fontWeight: "700", color: Colors.text, lineHeight: 28 },
 
-  styleGrid:     { flexDirection: "row", flexWrap: "wrap", gap: 8, marginBottom: Spacing.md },
-  styleCard:     { width: "47.5%", backgroundColor: Colors.surface, borderRadius: BorderRadius.lg, paddingVertical: 12, paddingHorizontal: 12, alignItems: "center", borderWidth: 1, borderColor: Colors.border, gap: 4 },
-  styleIconWrap: { width: 36, height: 36, borderRadius: BorderRadius.full, justifyContent: "center", alignItems: "center" },
-  styleIcon:     { fontSize: 20 },
-  styleCardLabel:{ ...Typography.body, fontWeight: "700" },
-
   timerRow:   { flexDirection: "row", alignItems: "center", gap: Spacing.sm, marginBottom: Spacing.md },
   timerTrack: { flex: 1, height: 10, backgroundColor: Colors.border, borderRadius: BorderRadius.full, overflow: "hidden" },
   timerFill:  { height: "100%", borderRadius: BorderRadius.full },
   timerNum:   { fontSize: 16, fontWeight: "900", minWidth: 36, textAlign: "right" },
-
-  activeBadge:      { flexDirection: "row", alignItems: "center", gap: 8, borderRadius: BorderRadius.full, paddingHorizontal: 14, paddingVertical: 6, borderWidth: 1, marginBottom: Spacing.md, alignSelf: "flex-start" },
-  activeBadgeEmoji: { fontSize: 16 },
-  activeBadgeTxt:   { ...Typography.body, fontWeight: "600" },
 
   inputWrap:    { backgroundColor: Colors.surface, borderRadius: BorderRadius.lg, borderWidth: 1, borderColor: Colors.border, padding: Spacing.md, marginBottom: Spacing.sm },
   input:        { ...Typography.body, color: Colors.text, minHeight: 80, textAlignVertical: "top" },
@@ -2748,7 +2561,6 @@ const styles = StyleSheet.create({
     shadowOpacity: 0.6, shadowRadius: 16, elevation: 10,
   },
   winnerLabel:  { ...Typography.label, color: Colors.amber, textTransform: "uppercase", letterSpacing: 1 },
-  suddenDeathWinnerTag: { ...Typography.caption, color: Colors.red, fontWeight: "800", marginTop: 2 },
   winnerTxt:    { fontSize: 17, fontWeight: "700", color: Colors.text, lineHeight: 24 },
   winnerVotesRow: { alignItems: "center", gap: Spacing.sm },
   winnerVotes:  { ...Typography.caption, color: Colors.amber, fontWeight: "700" },
@@ -2803,39 +2615,6 @@ const styles = StyleSheet.create({
   goldFlash: { ...StyleSheet.absoluteFillObject, backgroundColor: Colors.amber },
   confettiPiece: { position: "absolute", top: 0, width: 10, height: 14, borderRadius: 2 },
 
-  suddenDeathOverlay: {
-    ...StyleSheet.absoluteFillObject, backgroundColor: "rgba(10,0,0,0.9)",
-    justifyContent: "center", alignItems: "center", zIndex: 60,
-  },
-  suddenDeathPulse: { backgroundColor: Colors.red },
-  // Always visible regardless of RTL — a corner close button, same
-  // physical position either way, same idiom as most modal ✕ buttons.
-  suddenDeathCloseBtn: {
-    position: "absolute", top: 16, right: 16, zIndex: 61,
-    backgroundColor: "rgba(255,255,255,0.15)",
-    borderRadius: BorderRadius.full,
-    width: 36, height: 36,
-    justifyContent: "center", alignItems: "center",
-    borderWidth: 1, borderColor: "rgba(255,255,255,0.3)",
-  },
-  suddenDeathCloseTxt: { fontSize: 18, fontWeight: "800", color: "#fff" },
-  suddenDeathContent: { alignItems: "center", paddingHorizontal: Spacing.xl, gap: Spacing.sm, width: "100%" },
-  suddenDeathTitle: { fontSize: 26, fontWeight: "900", color: "#fff", letterSpacing: 2 },
-  suddenDeathQuestion: { ...Typography.body, color: "#fff", fontWeight: "600", textAlign: "center" },
-  suddenDeathCountdown: { fontSize: 110, fontWeight: "900", color: "#fff", lineHeight: 118 },
-  suddenDeathHint: { ...Typography.body, color: "rgba(255,255,255,0.85)", fontWeight: "700", marginBottom: Spacing.md },
-  suddenDeathInputWrap: { width: "100%", gap: Spacing.sm },
-  suddenDeathInput: {
-    ...Typography.body, color: "#fff", backgroundColor: "rgba(255,255,255,0.12)",
-    borderRadius: BorderRadius.lg, borderWidth: 1, borderColor: "rgba(255,255,255,0.35)",
-    paddingHorizontal: Spacing.md, paddingVertical: 14,
-  },
-  suddenDeathSubmitBtn: { backgroundColor: "#fff", borderRadius: BorderRadius.lg, paddingVertical: 15, alignItems: "center" },
-  suddenDeathSubmitBtnOff: { opacity: 0.5 },
-  suddenDeathSubmitTxt: { ...Typography.button, color: Colors.red, fontSize: 16 },
-  suddenDeathFallbackBtn: { marginTop: Spacing.lg, paddingVertical: 8, paddingHorizontal: Spacing.md },
-  suddenDeathFallbackTxt: { ...Typography.caption, color: "rgba(255,255,255,0.6)", fontWeight: "600", textDecorationLine: "underline" },
-
   scoreRow:      { flexDirection: "row", alignItems: "center", gap: 10, backgroundColor: Colors.surface, borderRadius: BorderRadius.lg, padding: Spacing.md, marginBottom: Spacing.sm, borderWidth: 1, borderColor: Colors.border, overflow: "hidden" },
   scoreRowYou:   { borderColor: Colors.accent, backgroundColor: "rgba(109,40,217,0.08)" },
   scoreRowFirst: { borderColor: Colors.amber },
@@ -2862,8 +2641,6 @@ const styles = StyleSheet.create({
   scoreActions:  { marginTop: Spacing.xl, borderTopWidth: 1, borderTopColor: Colors.border, paddingTop: Spacing.lg, gap: Spacing.sm },
   newRoundBtn:   { backgroundColor: Colors.accent, borderRadius: BorderRadius.lg, paddingVertical: 16, alignItems: "center", shadowColor: Colors.accent, shadowOffset: { width: 0, height: 8 }, shadowOpacity: 0.4, shadowRadius: 16, elevation: 8 },
   newRoundTxt:   { ...Typography.button, color: "#fff", fontSize: 17 },
-  suddenDeathBtn:   { backgroundColor: Colors.red, borderRadius: BorderRadius.lg, paddingVertical: 14, alignItems: "center", shadowColor: Colors.red, shadowOffset: { width: 0, height: 6 }, shadowOpacity: 0.4, shadowRadius: 14, elevation: 6 },
-  suddenDeathBtnTxt:{ ...Typography.button, color: "#fff", fontSize: 16 },
   leaveRoomBtn:  { backgroundColor: Colors.surface, borderRadius: BorderRadius.lg, paddingVertical: 14, alignItems: "center", borderWidth: 1, borderColor: Colors.border },
   leaveRoomTxt:  { ...Typography.button, color: Colors.muted },
 
