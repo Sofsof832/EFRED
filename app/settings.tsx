@@ -17,6 +17,7 @@ import {
   StyleSheet,
   ActivityIndicator,
   Switch,
+  Linking,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
@@ -27,6 +28,7 @@ import { translations, LANGS, type Lang } from "../lib/i18n";
 import { flexRow } from "../lib/rtl";
 import { requestPermissionAndEnable, setDailyReminderEnabled } from "../lib/notifications";
 import { showAlert, confirmAlert } from "../lib/alert";
+import { PRIVACY_POLICY_URL, TERMS_OF_SERVICE_URL } from "../lib/legal";
 
 export default function SettingsScreen() {
   const insets = useSafeAreaInsets();
@@ -225,6 +227,25 @@ export default function SettingsScreen() {
           </View>
         </View>
 
+        {/* ── Legal ────────────────────────────────────────── */}
+        <View style={styles.card}>
+          <Text style={[styles.sectionTitle, isRtl && styles.rtl]}>{t.settings.legalSectionTitle}</Text>
+          <TouchableOpacity
+            style={styles.legalRow}
+            onPress={() => Linking.openURL(PRIVACY_POLICY_URL)}
+            activeOpacity={0.7}
+          >
+            <Text style={[styles.legalRowLabel, isRtl && styles.rtl]}>📄 {t.settings.privacyPolicyLabel}</Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={styles.legalRow}
+            onPress={() => Linking.openURL(TERMS_OF_SERVICE_URL)}
+            activeOpacity={0.7}
+          >
+            <Text style={[styles.legalRowLabel, isRtl && styles.rtl]}>📋 {t.settings.termsOfServiceLabel}</Text>
+          </TouchableOpacity>
+        </View>
+
         {/* ── Logout ───────────────────────────────────────── */}
         <TouchableOpacity style={styles.logoutBtn} onPress={handleLogout} activeOpacity={0.8} disabled={loggingOut}>
           {loggingOut
@@ -270,6 +291,10 @@ const styles = StyleSheet.create({
   langBtnOn: { backgroundColor: Colors.accent, borderColor: Colors.accent },
   langTxt: { ...Typography.label, color: Colors.muted, fontWeight: "700" },
   langTxtOn: { color: "#fff" },
+
+  sectionTitle: { ...Typography.caption, color: Colors.muted, fontWeight: "700", marginBottom: Spacing.xs },
+  legalRow: { alignItems: "center", paddingVertical: 10 },
+  legalRowLabel: { ...Typography.body, color: Colors.text, fontWeight: "600" },
 
   logoutBtn: { backgroundColor: Colors.redDim, borderRadius: BorderRadius.lg, paddingVertical: 14, alignItems: "center", borderWidth: 1, borderColor: Colors.red + "44", marginTop: Spacing.sm },
   logoutTxt: { ...Typography.button, color: Colors.red },

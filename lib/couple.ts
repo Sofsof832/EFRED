@@ -37,3 +37,35 @@ export function coupleCategoryForRound(roundNumber: number): string {
 export function coupleSubLevelForRound(roundNumber: number): 1 | 2 {
   return (coupleLevelIndexForRound(roundNumber) % 2) + 1 as 1 | 2;
 }
+
+// "Erstes Kapitel" (new couples) vs "Tiefe Verbindung" (long-term couples) —
+// two curated slices of the same 8-level progression above, picked on the
+// Party screen (see party.tsx's coupleModeCards) before ever creating a
+// room. Purely a choice of WHICH 4 of the 8 existing sub-levels to play —
+// icebreaker/flirt (lighter, getting-to-know-you) for "new", closer/deep
+// (deeper, more vulnerable) for "deep" — not a new question pool or a new
+// game_mode. A room with no coupleMode param at all (the pre-existing
+// couple.tsx entry point) still plays all 8, unaffected by any of this.
+export type CoupleMode = "new" | "deep";
+
+export const COUPLE_MODE_LEVEL_INDEX: Record<CoupleMode, { start: number; end: number }> = {
+  new: { start: 0, end: COUPLE_LEVELS.length / 2 - 1 },
+  deep: { start: COUPLE_LEVELS.length / 2, end: COUPLE_LEVELS.length - 1 },
+};
+
+// The room-actions create_room payload for a given sub-mode — only ever
+// needs ONE of start_round/total_rounds, since the other half of the pair
+// already matches create_room's own defaults (round 1, total 24):
+//   - "new" plays rounds 1..12 — total_rounds:12 is the only override needed.
+//   - "deep" plays rounds 13..24 — start_round:13 is the only override
+//     needed (total_rounds is already 24 by default).
+// A room created with neither key (mode undefined) is byte-for-byte the
+// same create_room call couple.tsx has always sent.
+export function coupleModeCreatePayload(mode: CoupleMode | undefined): { start_round?: number; total_rounds?: number } {
+  if (!mode) return {};
+  const { start, end } = COUPLE_MODE_LEVEL_INDEX[mode];
+  const payload: { start_round?: number; total_rounds?: number } = {};
+  if (start > 0) payload.start_round = start * COUPLE_QUESTIONS_PER_LEVEL + 1;
+  if (end < COUPLE_LEVELS.length - 1) payload.total_rounds = (end + 1) * COUPLE_QUESTIONS_PER_LEVEL;
+  return payload;
+}

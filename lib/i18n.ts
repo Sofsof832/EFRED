@@ -296,7 +296,11 @@ export interface Translations {
     passwordLabel: string;
     submitLogin: string;
     submitSignup: string;
-    legalText: string;
+    legalTextBefore: string;
+    legalTextTerms: string;
+    legalTextBetween: string;
+    legalTextPrivacy: string;
+    legalTextAfter: string;
     xpHint: (rem: number, lvl: number) => string;
     streakSingular: string;
     streakPlural: string;
@@ -430,6 +434,9 @@ export interface Translations {
   settings: {
     screenTitle: string;
     languageLabel: string;
+    legalSectionTitle: string;
+    privacyPolicyLabel: string;
+    termsOfServiceLabel: string;
   };
   ranks: {
     titles: [string, string, string, string, string];
@@ -498,10 +505,24 @@ export interface Translations {
     // Pill badge on the entry-phase mode card (party.tsx), matching the 3
     // room-size cards' roomModes.*.badge.
     badgeLabel: string;
+    // "Erstes Kapitel" (new couples) / "Tiefe Verbindung" (long-term
+    // couples) — the two sub-mode cards that replaced the single Paar card
+    // on the Party screen (see party.tsx's coupleModeCards). Same
+    // title/subtitle/badge shape as cardTitle/cardSubtitle/badgeLabel
+    // above, just one pair per sub-mode instead of one for the whole mode.
+    newModeCardTitle: string;
+    newModeCardSubtitle: string;
+    newModeBadgeLabel: string;
+    deepModeCardTitle: string;
+    deepModeCardSubtitle: string;
+    deepModeBadgeLabel: string;
     entryTitle: string;
     entrySub: string;
     nextLevelHint: string;
-    levelPathCaption: string;
+    // count: how many sub-levels THIS room's path covers — 8 for a plain
+    // "Zu zweit" room, 4 for "Erstes Kapitel"/"Tiefe Verbindung" (see
+    // couple.tsx's entryPreviewRange).
+    levelPathCaption: (count: number) => string;
     createRoom: string;
     youBecomeHost: string;
     orJoin: string;
@@ -802,6 +823,11 @@ export interface Translations {
     coupleModeCategory: string;
     communityCategory: string;
     inactiveBadge: string;
+    reviewedBadge: string;
+    reviewedCountLabel: (reviewed: number, total: number, pct: number) => string;
+    onlyUnreviewedFilter: string;
+    markReviewedBtn: string;
+    markReviewedFailed: string;
     loadMoreQuestions: string;
     editBtn: string;
     saveBtn: string;
@@ -1270,7 +1296,11 @@ export const translations: Record<Lang, Translations> = {
       passwordLabel:       "Passwort",
       submitLogin:         "Einloggen",
       submitSignup:        "Profil erstellen",
-      legalText:           "Mit der Registrierung stimmst du den Nutzungsbedingungen zu.",
+      legalTextBefore:     "Mit der Registrierung stimmst du unseren ",
+      legalTextTerms:      "Nutzungsbedingungen",
+      legalTextBetween:    " und der ",
+      legalTextPrivacy:    "Datenschutzerklärung",
+      legalTextAfter:      " zu.",
       xpHint:              (rem, lvl) => `Noch ${rem.toLocaleString()} XP bis Level ${lvl}`,
       streakSingular:      "Tag Streak",
       streakPlural:        "Tage Streak",
@@ -1392,8 +1422,11 @@ export const translations: Record<Lang, Translations> = {
       settingsHint:  "Kurze Sounds bei Antworten, Votes, Siegen und Levelaufstiegen.",
     },
     settings: {
-      screenTitle:   "Einstellungen",
-      languageLabel: "Sprache",
+      screenTitle:        "Einstellungen",
+      languageLabel:      "Sprache",
+      legalSectionTitle:  "Rechtliches",
+      privacyPolicyLabel: "Datenschutzerklärung",
+      termsOfServiceLabel: "Nutzungsbedingungen",
     },
     ranks: {
       titles: ["Neuling", "Denker", "Visionär", "Meister", "Legende"],
@@ -1445,10 +1478,16 @@ export const translations: Record<Lang, Translations> = {
       cardTitle:            "💜 Zu zweit",
       cardSubtitle:         "Fragen für euch beide",
       badgeLabel:           "Nur ihr zwei",
+      newModeCardTitle:     "💫 Erstes Kapitel",
+      newModeCardSubtitle:  "Leichte Fragen zum Kennenlernen",
+      newModeBadgeLabel:    "Gerade verliebt",
+      deepModeCardTitle:    "🔥 Tiefe Verbindung",
+      deepModeCardSubtitle: "Ehrliche Fragen für eingespielte Paare",
+      deepModeBadgeLabel:   "Seit Jahren zusammen",
       entryTitle:           "Zu zweit",
       entrySub:             "Für Paare · 2 Spieler",
       nextLevelHint:        "Der nächste Level…",
-      levelPathCaption:     "8 Stufen · werden Stufe für Stufe entdeckt",
+      levelPathCaption:     (count) => `${count} Stufen · werden Stufe für Stufe entdeckt`,
       createRoom:           "Raum erstellen",
       youBecomeHost:        "Teile den Code mit deinem Partner",
       orJoin:               "oder beitreten",
@@ -1725,6 +1764,11 @@ export const translations: Record<Lang, Translations> = {
       coupleModeCategory:          "Paar-Modus",
       communityCategory:           "Community",
       inactiveBadge:               "Inaktiv",
+      reviewedBadge:               "Geprüft",
+      reviewedCountLabel:          (reviewed, total, pct) => `${reviewed} von ${total} geprüft (${pct}%)`,
+      onlyUnreviewedFilter:        "Nur ungeprüfte",
+      markReviewedBtn:             "Als geprüft markieren",
+      markReviewedFailed:          "Konnte nicht als geprüft markiert werden.",
       loadMoreQuestions:           "Mehr laden",
       editBtn:                     "Bearbeiten",
       saveBtn:                     "Speichern",
@@ -2158,7 +2202,11 @@ export const translations: Record<Lang, Translations> = {
       passwordLabel:       "كلمة المرور",
       submitLogin:         "تسجيل الدخول",
       submitSignup:        "إنشاء ملف شخصي",
-      legalText:           "بالتسجيل، أنت توافق على شروط الاستخدام.",
+      legalTextBefore:     "بالتسجيل، أنت توافق على ",
+      legalTextTerms:      "شروط الاستخدام",
+      legalTextBetween:    " و",
+      legalTextPrivacy:    "سياسة الخصوصية",
+      legalTextAfter:      " الخاصة بنا.",
       xpHint:              (rem, lvl) => `${rem.toLocaleString()} نقطة خبرة حتى المستوى ${lvl}`,
       streakSingular:      "يوم متواصل",
       streakPlural:        "أيام متواصلة",
@@ -2280,8 +2328,11 @@ export const translations: Record<Lang, Translations> = {
       settingsHint:  "أصوات قصيرة عند الإجابة والتصويت والفوز والترقية للمستوى التالي.",
     },
     settings: {
-      screenTitle:   "الإعدادات",
-      languageLabel: "اللغة",
+      screenTitle:        "الإعدادات",
+      languageLabel:      "اللغة",
+      legalSectionTitle:  "الشؤون القانونية",
+      privacyPolicyLabel: "سياسة الخصوصية",
+      termsOfServiceLabel: "شروط الاستخدام",
     },
     ranks: {
       titles: ["مبتدئ", "مفكر", "صاحب رؤية", "أستاذ", "أسطورة"],
@@ -2333,10 +2384,16 @@ export const translations: Record<Lang, Translations> = {
       cardTitle:            "💜 مع بعض",
       cardSubtitle:         "أسئلة ليكم الاتنين",
       badgeLabel:           "أنتما فقط",
+      newModeCardTitle:     "💫 أول فصل",
+      newModeCardSubtitle:  "أسئلة خفيفة عشان تتعرفوا على بعض",
+      newModeBadgeLabel:    "لسه في بداية الحب",
+      deepModeCardTitle:    "🔥 ارتباط عميق",
+      deepModeCardSubtitle: "أسئلة صريحة للأزواج اللي عدّوا سنين مع بعض",
+      deepModeBadgeLabel:   "مع بعض من سنين",
       entryTitle:           "مع بعض",
       entrySub:             "للأزواج · لاعبين اتنين",
       nextLevelHint:        "المستوى الجاي…",
-      levelPathCaption:     "8 مستويات · تُكتشف مرحلة بمرحلة",
+      levelPathCaption:     (count) => `${count} مستويات · تُكتشف مرحلة بمرحلة`,
       createRoom:           "اعمل أوضة",
       youBecomeHost:        "شارك الكود مع شريكك",
       orJoin:               "أو انضم",
@@ -2613,6 +2670,11 @@ export const translations: Record<Lang, Translations> = {
       coupleModeCategory:          "وضع الزوجين",
       communityCategory:           "المجتمع",
       inactiveBadge:               "غير نشط",
+      reviewedBadge:               "تمت المراجعة",
+      reviewedCountLabel:          (reviewed, total, pct) => `${reviewed} من ${total} تمت مراجعتها (${pct}%)`,
+      onlyUnreviewedFilter:        "غير المراجعة فقط",
+      markReviewedBtn:             "تمييز كمُراجَع",
+      markReviewedFailed:          "تعذّر التمييز كمُراجَع.",
       loadMoreQuestions:           "تحميل المزيد",
       editBtn:                     "تعديل",
       saveBtn:                     "حفظ",
@@ -3046,7 +3108,11 @@ export const translations: Record<Lang, Translations> = {
       passwordLabel:       "Password",
       submitLogin:         "Log in",
       submitSignup:        "Create profile",
-      legalText:           "By signing up you agree to the Terms of Service.",
+      legalTextBefore:     "By signing up you agree to our ",
+      legalTextTerms:      "Terms of Service",
+      legalTextBetween:    " and ",
+      legalTextPrivacy:    "Privacy Policy",
+      legalTextAfter:      ".",
       xpHint:              (rem, lvl) => `${rem.toLocaleString()} XP until Level ${lvl}`,
       streakSingular:      "Day Streak",
       streakPlural:        "Day Streak",
@@ -3168,8 +3234,11 @@ export const translations: Record<Lang, Translations> = {
       settingsHint:  "Short sounds for answers, votes, wins, and level ups.",
     },
     settings: {
-      screenTitle:   "Settings",
-      languageLabel: "Language",
+      screenTitle:        "Settings",
+      languageLabel:      "Language",
+      legalSectionTitle:  "Legal",
+      privacyPolicyLabel: "Privacy Policy",
+      termsOfServiceLabel: "Terms of Service",
     },
     ranks: {
       titles: ["Newcomer", "Thinker", "Visionary", "Master", "Legend"],
@@ -3221,10 +3290,16 @@ export const translations: Record<Lang, Translations> = {
       cardTitle:            "💜 Together",
       cardSubtitle:         "Questions for you both",
       badgeLabel:           "Just you two",
+      newModeCardTitle:     "💫 First Chapter",
+      newModeCardSubtitle:  "Light questions to get to know each other",
+      newModeBadgeLabel:    "Just fell in love",
+      deepModeCardTitle:    "🔥 Deep Connection",
+      deepModeCardSubtitle: "Honest questions for couples with history",
+      deepModeBadgeLabel:   "Together for years",
       entryTitle:           "Together",
       entrySub:             "For couples · 2 players",
       nextLevelHint:        "Next level…",
-      levelPathCaption:     "8 levels · discovered one at a time",
+      levelPathCaption:     (count) => `${count} levels · discovered one at a time`,
       createRoom:           "Create room",
       youBecomeHost:        "Share the code with your partner",
       orJoin:               "or join",
@@ -3501,6 +3576,11 @@ export const translations: Record<Lang, Translations> = {
       coupleModeCategory:          "Couple Mode",
       communityCategory:           "Community",
       inactiveBadge:               "Inactive",
+      reviewedBadge:               "Reviewed",
+      reviewedCountLabel:          (reviewed, total, pct) => `${reviewed} of ${total} reviewed (${pct}%)`,
+      onlyUnreviewedFilter:        "Unreviewed only",
+      markReviewedBtn:             "Mark as reviewed",
+      markReviewedFailed:          "Could not mark as reviewed.",
       loadMoreQuestions:           "Load more",
       editBtn:                     "Edit",
       saveBtn:                     "Save",

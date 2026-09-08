@@ -110,14 +110,18 @@ const PARTY_ROOM_MODES: PartyRoomMode[] = [
   { id: "group", icon: "👥", maxPlayers: 8,   color: PartyModeColors.group.fill },
   { id: "big",   icon: "🎉", maxPlayers: 100, color: PartyModeColors.big.fill },
 ];
-// Couple's own entry-phase card — an emoji pair distinct from
-// PARTY_ROOM_MODES since couple mode isn't a room-size pick (it's a
-// straight navigation to app/(tabs)/play/couple.tsx, see the card below).
-// Its color (PartyModeColors.couple) is deliberately local to this
+// Couple mode's two entry-phase cards — "Erstes Kapitel" (new couples) and
+// "Tiefe Verbindung" (long-term couples), side by side in place of the
+// single "Zu zweit" card this used to be. Distinct from PARTY_ROOM_MODES
+// since couple mode isn't a room-size pick (each is a straight navigation
+// to app/(tabs)/play/couple.tsx with a ?coupleMode= param — see the cards
+// below and lib/couple.ts's CoupleMode). Their colors
+// (PartyModeColors.coupleNew/coupleDeep) are deliberately local to this
 // screen's card grid rather than reusing constants/design.ts's
 // CoupleColors, which couple.tsx's own screen still owns and uses
 // unchanged for its own in-game gradient.
-const COUPLE_EMOJI = "💜"; // matches the emoji already embedded in t.couple.cardTitle
+const COUPLE_NEW_EMOJI = "💫"; // matches t.couple.newModeCardTitle's leading emoji
+const COUPLE_DEEP_EMOJI = "🔥"; // matches t.couple.deepModeCardTitle's leading emoji
 
 // "Wer hat das gesagt?" — social-deduction Party variant, own screen
 // (app/(tabs)/play/whosaidit.tsx), same navigation-card pattern as Couple
@@ -1477,13 +1481,12 @@ export default function PartyScreen() {
                     creates the room from there); both require login (see
                     handleSelectRoomMode) — there used to be a 3rd, "duel"
                     (2er), creatable without an account, removed as
-                    redundant with 2-8er. Paar-Modus is a straight
-                    navigation to its own screen, unchanged — couple.tsx owns
-                    its whole room-creation flow independently, this is just
-                    another card alongside the room-size ones, given its own
-                    full-width row (modeCardWrapFull) so it doesn't share a
-                    line with 2-8er/Big Party now that there are only 2 of
-                    them instead of 3.
+                    redundant with 2-8er. The two Couple sub-mode cards
+                    ("Erstes Kapitel"/"Tiefe Verbindung") below are each a
+                    straight navigation to couple.tsx (own ?coupleMode=
+                    param) — couple.tsx owns its whole room-creation flow
+                    independently, these are just two more cards alongside
+                    the room-size ones.
                     2-column grid — flexRow(isRtl) on the grid container
                     mirrors column order in RTL the same way every other
                     multi-column row in this screen does (see modeGrid
@@ -1525,39 +1528,56 @@ export default function PartyScreen() {
                     );
                   })}
 
-                  {/* Couple mode — a private 2-person room, same
-                      infrastructure as Party (mode='couple'), its own
-                      screen. t.couple.cardTitle already carries its own
-                      leading emoji (see lib/i18n.ts), unlike the room-size
-                      cards above, so this card has no separate small icon —
-                      only the decorative background flourish, using the
-                      same emoji (COUPLE_EMOJI) for visual consistency.
-                      Full-width (modeCardWrapFull) — with 2-8er/Big Party
-                      exactly filling the row above it (2 cards x 47.5% +
-                      gap), a half-width Paar card would sit alone in a row
-                      shared with nothing, wasting half the width; full-width
-                      reads as a clean single-card row instead and puts it
-                      right below the room-size pair, ahead of whosaidit/
-                      impostor/guessme further down. */}
+                  {/* Couple mode — two sub-mode cards side by side in
+                      place of the old single "Zu zweit" card, each a
+                      straight navigation to app/(tabs)/play/couple.tsx with
+                      its own ?coupleMode= param (see lib/couple.ts's
+                      CoupleMode/coupleModeCreatePayload). Both use the
+                      shared half-width modeCardWrap (like group/big above)
+                      so the pair fills a row exactly the same way. */}
                   <TouchableOpacity
-                    onPress={() => router.push("/(tabs)/play/couple")}
+                    onPress={() => router.push({ pathname: "/(tabs)/play/couple", params: { coupleMode: "new" } })}
                     activeOpacity={0.85}
-                    style={[styles.modeCardWrap, styles.modeCardWrapFull]}
+                    style={styles.modeCardWrap}
                   >
-                    <View style={[styles.entryModeCardShadow, { backgroundColor: PartyModeColors.couple.shadow }]}>
-                      <View style={[styles.entryModeCard, { backgroundColor: PartyModeColors.couple.fill }]}>
+                    <View style={[styles.entryModeCardShadow, { backgroundColor: PartyModeColors.coupleNew.shadow }]}>
+                      <View style={[styles.entryModeCard, { backgroundColor: PartyModeColors.coupleNew.fill }]}>
                         <Text
                           style={[styles.entryModeCardEmojiBg, isRtl ? { left: -10 } : { right: -10 }]}
                           numberOfLines={1}
                         >
-                          {COUPLE_EMOJI}
+                          {COUPLE_NEW_EMOJI}
                         </Text>
                         <View>
-                          <Text style={[styles.entryModeCardTitle, { color: PartyModeColors.couple.text }, isRtl && styles.rtl]} numberOfLines={1}>{t.couple.cardTitle}</Text>
-                          <Text style={[styles.entryModeCardSub, { color: PartyModeColors.couple.text }, isRtl && styles.rtl]} numberOfLines={2}>{t.couple.cardSubtitle}</Text>
+                          <Text style={[styles.entryModeCardTitle, { color: PartyModeColors.coupleNew.text }, isRtl && styles.rtl]} numberOfLines={1}>{t.couple.newModeCardTitle}</Text>
+                          <Text style={[styles.entryModeCardSub, { color: PartyModeColors.coupleNew.text }, isRtl && styles.rtl]} numberOfLines={2}>{t.couple.newModeCardSubtitle}</Text>
                         </View>
                         <View style={[styles.entryModeCardBadge, { alignSelf: isRtl ? "flex-end" : "flex-start" }]}>
-                          <Text style={[styles.entryModeCardBadgeTxt, { color: PartyModeColors.couple.text }]}>{t.couple.badgeLabel}</Text>
+                          <Text style={[styles.entryModeCardBadgeTxt, { color: PartyModeColors.coupleNew.text }]}>{t.couple.newModeBadgeLabel}</Text>
+                        </View>
+                      </View>
+                    </View>
+                  </TouchableOpacity>
+
+                  <TouchableOpacity
+                    onPress={() => router.push({ pathname: "/(tabs)/play/couple", params: { coupleMode: "deep" } })}
+                    activeOpacity={0.85}
+                    style={styles.modeCardWrap}
+                  >
+                    <View style={[styles.entryModeCardShadow, { backgroundColor: PartyModeColors.coupleDeep.shadow }]}>
+                      <View style={[styles.entryModeCard, { backgroundColor: PartyModeColors.coupleDeep.fill }]}>
+                        <Text
+                          style={[styles.entryModeCardEmojiBg, isRtl ? { left: -10 } : { right: -10 }]}
+                          numberOfLines={1}
+                        >
+                          {COUPLE_DEEP_EMOJI}
+                        </Text>
+                        <View>
+                          <Text style={[styles.entryModeCardTitle, { color: PartyModeColors.coupleDeep.text }, isRtl && styles.rtl]} numberOfLines={1}>{t.couple.deepModeCardTitle}</Text>
+                          <Text style={[styles.entryModeCardSub, { color: PartyModeColors.coupleDeep.text }, isRtl && styles.rtl]} numberOfLines={2}>{t.couple.deepModeCardSubtitle}</Text>
+                        </View>
+                        <View style={[styles.entryModeCardBadge, { alignSelf: isRtl ? "flex-end" : "flex-start" }]}>
+                          <Text style={[styles.entryModeCardBadgeTxt, { color: PartyModeColors.coupleDeep.text }]}>{t.couple.deepModeBadgeLabel}</Text>
                         </View>
                       </View>
                     </View>
@@ -2408,9 +2428,6 @@ const styles = StyleSheet.create({
   // wrap), no visual styling tied to either step's card redesign.
   modeGrid:         { flexWrap: "wrap", gap: Spacing.sm, marginBottom: Spacing.md },
   modeCardWrap:     { width: "47.5%" },
-  // Breaks a card out of the 2-per-row flow onto its own full-width row —
-  // used by the Paar card below the 2-8er/Big Party pair (see its comment).
-  modeCardWrapFull: { width: "100%" },
 
   // Step 1 + step 2 mode/category cards — card-game "hard bottom shadow"
   // treatment: entryModeCardShadow is the outer wrapper, painted in a

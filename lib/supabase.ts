@@ -1773,6 +1773,9 @@ export const admin = {
   // server-side same as `category`; "all"/undefined means no filter, every
   // other value (a real question_type enum label) is matched exactly. Both
   // filters can be combined (e.g. "confession" questions in "science").
+  // `onlyUnreviewed` — see supabase/sql/question_review_flag.sql's
+  // is_reviewed column — backs the "Nur ungeprüfte" filter chip; combines
+  // with every other filter above.
   listQuestions: async (opts: {
     search?: string;
     category?: string;
@@ -1780,8 +1783,9 @@ export const admin = {
     sort?: "category" | "updated_at" | "created_at";
     offset?: number;
     limit?: number;
+    onlyUnreviewed?: boolean;
   } = {}) => {
-    const { search, category, question_type, sort = "category", offset = 0, limit = 100 } = opts;
+    const { search, category, question_type, sort = "category", offset = 0, limit = 100, onlyUnreviewed } = opts;
     // `as any` — question_type only exists on the generated Database type
     // once supabase/sql/question_types.sql has been run and
     // lib/database.types.ts regenerated (same transitional situation as
@@ -1789,7 +1793,7 @@ export const admin = {
     // applies to getQuestionByNumber/getDailyQuestions/updateQuestion below.
     let q = (supabase as any)
       .from("questions")
-      .select("id, text_de, text_ar, text_en, category, tier, question_type, is_active, updated_at, display_number");
+      .select("id, text_de, text_ar, text_en, category, tier, question_type, is_active, is_reviewed, updated_at, display_number");
 
     if (sort === "updated_at") q = q.order("updated_at", { ascending: false });
     else if (sort === "created_at") q = q.order("created_at", { ascending: false });
@@ -1801,6 +1805,7 @@ export const admin = {
     if (category === "couple") q = q.like("category", "couple_%");
     else if (category && category !== "all") q = q.eq("category", category);
     if (question_type && question_type !== "all") q = q.eq("question_type", question_type);
+    if (onlyUnreviewed) q = q.eq("is_reviewed", false);
 
     const { data, error } = await q;
     if (error) throw error;
@@ -1814,11 +1819,28 @@ export const admin = {
   getQuestionByNumber: async (n: number) => {
     const { data, error } = await (supabase as any)
       .from("questions")
-      .select("id, text_de, text_ar, text_en, category, tier, question_type, is_active, updated_at, display_number")
+      .select("id, text_de, text_ar, text_en, category, tier, question_type, is_active, is_reviewed, updated_at, display_number")
       .eq("display_number", n)
       .maybeSingle();
     if (error) throw error;
     return data;
+  },
+
+  // Catalog-wide overview for the "X von Y geprüft (Z%)" line at the top
+  // of the questions section — deliberately unfiltered by search/category/
+  // type (a stable "how much of the whole catalog is reviewed" figure,
+  // not a count of whatever page is currently showing) and counts
+  // inactive rows too, same as listQuestions above. Two head:true count
+  // queries rather than fetching rows — public.questions has no row-count
+  // limit that would make this expensive.
+  getQuestionReviewStats: async (): Promise<{ total: number; reviewed: number }> => {
+    const [{ count: total, error: totalErr }, { count: reviewed, error: reviewedErr }] = await Promise.all([
+      (supabase as any).from("questions").select("*", { count: "exact", head: true }),
+      (supabase as any).from("questions").select("*", { count: "exact", head: true }).eq("is_reviewed", true),
+    ]);
+    if (totalErr) throw totalErr;
+    if (reviewedErr) throw reviewedErr;
+    return { total: total ?? 0, reviewed: reviewed ?? 0 };
   },
 
   // Soft delete (flips is_active) — a real DELETE would hit the
@@ -1826,6 +1848,15 @@ export const admin = {
   // See supabase/sql/admin_setup.sql's delete_question.
   deleteQuestion: async (questionId: string) => {
     const { error } = await supabase.rpc("delete_question", { question_id: questionId });
+    if (error) throw error;
+  },
+
+  // Manual "✅ Als geprüft markieren" — flips is_reviewed without touching
+  // any text field. See supabase/sql/question_review_flag.sql's
+  // admin_mark_reviewed. Editing a question's text also sets is_reviewed
+  // (via updateQuestion below) — this is only for the no-edit-needed case.
+  markReviewed: async (questionId: string) => {
+    const { error } = await (supabase as any).rpc("admin_mark_reviewed", { p_question_id: questionId });
     if (error) throw error;
   },
 

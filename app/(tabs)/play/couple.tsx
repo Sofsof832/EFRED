@@ -44,7 +44,14 @@ import { flexRow } from "../../../lib/rtl";
 import { Avatar } from "../../../components/Avatar";
 import { QuestionAttribution } from "../../../components/QuestionAttribution";
 import { showAlert } from "../../../lib/alert";
-import { COUPLE_LEVELS, coupleLevelIndexForRound, COUPLE_TOTAL_ROUNDS } from "../../../lib/couple";
+import {
+  COUPLE_LEVELS,
+  coupleLevelIndexForRound,
+  COUPLE_TOTAL_ROUNDS,
+  COUPLE_MODE_LEVEL_INDEX,
+  coupleModeCreatePayload,
+  type CoupleMode,
+} from "../../../lib/couple";
 
 type Phase = "entry" | "lobby" | "levelup" | "answering" | "revealing" | "ended";
 
@@ -80,12 +87,20 @@ function CoupleLevelPath({
   nextLevelHint,
   levelName,
   caption,
+  endIndex = COUPLE_LEVELS.length - 1,
 }: {
   activeIndex: number;
   isRtl: boolean;
   nextLevelHint: string;
   levelName: (i: number) => string;
   caption?: string;
+  // The last level index THIS room's path ever reaches — COUPLE_LEVELS'
+  // last index (7) for a default/no-coupleMode room, or the sub-mode's own
+  // last index (3 for "new", 7 for "deep" — see COUPLE_MODE_LEVEL_INDEX)
+  // for an "Erstes Kapitel"/"Tiefe Verbindung" room. Bounds hasNext/
+  // trailCount below so the "coming soon" node and fading trail never
+  // imply levels this room will never actually play.
+  endIndex?: number;
 }) {
   const prevActiveIndexRef = useRef(activeIndex);
   const revealAnim = useRef(new Animated.Value(1)).current;
@@ -108,8 +123,8 @@ function CoupleLevelPath({
   const revealScale = revealAnim.interpolate({ inputRange: [0, 1], outputRange: [0.7, 1] });
 
   const nextIndex = activeIndex + 1;
-  const hasNext = nextIndex < COUPLE_LEVELS.length;
-  const trailCount = Math.max(0, COUPLE_LEVELS.length - activeIndex - 2);
+  const hasNext = nextIndex <= endIndex;
+  const trailCount = Math.max(0, endIndex - activeIndex - 1);
 
   return (
     <View style={pathStyles.wrap}>
@@ -220,7 +235,12 @@ async function refetchAnswers() {
 
 export default function CoupleScreen() {
   const insets = useSafeAreaInsets();
-  const { prefillCode } = useLocalSearchParams<{ prefillCode?: string }>();
+  const { prefillCode, coupleMode: coupleModeParamRaw } = useLocalSearchParams<{ prefillCode?: string; coupleMode?: string }>();
+  // Only "new"/"deep" are ever meaningful — anything else (missing param,
+  // a stray value) falls back to undefined, which is the pre-existing
+  // "all 8 sub-levels" behavior everywhere below.
+  const coupleMode: CoupleMode | undefined =
+    coupleModeParamRaw === "new" || coupleModeParamRaw === "deep" ? coupleModeParamRaw : undefined;
   const { lang, setLang } = useLangStore();
   const t = translations[lang];
   const currentUser = useAuthStore((s) => s.user);
@@ -250,6 +270,14 @@ export default function CoupleScreen() {
   const mySubmittedAnswerId = useRef<string | null>(null);
   const lastRoundNumberRef = useRef<number | null>(null);
   const lastLevelIndexRef = useRef<number | null>(null);
+  // The room's round_number at the moment THIS client entered it (create or
+  // join) — always the room's true first round (1, or 13 for "deep"), since
+  // a couple room's phase stays 'lobby' (round_number untouched) until both
+  // partners are present. Lets the round label and level path show numbers
+  // relative to this sub-mode's own 4-level window (see roundLabel/
+  // gameEndLevelIndex below) instead of leaking the absolute 1..24 space a
+  // "new"/"deep" room is secretly carved out of.
+  const gameStartRoundRef = useRef<number | null>(null);
   const autoStartedRef = useRef(false);
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
@@ -471,6 +499,7 @@ export default function CoupleScreen() {
     setIsHost(host);
     lastRoundNumberRef.current = roomRow.round_number;
     lastLevelIndexRef.current = coupleLevelIndexForRound(roomRow.round_number);
+    gameStartRoundRef.current = roomRow.round_number;
     refetchParticipants();
 
     const channel = roomsApi.subscribeToRoom(roomRow.id, {
@@ -499,13 +528,19 @@ export default function CoupleScreen() {
     if (busy) return;
     setBusy(true);
     try {
-      // No start_round — couples always begin at level 1 now. Letting a
-      // host jump straight to a later level would defeat the point of
-      // hiding future levels for suspense (see CoupleLevelPath above).
+      // No start_round/total_rounds override for a plain "Zu zweit" room
+      // (coupleMode undefined) — couples begin at level 1 and play all 8,
+      // same as always. "Erstes Kapitel"/"Tiefe Verbindung" (see
+      // party.tsx's coupleModeCards) send exactly one override each via
+      // coupleModeCreatePayload — letting a host jump to an arbitrary
+      // later level would defeat the point of hiding future levels for
+      // suspense (see CoupleLevelPath above), but jumping to a sub-mode's
+      // own fixed starting level is the whole point of picking it.
       const roomRow = await roomsApi.create({
         tier: "standard",
         mode: "couple",
         max_players: 2,
+        ...coupleModeCreatePayload(coupleMode),
       });
       enterRoom(roomRow as Room, true);
     } catch {
@@ -659,6 +694,29 @@ export default function CoupleScreen() {
   };
 
   const levelIndex = room ? coupleLevelIndexForRound(room.round_number) : 0;
+  // The last level index THIS room's path will ever reach — see
+  // CoupleLevelPath's endIndex doc above. Derived from room.total_rounds
+  // (24 by default, 12 for "new", 24 again for "deep" — see
+  // coupleModeCreatePayload) so both partners, host or joiner alike, agree
+  // on it without needing coupleMode itself to have made it into the URL
+  // they each opened couple.tsx from.
+  const gameEndLevelIndex = room
+    ? coupleLevelIndexForRound(room.total_rounds ?? COUPLE_TOTAL_ROUNDS)
+    : COUPLE_LEVELS.length - 1;
+  // Round label numbers relative to THIS room's own start (see
+  // gameStartRoundRef) — "Frage 1 von 12" for a fresh "Erstes Kapitel"
+  // room that actually starts at the absolute round 1, and just as much
+  // "Frage 1 von 12" (not "Frage 13 von 24") for a fresh "Tiefe
+  // Verbindung" room that actually starts at absolute round 13. A
+  // no-coupleMode room's start is always absolute round 1, so this is
+  // identical to the plain round_number/total_rounds shown before.
+  const roundOffset = (gameStartRoundRef.current ?? 1) - 1;
+  const relativeRoundNumber = room ? room.round_number - roundOffset : 1;
+  const relativeTotalRounds = (room?.total_rounds ?? COUPLE_TOTAL_ROUNDS) - roundOffset;
+  // Entry-screen preview range — before any room exists, the only signal
+  // for "which 4 (or 8) levels will this room play" is the coupleMode URL
+  // param itself (see handleCreate/coupleModeCreatePayload).
+  const entryPreviewRange = coupleMode ? COUPLE_MODE_LEVEL_INDEX[coupleMode] : { start: 0, end: COUPLE_LEVELS.length - 1 };
   const myAnswer = answers.find((a) => a.id === mySubmittedAnswerId.current);
   const partnerAnswer = answers.find((a) => a.id !== mySubmittedAnswerId.current);
   const partnerHasAnswered = !myAnswer && answers.length >= 1;
@@ -700,6 +758,7 @@ export default function CoupleScreen() {
             isRtl={isRtl}
             nextLevelHint={t.couple.nextLevelHint}
             levelName={(i) => t.couple.levelNames[i]}
+            endIndex={gameEndLevelIndex}
           />
         )}
 
@@ -712,16 +771,19 @@ export default function CoupleScreen() {
               <Text style={[styles.entryTitle, isRtl && styles.rtl]}>{t.couple.cardTitle}</Text>
               <Text style={[styles.entrySub, isRtl && styles.rtl]}>{t.couple.entrySub}</Text>
 
-              {/* A preview of the path ahead — always starting at level 1
-                  now (see handleCreate: no more start_round picker), since
-                  letting a host jump straight to a later level would defeat
-                  the point of hiding future levels for suspense. */}
+              {/* A preview of the path ahead — level 1 for a plain "Zu
+                  zweit" room, or the sub-mode's own fixed starting level
+                  for "Erstes Kapitel"/"Tiefe Verbindung" (see
+                  COUPLE_MODE_LEVEL_INDEX) — never a free pick, since
+                  letting a host jump to an arbitrary later level would
+                  defeat the point of hiding future levels for suspense. */}
               <CoupleLevelPath
-                activeIndex={0}
+                activeIndex={entryPreviewRange.start}
                 isRtl={isRtl}
                 nextLevelHint={t.couple.nextLevelHint}
                 levelName={(i) => t.couple.levelNames[i]}
-                caption={t.couple.levelPathCaption}
+                caption={t.couple.levelPathCaption(entryPreviewRange.end - entryPreviewRange.start + 1)}
+                endIndex={entryPreviewRange.end}
               />
 
               <TouchableOpacity onPress={handleCreate} activeOpacity={0.85} disabled={busy}>
@@ -836,7 +898,7 @@ export default function CoupleScreen() {
           {phase === "answering" && room && (
             <View style={styles.answerWrap}>
               <Text style={[styles.roundLabel, isRtl && styles.rtl]}>
-                {t.couple.roundLabel(room.round_number, room.total_rounds ?? COUPLE_TOTAL_ROUNDS)}
+                {t.couple.roundLabel(relativeRoundNumber, relativeTotalRounds)}
               </Text>
               <Text style={[styles.questionTxt, isRtl && styles.rtl]}>{questionText}</Text>
               <QuestionAttribution

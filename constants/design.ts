@@ -174,15 +174,22 @@ export interface CardHue {
 // saturated jewel tones chosen to sit clearly apart from gold/teal/accent-
 // purple both in hue and in lightness.
 export const PartyModeColors: Record<
-  "group" | "big" | "couple" | "whosaidit" | "impostor" | "guessme",
+  "group" | "big" | "coupleNew" | "coupleDeep" | "whosaidit" | "impostor" | "guessme",
   CardHue
 > = {
-  group:     { fill: "#4361EE", shadow: "#2B3F9E", text: "#FFFFFF" },       // Crew — royal blue
-  big:       { fill: Colors.gold, shadow: Colors.goldPressed, text: TextOnGold }, // Big Party — gold
-  couple:    { fill: "#E0499B", shadow: "#A82F72", text: "#FFFFFF" },       // Paar — rose
-  whosaidit: { fill: Colors.teal, shadow: Colors.tealPressed, text: TextOnTeal }, // teal
-  impostor:  { fill: "#E14868", shadow: "#A82F4A", text: "#FFFFFF" },       // crimson
-  guessme:   { fill: "#7C5CFC", shadow: "#5138B8", text: "#FFFFFF" },       // violet
+  group:      { fill: "#4361EE", shadow: "#2B3F9E", text: "#FFFFFF" },       // Crew — royal blue
+  big:        { fill: Colors.gold, shadow: Colors.goldPressed, text: TextOnGold }, // Big Party — gold
+  // "Erstes Kapitel"/"Tiefe Verbindung" — the two Couple sub-mode cards
+  // that replaced the single "Paar" card (see party.tsx's coupleModeCards).
+  // Soft blue/lavender for new couples vs. deep red/crimson for long-term
+  // ones, deliberately distinct from each other and from every other card
+  // hue on this screen — couple.tsx's own in-game gradient still uses its
+  // own separate CoupleColors, unaffected by this.
+  coupleNew:  { fill: "#8C9EFF", shadow: "#5A6BC7", text: "#FFFFFF" },       // Erstes Kapitel — lavender-blue
+  coupleDeep: { fill: "#C4293D", shadow: "#8E1B2A", text: "#FFFFFF" },       // Tiefe Verbindung — crimson
+  whosaidit:  { fill: Colors.teal, shadow: Colors.tealPressed, text: TextOnTeal }, // teal
+  impostor:   { fill: "#E14868", shadow: "#A82F4A", text: "#FFFFFF" },       // crimson
+  guessme:    { fill: "#7C5CFC", shadow: "#5138B8", text: "#FFFFFF" },       // violet
 } as const;
 
 // Party category/arena cards (step 2, lib/arenas.ts's ARENAS ids) — ten

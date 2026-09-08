@@ -10,6 +10,7 @@ import {
   KeyboardAvoidingView,
   Platform,
   RefreshControl,
+  Linking,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
@@ -31,6 +32,7 @@ import { xpForLevel } from "../../lib/leveling";
 import { useOwnCompanion } from "../../lib/useOwnCompanion";
 import { showAlert } from "../../lib/alert";
 import { RESET_PASSWORD_REDIRECT_URL } from "../../lib/deepLinks";
+import { PRIVACY_POLICY_URL, TERMS_OF_SERVICE_URL } from "../../lib/legal";
 import { ReactionBar } from "../../components/ReactionBar";
 import { CommentSection } from "../../components/CommentSection";
 
@@ -709,7 +711,17 @@ export default function ProfileScreen() {
             </TouchableOpacity>
           </View>
 
-          <Text style={[styles.legalTxt, isRtl && styles.rtl]}>{t.profile.legalText}</Text>
+          <Text style={[styles.legalTxt, isRtl && styles.rtl]}>
+            {t.profile.legalTextBefore}
+            <Text style={styles.legalLink} onPress={() => Linking.openURL(TERMS_OF_SERVICE_URL)}>
+              {t.profile.legalTextTerms}
+            </Text>
+            {t.profile.legalTextBetween}
+            <Text style={styles.legalLink} onPress={() => Linking.openURL(PRIVACY_POLICY_URL)}>
+              {t.profile.legalTextPrivacy}
+            </Text>
+            {t.profile.legalTextAfter}
+          </Text>
         </ScrollView>
       </KeyboardAvoidingView>
     );
@@ -988,6 +1000,7 @@ const styles = StyleSheet.create({
   submitTxt:  { ...Typography.button, color: "#fff", fontSize: 16 },
 
   legalTxt: { ...Typography.caption, color: Colors.muted, textAlign: "center" },
+  legalLink: { color: Colors.accent, fontWeight: "700" },
 
   confirmRoot:    { justifyContent: "center", alignItems: "center", paddingHorizontal: Spacing.lg, gap: Spacing.lg },
   confirmLangRow: { flexDirection: "row", gap: 6, marginBottom: Spacing.sm },

@@ -45,6 +45,7 @@ interface EditableQuestion {
 
 interface AdminQuestion extends EditableQuestion {
   is_active: boolean;
+  is_reviewed: boolean;
   updated_at: string;
   display_number: number;
 }
@@ -371,7 +372,20 @@ export default function AdminScreen() {
   const [deletingQuestionId, setDeletingQuestionId] = useState<string | null>(null);
   const [categoryFilter, setCategoryFilter] = useState<CategoryFilterId>("all");
   const [typeFilter, setTypeFilter] = useState<QuestionType | "all">("all");
+  const [onlyUnreviewed, setOnlyUnreviewed] = useState(false);
+  const [markingReviewedId, setMarkingReviewedId] = useState<string | null>(null);
+  // Catalog-wide "X von Y geprüft (Z%)" line — independent of search/
+  // category/type/pagination, see admin.getQuestionReviewStats.
+  const [reviewStats, setReviewStats] = useState<{ total: number; reviewed: number } | null>(null);
   const questionDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const refreshReviewStats = async () => {
+    try {
+      setReviewStats(await admin.getQuestionReviewStats());
+    } catch {
+      // Non-critical overview stat — leave whatever was there (or null).
+    }
+  };
 
   const [questionSort, setQuestionSort] = useState<QuestionSort>("category");
 
@@ -650,6 +664,7 @@ export default function AdminScreen() {
           sort: questionSort,
           offset: 0,
           limit: QUESTIONS_PAGE_SIZE,
+          onlyUnreviewed,
         });
         setQuestions((rows ?? []) as AdminQuestion[]);
         setHasMoreQuestions((rows?.length ?? 0) === QUESTIONS_PAGE_SIZE);
@@ -661,7 +676,15 @@ export default function AdminScreen() {
       }
     }, 300);
     return () => { if (questionDebounceRef.current) clearTimeout(questionDebounceRef.current); };
-  }, [section, questionQuery, categoryFilter, typeFilter, questionSort]);
+  }, [section, questionQuery, categoryFilter, typeFilter, questionSort, onlyUnreviewed]);
+
+  // Fires once per entry into the questions tab (not on every filter
+  // change like the effect above) — this is a catalog-wide figure, not
+  // scoped to whatever's currently filtered/paginated.
+  useEffect(() => {
+    if (section !== "questions") return;
+    refreshReviewStats();
+  }, [section]);
 
   const handleLoadMoreQuestions = async () => {
     setLoadingMoreQuestions(true);
@@ -670,6 +693,7 @@ export default function AdminScreen() {
         search: questionQuery,
         category: categoryFilter,
         question_type: typeFilter,
+        onlyUnreviewed,
         sort: questionSort,
         offset: questions.length,
         limit: QUESTIONS_PAGE_SIZE,
@@ -711,6 +735,19 @@ export default function AdminScreen() {
         }
       },
     });
+  };
+
+  const handleMarkReviewed = async (q: AdminQuestion) => {
+    setMarkingReviewedId(q.id);
+    try {
+      await admin.markReviewed(q.id);
+      setQuestions((prev) => prev.map((x) => (x.id === q.id ? { ...x, is_reviewed: true } : x)));
+      refreshReviewStats();
+    } catch {
+      showAlert("", t.admin.markReviewedFailed);
+    } finally {
+      setMarkingReviewedId(null);
+    }
   };
 
   // Card ids whose 3 stacked language texts are expanded past 2 lines —
@@ -767,8 +804,12 @@ export default function AdminScreen() {
         text_de: editForm.text_de, text_ar: editForm.text_ar, text_en,
         category: editForm.category, tier: editForm.tier, question_type: editForm.question_type,
       };
-      setQuestions((prev) => prev.map((x) => (x.id === questionId ? { ...x, ...patch } : x)));
+      // admin_update_question also flips is_reviewed to true server-side
+      // (supabase/sql/question_review_flag.sql) — mirror that only on the
+      // AdminQuestion list, since DailyQuestion has no is_reviewed field.
+      setQuestions((prev) => prev.map((x) => (x.id === questionId ? { ...x, ...patch, is_reviewed: true } : x)));
       setDailySlots((prev) => prev.map((q) => (q && q.id === questionId ? { ...q, ...patch } : q)));
+      refreshReviewStats();
       setEditingQuestionId(null);
       setEditForm(null);
     } catch {
@@ -964,6 +1005,9 @@ export default function AdminScreen() {
               {!q.is_active && (
                 <View style={styles.inactiveTag}><Text style={styles.inactiveTagTxt}>{t.admin.inactiveBadge}</Text></View>
               )}
+              {q.is_reviewed && (
+                <View style={styles.reviewedTag}><Text style={styles.reviewedTagTxt}>✅ {t.admin.reviewedBadge}</Text></View>
+              )}
             </View>
           </View>
           <View style={styles.cardActions}>
@@ -974,6 +1018,18 @@ export default function AdminScreen() {
             >
               <Text style={styles.editBtnTxt}>✏️ {t.admin.editBtn}</Text>
             </TouchableOpacity>
+            {!q.is_reviewed && (
+              <TouchableOpacity
+                style={styles.markReviewedBtn}
+                onPress={() => handleMarkReviewed(q)}
+                disabled={markingReviewedId === q.id}
+                activeOpacity={0.8}
+              >
+                {markingReviewedId === q.id
+                  ? <ActivityIndicator size="small" color={Colors.green} />
+                  : <Text style={styles.markReviewedBtnTxt}>✅ {t.admin.markReviewedBtn}</Text>}
+              </TouchableOpacity>
+            )}
             <TouchableOpacity
               style={styles.deleteBtn}
               onPress={() => handleDeleteQuestion(q)}
@@ -1664,6 +1720,27 @@ export default function AdminScreen() {
               )}
             </View>
 
+            <View style={[styles.reviewStatsRow, flexRow(isRtl)]}>
+              <Text style={[styles.reviewStatsTxt, isRtl && styles.rtl]}>
+                {reviewStats
+                  ? t.admin.reviewedCountLabel(
+                      reviewStats.reviewed,
+                      reviewStats.total,
+                      reviewStats.total > 0 ? Math.round((reviewStats.reviewed / reviewStats.total) * 100) : 0
+                    )
+                  : " "}
+              </Text>
+              <TouchableOpacity
+                style={[styles.reviewFilterChip, onlyUnreviewed && styles.reviewFilterChipOn]}
+                onPress={() => setOnlyUnreviewed((v) => !v)}
+                activeOpacity={0.8}
+              >
+                <Text style={[styles.reviewFilterChipTxt, onlyUnreviewed && styles.reviewFilterChipTxtOn]}>
+                  {t.admin.onlyUnreviewedFilter}
+                </Text>
+              </TouchableOpacity>
+            </View>
+
             <View style={[styles.searchRow, flexRow(isRtl)]}>
               <TextInput
                 style={[styles.input, styles.searchTextInput, isRtl && styles.rtl]}
@@ -2297,6 +2374,20 @@ const styles = StyleSheet.create({
     paddingVertical: 10,
   },
 
+  reviewStatsRow: { alignItems: "center", justifyContent: "space-between", gap: Spacing.sm, marginTop: Spacing.sm },
+  reviewStatsTxt: { ...Typography.label, color: Colors.sub, flex: 1 },
+  reviewFilterChip: {
+    paddingHorizontal: Spacing.sm,
+    paddingVertical: 6,
+    borderRadius: BorderRadius.full,
+    borderWidth: 1,
+    borderColor: Colors.border,
+    backgroundColor: Colors.surface,
+  },
+  reviewFilterChipOn: { borderColor: Colors.green, backgroundColor: Colors.greenDim },
+  reviewFilterChipTxt: { ...Typography.label, color: Colors.sub, fontWeight: "600" },
+  reviewFilterChipTxtOn: { color: Colors.green, fontWeight: "700" },
+
   searchRow: { gap: Spacing.sm },
   searchTextInput: { flex: 2 },
   searchNumberInput: { flex: 1 },
@@ -2333,6 +2424,8 @@ const styles = StyleSheet.create({
   categoryTagTxt: { ...Typography.label, fontWeight: "700" },
   inactiveTag: { backgroundColor: Colors.surfaceHigh, borderRadius: BorderRadius.sm, paddingHorizontal: 8, paddingVertical: 2, borderWidth: 1, borderColor: Colors.border },
   inactiveTagTxt: { ...Typography.label, color: Colors.muted, fontWeight: "700" },
+  reviewedTag: { backgroundColor: Colors.greenDim, borderRadius: BorderRadius.sm, paddingHorizontal: 8, paddingVertical: 2, borderWidth: 1, borderColor: Colors.green + "55" },
+  reviewedTagTxt: { ...Typography.label, color: Colors.green, fontWeight: "700" },
 
   spinner: { marginTop: Spacing.lg },
   emptyTxt: { ...Typography.body, color: Colors.muted, textAlign: "center", marginTop: Spacing.lg },
@@ -2389,6 +2482,8 @@ const styles = StyleSheet.create({
   cardActions: { gap: Spacing.xs },
   editBtn: { backgroundColor: Colors.accentDim, borderRadius: BorderRadius.md, paddingHorizontal: Spacing.md, paddingVertical: 8, minWidth: 72, alignItems: "center", borderWidth: 1, borderColor: Colors.accent + "55" },
   editBtnTxt: { ...Typography.caption, fontWeight: "700", color: Colors.accent },
+  markReviewedBtn: { backgroundColor: Colors.greenDim, borderRadius: BorderRadius.md, paddingHorizontal: Spacing.md, paddingVertical: 8, minWidth: 72, alignItems: "center", borderWidth: 1, borderColor: Colors.green + "55" },
+  markReviewedBtnTxt: { ...Typography.caption, fontWeight: "700", color: Colors.green },
 
   deleteBtn: { backgroundColor: Colors.red, borderRadius: BorderRadius.md, paddingHorizontal: Spacing.md, paddingVertical: 8, minWidth: 72, alignItems: "center" },
   deleteBtnTxt: { ...Typography.caption, fontWeight: "700", color: "#fff" },

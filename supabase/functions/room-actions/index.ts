@@ -343,6 +343,23 @@ serve(async (req: Request) => {
         ? Math.min(start_round, COUPLE_LEVELS.length * COUPLE_QUESTIONS_PER_LEVEL - COUPLE_QUESTIONS_PER_LEVEL + 1)
         : 1;
 
+      // Couple mode only — "Erstes Kapitel"/"Tiefe Verbindung" (see
+      // lib/couple.ts's coupleModeCreatePayload) each ask for one of only
+      // two legitimate non-default totals: 12 (4 levels) or 24 (all 8,
+      // also the unconditional default). Anything else from a bad/
+      // malicious client falls back to 24 rather than being trusted
+      // outright — an arbitrary total_rounds would let round_number run
+      // past COUPLE_LEVELS' last index (harmless — coupleLevelIndexForRound
+      // clamps — but would silently repeat deep_2 questions forever once
+      // its pool of used_question_ids is exhausted).
+      const COUPLE_VALID_TOTAL_ROUNDS = [
+        (COUPLE_LEVELS.length / 2) * COUPLE_QUESTIONS_PER_LEVEL,
+        COUPLE_LEVELS.length * COUPLE_QUESTIONS_PER_LEVEL,
+      ];
+      const coupleTotalRounds = COUPLE_VALID_TOTAL_ROUNDS.includes(total_rounds)
+        ? total_rounds
+        : COUPLE_LEVELS.length * COUPLE_QUESTIONS_PER_LEVEL;
+
       // Party mode's 2 fixed room sizes — see the mode cards on the Party
       // tab's entry screen (app/(tabs)/play/party.tsx: PARTY_ROOM_MODES).
       // (Used to also include 2, for the since-removed 2-player Duel room
@@ -462,10 +479,11 @@ serve(async (req: Request) => {
           // Couple rooms derive their category from round_number instead
           // (see coupleCategoryForRound) — never store an Arena for them.
           category: isCouple ? null : normalizedCategory,
-          // 8 couple sub-levels x 3 questions each, unless the caller
-          // overrides; 5 for every party room size regardless of
-          // max_players — see the votingSeconds/total_rounds comment above.
-          total_rounds: total_rounds ?? (isCouple ? COUPLE_LEVELS.length * COUPLE_QUESTIONS_PER_LEVEL : 5),
+          // 8 couple sub-levels x 3 questions each (or 4, for a
+          // "new"/"deep" sub-mode room — see coupleTotalRounds above); 5
+          // for every party room size regardless of max_players — see the
+          // votingSeconds/total_rounds comment above.
+          total_rounds: isCouple ? coupleTotalRounds : (total_rounds ?? 5),
           max_players: resolvedMaxPlayers,
           voting_seconds: votingSeconds,
           is_live_event: is_live_event ?? false,
