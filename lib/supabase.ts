@@ -2296,8 +2296,10 @@ export const engagement = {
 };
 
 // ── REACTIONS ────────────────────────────────────────────────
-// Fixed 5-emoji set, no free text — see supabase/sql/reactions.sql.
-// components/ReactionBar.tsx is the only UI that calls these.
+// Fixed 4-emoji set, no free text — see supabase/sql/reactions.sql,
+// tightened to this set (dropping 🥺/👏) by
+// supabase/sql/reaction_companion_migration.sql. components/ReactionBar.tsx
+// is the only UI that calls toggle/getForAnswer.
 export const reactions = {
   // Adds the caller's reaction if it doesn't exist yet, removes it if it
   // does. Returns the new state (true = now reacted) so the caller can

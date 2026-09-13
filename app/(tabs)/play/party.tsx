@@ -49,7 +49,11 @@ interface RoundWinner {
   text: string;
   name: string | null;
   votes: number;
-  style: Style;
+  // Always null now — style is no longer shown on Party answer cards
+  // (Bug #5). Kept only because ShareCard's variant="winner" still takes a
+  // style prop (used elsewhere, e.g. Home's own answer share); null is
+  // already the value it renders with no badge.
+  style: Style | null;
   isMine: boolean;
 }
 
@@ -72,19 +76,11 @@ interface RevealCard {
   text: string;
   name: string | null;
   votes: number;
-  style: Style;
   isMine: boolean;
   rank: number;
 }
 
 // ── Static content ─────────────────────────────────────────────
-const STYLE_META: { key: Style; emoji: string; color: string }[] = [
-  { key: "funny",   emoji: "😂", color: Colors.amber   },
-  { key: "honest",  emoji: "💙", color: Colors.teal   },
-  { key: "brave",   emoji: "🔥", color: Colors.red     },
-  { key: "empathy", emoji: "🤝", color: Colors.accent  },
-];
-
 const ANSWER_TIME = 45;
 
 // Top-level room-size picker (entry phase, step 1 — see PartyRoomMode/
@@ -533,7 +529,7 @@ export default function PartyScreen() {
         text: w.text,
         name: w.users?.username ?? (w.user_id == null ? (w.guest_name?.trim() || t.party.guestLabel) : null),
         votes: w.vote_count ?? 0,
-        style: (w.style as Style) ?? "honest",
+        style: null,
         isMine: w.id === myAnswerId.current,
       })),
     });
@@ -674,7 +670,6 @@ export default function PartyScreen() {
         text: a.text,
         name: a.users?.username ?? null,
         votes: a.vote_count ?? 0,
-        style: (a.style as Style) ?? "honest",
         isMine: a.id === myAnswerId.current,
         rank: sortedDesc.findIndex((x) => x.id === a.id) + 1,
       }))
@@ -1965,8 +1960,6 @@ export default function PartyScreen() {
               {votingOrderAnswers.filter((a) => !hiddenAnswerIds.has(a.id)).map((a, idx) => {
                 const isOwn   = a.user_id === currentUser?.id || a.id === myAnswerId.current;
                 const isVoted = votedAnswerId === a.id;
-                const styleKey = ((a.style as Style) ?? "honest");
-                const m = STYLE_META.find((s) => s.key === styleKey) ?? STYLE_META[1];
                 // Guests have no persistent user_id, so unlike other real
                 // players (who stay anonymous as "Spieler N" during
                 // voting), a guest's own chosen guest_name is shown instead
@@ -1989,10 +1982,6 @@ export default function PartyScreen() {
                         <Text style={[styles.answerPlayerName, !isOwn && styles.answerPlayerNameAnon]}>
                           {anonLabel}
                         </Text>
-                        <View style={[styles.styleBadge, { backgroundColor: m.color + "22" }]}>
-                          <Text style={styles.styleBadgeEmoji}>{m.emoji}</Text>
-                          <Text style={[styles.styleBadgeTxt, { color: m.color }]}>{t.common.styles[styleKey]}</Text>
-                        </View>
                       </View>
                       {isOwn
                         ? <Text style={styles.ownTag}>{t.common.ownTag}</Text>
@@ -2045,7 +2034,6 @@ export default function PartyScreen() {
                     // that a gap is preferable to renumbering every other
                     // card's animation.
                     if (hiddenAnswerIds.has(r.answerId)) return null;
-                    const m = STYLE_META.find((s) => s.key === r.style) ?? STYLE_META[1];
                     const pct = maxRoundVotes > 0 ? Math.min(100, (r.votes / maxRoundVotes) * 100) : 0;
                     const cardAnim = cardAnims[i] ?? cardAnims[cardAnims.length - 1];
                     const barAnim = barAnims[i] ?? barAnims[barAnims.length - 1];
@@ -2062,10 +2050,6 @@ export default function PartyScreen() {
                       >
                         <View style={[styles.rankTop, flexRow(isRtl)]}>
                           <Text style={styles.rankBadge}>#{r.rank}</Text>
-                          <View style={[styles.styleBadge, { backgroundColor: m.color + "22" }]}>
-                            <Text style={styles.styleBadgeEmoji}>{m.emoji}</Text>
-                            <Text style={[styles.styleBadgeTxt, { color: m.color }]}>{t.common.styles[r.style]}</Text>
-                          </View>
                         </View>
                         <Text style={[styles.rankTxt, isRtl && styles.rtl]}>{r.text}</Text>
                         <View style={[styles.rankBarRow, flexRow(isRtl)]}>

@@ -616,12 +616,11 @@ export default function WhoSaidItScreen() {
   const revealData = useMemo(() => {
     const byAnswer = new Map<
       string,
-      { text: string; style: Style; authorId: string | null; authorName: string; guesses: { guesserName: string; isCorrect: boolean }[] }
+      { text: string; authorId: string | null; authorName: string; guesses: { guesserName: string; isCorrect: boolean }[] }
     >();
     for (const a of answers) {
       byAnswer.set(a.id, {
         text: a.text,
-        style: (a.style as Style) ?? "honest",
         authorId: a.user_id,
         authorName: a.users?.username ?? "?",
         guesses: [],
@@ -877,13 +876,12 @@ export default function WhoSaidItScreen() {
                 const a = answers.find((x) => x.id === answerId);
                 if (!a) return null;
                 const isMine = answerId === mySubmittedAnswerId.current;
-                const styleEmoji = STYLE_EMOJI[(a.style as Style) ?? "honest"];
 
                 if (isMine) {
                   return (
                     <View key={answerId} style={[styles.guessCard, styles.guessCardMine]}>
                       <Text style={styles.yourAnswerLabel}>{t.whosaidit.yourAnswerLabel}</Text>
-                      <Text style={[styles.guessCardTxt, isRtl && styles.rtl]}>{styleEmoji} {a.text}</Text>
+                      <Text style={[styles.guessCardTxt, isRtl && styles.rtl]}>{a.text}</Text>
                     </View>
                   );
                 }
@@ -891,7 +889,7 @@ export default function WhoSaidItScreen() {
                 const others = participants.filter((p) => p.user_id && p.user_id !== currentUser?.id);
                 return (
                   <View key={answerId} style={styles.guessCard}>
-                    <Text style={[styles.guessCardTxt, isRtl && styles.rtl]}>{styleEmoji} {a.text}</Text>
+                    <Text style={[styles.guessCardTxt, isRtl && styles.rtl]}>{a.text}</Text>
                     <View style={[styles.chipRow, flexRow(isRtl)]}>
                       {others.map((p) => {
                         const selected = guesses[answerId] === p.user_id;
@@ -958,7 +956,7 @@ export default function WhoSaidItScreen() {
                         { opacity: anim, transform: [{ scale: anim.interpolate({ inputRange: [0, 1], outputRange: [0.9, 1] }) }] },
                       ]}
                     >
-                      <Text style={[styles.guessCardTxt, isRtl && styles.rtl]}>{STYLE_EMOJI[entry.style]} {entry.text}</Text>
+                      <Text style={[styles.guessCardTxt, isRtl && styles.rtl]}>{entry.text}</Text>
                       <Text style={[styles.revealAuthorTxt, isRtl && styles.rtl]}>{t.whosaidit.realAuthorLabel(entry.authorName)}</Text>
                       {entry.guesses.length === 0 ? (
                         <Text style={styles.noOneGuessedTxt}>{t.whosaidit.noOneGuessed}</Text>
