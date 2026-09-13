@@ -1991,6 +1991,17 @@ export type Database = {
           username: string
         }[]
       }
+      get_featured_comment_today: {
+        Args: never
+        Returns: {
+          comment_text: string
+          commenter_avatar_url: string
+          commenter_username: string
+          question_text_ar: string
+          question_text_de: string
+          question_text_en: string
+        }[]
+      }
       get_feed: {
         Args: { p_limit?: number; p_user_id: string }
         Returns: {

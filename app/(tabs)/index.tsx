@@ -343,6 +343,30 @@ export default function HomeScreen() {
     return () => { cancelled = true; };
   }, []);
 
+  // Feature #4 — "Kommentar des Tages": most recent comment on the SAME
+  // answer answerOfTheDay features (see get_featured_comment_today in
+  // supabase/sql/highlight_comment.sql). Null (no featured answer, or it
+  // has no comments yet) simply hides the card.
+  const [featuredComment, setFeaturedComment] = useState<{
+    comment_text: string;
+    commenter_username: string | null;
+    commenter_avatar_url: string | null;
+    question_text_de: string;
+    question_text_ar: string;
+    question_text_en: string | null;
+  } | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    questionsApi.getFeaturedCommentToday()
+      .then((row) => { if (!cancelled) setFeaturedComment(row); })
+      .catch((err) => {
+        console.error("[Home] featured comment fetch failed:", err);
+        if (!cancelled) setFeaturedComment(null);
+      });
+    return () => { cancelled = true; };
+  }, []);
+
   const [worldStats, setWorldStats] = useState<Record<Style, number> | null>(null);
   // World Pulse Teaser (pre-answer FOMO strip) — today's total_answers from
   // daily_stats, independent of worldStats above (which is the style-mix
@@ -2443,6 +2467,29 @@ export default function HomeScreen() {
                       isOwn={answerOfTheDay.user_id != null && answerOfTheDay.user_id === currentUser?.id}
                     />
                   </LinearGradient>
+
+                  {/* Feature #4 — "Kommentar des Tages": most recent
+                      comment on the answer above. Shown only if one
+                      exists (get_featured_comment_today returns null
+                      otherwise) — same section, no separate header. */}
+                  {featuredComment && (() => {
+                    const cotdQuestionText = lang === "AR"
+                      ? featuredComment.question_text_ar
+                      : lang === "EN"
+                      ? (featuredComment.question_text_en ?? featuredComment.question_text_de)
+                      : featuredComment.question_text_de;
+                    return (
+                      <View style={styles.cotdCard}>
+                        <Text style={[styles.cotdTitle, isRtl && styles.centerRtl]}>💬 {t.commentOfTheDay.title}</Text>
+                        <Text style={[styles.cotdQuestion, isRtl && styles.rtl]} numberOfLines={2}>{cotdQuestionText}</Text>
+                        <Text style={[styles.cotdTxt, isRtl && styles.rtl]}>“{featuredComment.comment_text}”</Text>
+                        <View style={[styles.cotdAuthorRow, flexRow(isRtl)]}>
+                          <Avatar uri={featuredComment.commenter_avatar_url} label={featuredComment.commenter_username ?? t.party.guestLabel} size={20} />
+                          <Text style={styles.cotdAuthor} numberOfLines={1}>@{featuredComment.commenter_username ?? t.party.guestLabel}</Text>
+                        </View>
+                      </View>
+                    );
+                  })()}
                 </View>
               );
             })()}
@@ -3246,6 +3293,24 @@ const styles = StyleSheet.create({
   aotdAuthorRow: { alignItems: "center", gap: Spacing.xs, marginTop: Spacing.xs },
   aotdAuthor: { ...Typography.caption, color: Colors.amber + "99", fontWeight: "700", flex: 1 },
   aotdVotes: { ...Typography.caption, color: Colors.amber, fontWeight: "700" },
+
+  // Feature #4 — "Kommentar des Tages", compact, purple-accented (vs.
+  // aotdCard's gold) so the two cards read as siblings in the same
+  // section without looking identical.
+  cotdCard: {
+    backgroundColor: Colors.accentDim,
+    borderRadius: BorderRadius.lg,
+    borderWidth: 1.5,
+    borderColor: Colors.accent + "55",
+    padding: Spacing.md,
+    marginTop: Spacing.sm,
+    gap: 4,
+  },
+  cotdTitle: { fontSize: 14, fontWeight: "800", color: Colors.accent, textAlign: "center" },
+  cotdQuestion: { ...Typography.caption, color: Colors.sub, fontWeight: "600", textAlign: "center", marginTop: 2 },
+  cotdTxt: { ...Typography.caption, color: Colors.text, fontStyle: "italic", lineHeight: 19, marginTop: 2 },
+  cotdAuthorRow: { alignItems: "center", gap: Spacing.xs, marginTop: Spacing.xs },
+  cotdAuthor: { ...Typography.caption, color: Colors.accent + "99", fontWeight: "700" },
 
   questionCard: { backgroundColor: Colors.surface, borderRadius: BorderRadius.xl, padding: Spacing.lg, marginBottom: Spacing.lg, borderWidth: 1, borderColor: Colors.border, overflow: "hidden" },
   // Shadow wrapper for questionCard — kept separate (see the Animated.View

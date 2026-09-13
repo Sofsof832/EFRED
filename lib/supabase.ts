@@ -406,6 +406,26 @@ export const questions = {
     } | null;
   },
 
+  // Feature #4 — "Kommentar des Tages": the most recent non-flagged comment
+  // on the SAME answer getAnswerOfTheDay features (see
+  // get_featured_comment_today in supabase/sql/highlight_comment.sql, which
+  // locates that answer identically). Null means either nobody answered
+  // yesterday's daily questions, or that answer has no comments yet — the
+  // Heute screen simply doesn't show the card in either case.
+  getFeaturedCommentToday: async () => {
+    const { data, error } = await supabase.rpc("get_featured_comment_today");
+    if (error) throw error;
+    const row = (data as any[] | null)?.[0] ?? null;
+    return row as {
+      comment_text: string;
+      commenter_username: string | null;
+      commenter_avatar_url: string | null;
+      question_text_de: string;
+      question_text_ar: string;
+      question_text_en: string | null;
+    } | null;
+  },
+
   // "Letzte Woche" archive — one row per daily question from the last
   // p_days days (yesterday back through p_days ago, today excluded), each
   // with its answer count, top-voted answer, and the calling user's own

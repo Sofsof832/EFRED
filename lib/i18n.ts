@@ -478,6 +478,13 @@ export interface Translations {
     title: string;
     subtitle: string;
   };
+  // Feature #4 — "Kommentar des Tages" compact card, shown below Antwort
+  // des Tages in the same Community section (app/(tabs)/index.tsx). Only
+  // a title is needed — the comment text/question/author come from the
+  // server data itself, not translated copy.
+  commentOfTheDay: {
+    title: string;
+  };
   // "Letzte Woche" — collapsible archive of the past 7 days' daily
   // questions, below the Community section (app/(tabs)/index.tsx). Date
   // group headers ("Montag, 28. Juli") are formatted via
@@ -1489,6 +1496,9 @@ export const translations: Record<Lang, Translations> = {
       title:    "🏆 Antwort des Tages",
       subtitle: "Die meistgewählte Antwort von gestern",
     },
+    commentOfTheDay: {
+      title: "Kommentar des Tages",
+    },
     weeklyArchive: {
       sectionTitle:   "Letzte Woche",
       statsLine:      (a, q) => `${a} Antwort${a === 1 ? "" : "en"} · ${q} Frage${q === 1 ? "" : "n"}`,
@@ -2432,6 +2442,9 @@ export const translations: Record<Lang, Translations> = {
     answerOfTheDay: {
       title:    "🏆 إجابة اليوم",
       subtitle: "الإجابة الأكثر تصويتاً أمس",
+    },
+    commentOfTheDay: {
+      title: "تعليق اليوم",
     },
     weeklyArchive: {
       sectionTitle:   "الأسبوع الماضي",
@@ -3379,6 +3392,9 @@ export const translations: Record<Lang, Translations> = {
     answerOfTheDay: {
       title:    "🏆 Answer of the Day",
       subtitle: "Yesterday's most-voted answer",
+    },
+    commentOfTheDay: {
+      title: "Comment of the Day",
     },
     weeklyArchive: {
       sectionTitle:   "Last Week",
