@@ -2729,3 +2729,56 @@ export const journeys = {
     return (data ?? []) as UserBadge[];
   },
 };
+
+// ── SERVER CLOCK (Bug #7 fix) ─────────────────────────────────────
+// Device clocks can drift from the Supabase server clock by several
+// seconds. All game timers anchor to `round_advanced_at` (a server
+// timestamp) but compute elapsed time with `Date.now()` (device time).
+// On Android/iOS the gap is usually <1 s, but on devices with wrong
+// system-time settings it can be large enough to show a visibly
+// different countdown to every player.
+//
+// Fix: at startup we ping the Supabase REST endpoint once to read the
+// HTTP `Date` response header, compute offset = serverMs − deviceMs,
+// then expose serverNow() = Date.now() + offset so every timer uses the
+// same effective clock. If the request fails (no network, proxy blocks
+// headers, etc.) offset stays 0 and the behaviour is identical to
+// before.
+let _clockOffset = 0; // ms: how far ahead the server is vs. this device
+
+/**
+ * Calibrate the device clock against the Supabase server clock.
+ * Call once at app startup (e.g. in _layout.tsx). Safe to call multiple
+ * times — only the first call does any work.
+ */
+export async function calibrateServerClock(): Promise<void> {
+  if (_clockOffset !== 0) return; // already calibrated
+  const t1 = Date.now();
+  try {
+    const r = await fetch(`${SUPABASE_URL}/rest/v1/`, {
+      headers: {
+        apikey: SUPABASE_ANON_KEY,
+        Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
+      },
+    });
+    const t2 = Date.now();
+    const dateHeader = r.headers.get("date");
+    if (dateHeader) {
+      const serverMs = new Date(dateHeader).getTime();
+      const deviceMidpoint = Math.round((t1 + t2) / 2);
+      _clockOffset = serverMs - deviceMidpoint;
+    }
+  } catch {
+    // Network unavailable or CORS blocked the Date header — no-op.
+    // Timers fall back to device time (same as before this fix).
+  }
+}
+
+/**
+ * Milliseconds since epoch, adjusted for the device–server clock skew
+ * measured by calibrateServerClock(). Drop-in replacement for Date.now()
+ * in timer logic that anchors to server timestamps.
+ */
+export function serverNow(): number {
+  return Date.now() + _clockOffset;
+}

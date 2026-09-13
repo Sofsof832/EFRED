@@ -5,11 +5,17 @@ import { Stack, useRouter, useNavigationContainerRef, usePathname } from "expo-r
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import * as Notifications from "expo-notifications";
+import * as Linking from "expo-linking";
 import { Audio } from "expo-av";
 import { Colors } from "../constants/design";
 import { ONBOARDED_KEY } from "./onboarding";
-import { supabase, auth } from "../lib/supabase";
+import { supabase, auth, calibrateServerClock } from "../lib/supabase";
 import { useAuthStore, useProgressStore, type User } from "../store";
+import { recoveryLink } from "../lib/recoveryLink";
+
+// Bug #7 fix — calibrate device clock vs. server clock once at startup
+// so all game timers compute elapsed time against the same reference.
+calibrateServerClock();
 
 // Module-level, not inline on <Stack> below — kept as general hygiene
 // (avoids a fresh screenOptions object per RootLayout render). NOTE: this
@@ -127,6 +133,29 @@ function RootLayout() {
     }
     const unsubscribe = navigationRef.addListener("state", () => setNavReady(true));
     return unsubscribe;
+  }, []);
+
+  // Bug #1 fix — warm-start recovery URL cache.
+  // When the app is already running and the user taps the password-reset email
+  // link, the OS delivers the URL and Expo Router navigates to /reset-password
+  // — but by the time that screen mounts and its useEffect runs, the Linking
+  // 'url' event has already fired. Linking.getInitialURL() in that screen
+  // returns the original cold-start URL (not the new recovery link), so
+  // parseRecoveryLink() never sees the tokens and the 2.5s timeout fires the
+  // "invalid" state. This layout is ALWAYS mounted, so its listener never
+  // misses the event. The URL is stored in recoveryLink (lib/recoveryLink.ts)
+  // and consumed by reset-password.tsx the moment it mounts.
+  useEffect(() => {
+    const sub = Linking.addEventListener("url", ({ url }) => {
+      // A recovery link always contains "type=recovery" in its hash or query.
+      // Cache it so reset-password.tsx can read it even if the 'url' event
+      // fired before that screen finished mounting.
+      if (url.includes("type=recovery") || url.includes("reset-password")) {
+        recoveryLink.set(url);
+      }
+    });
+    return () => sub.remove();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   useEffect(() => {

@@ -2103,7 +2103,6 @@ export default function HomeScreen() {
                     multiline
                     maxLength={80}
                     textAlignVertical="top"
-                    autoFocus
                   />
                   {/* CHAR COUNTER: color + shake animation */}
                   <Animated.View style={{ transform: [{ translateX: charShakeAnim }] }}>
