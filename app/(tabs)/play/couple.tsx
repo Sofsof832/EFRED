@@ -551,6 +551,13 @@ export default function CoupleScreen() {
 
   // ── Room actions ─────────────────────────────────────────────
   const enterRoom = (roomRow: Room, host: boolean) => {
+    // Bug #8 fix: this ref otherwise survives from whichever room this
+    // screen instance last auto-started — without resetting it here, a
+    // second room (e.g. a plain "Zu zweit" room followed by an "Erstes
+    // Kapitel"/"Tiefe Verbindung" one, without this component unmounting
+    // in between) finds the gate already "used" and never calls
+    // startGame at all, silently, forever.
+    autoStartedRef.current = false;
     setRoom(roomRow);
     setIsHost(host);
     lastRoundNumberRef.current = roomRow.round_number;
@@ -577,6 +584,10 @@ export default function CoupleScreen() {
   };
 
   const handleCreate = async () => {
+    // Bug #8 fix — see enterRoom's comment; reset here too so a stale
+    // `true` from a previous room can't block this attempt even before
+    // enterRoom runs.
+    autoStartedRef.current = false;
     if (!currentUser) {
       showAlert(t.couple.notLoggedInTitle, t.couple.notLoggedInMsg);
       return;
@@ -607,6 +618,8 @@ export default function CoupleScreen() {
   };
 
   const handleJoin = async () => {
+    // Bug #8 fix — see enterRoom's comment.
+    autoStartedRef.current = false;
     const code = joinInput.trim().toUpperCase();
     const trimmedGuestName = guestName.trim();
     if (code.length < 6) {
@@ -676,6 +689,8 @@ export default function CoupleScreen() {
   };
 
   const handleLeave = () => {
+    // Bug #8 fix — see enterRoom's comment.
+    autoStartedRef.current = false;
     // Bug #9 fix: host leaving ends the room for everyone — same fire-and-forget
     // pattern as party.tsx. Non-hosts just call leaveRoom() and reset locally.
     const currentRoom = useRoomStore.getState().room;
