@@ -2,10 +2,15 @@
 // The share-as-image feature's actual visual: a 9:16 (1080x1920 once
 // captured) Instagram-story-shaped card, rendered off-screen and grabbed
 // via react-native-view-shot (see lib/share.ts) then handed to the native
-// share sheet via expo-sharing. Two variants:
+// share sheet via expo-sharing. Three variants:
 //   - "answer": Heute (Home) screen, right after the player submits.
 //   - "winner": Party results, for a round the player actually won —
 //     adds the gold "🏆 Gewonnen!" ribbon and (optionally) the vote count.
+//   - "result": Party results, for a round the player DIDN'T win (Bug #6:
+//     previously only winners could share at all) — same quote card as
+//     "answer" plus their vote count, and a second, smaller quote block
+//     below it showing the winning answer/votes for comparison
+//     (winnerText/winnerVotes), omitted if the two answers are identical.
 // Pure presentational component — no store reads, no animation triggers.
 // All text data arrives via props so callers control exactly what's on
 // screen the instant it's captured.
@@ -21,19 +26,22 @@ import type { CompanionDef, CompanionStage } from "../lib/companions";
 import { rankForLevel } from "../lib/ranks";
 
 export interface ShareCardProps {
-  variant: "answer" | "winner";
+  variant: "answer" | "winner" | "result";
   lang: Lang;
   questionText: string;
   answerText: string;
   // Null for Heute (Home) answers since Phase 2 — no more self-picked
-  // style there. Party's "winner" variant still always has one.
+  // style there. Party's "winner"/"result" variants still always have one.
   style: StyleKey | null;
   username: string;
   level: number;
   companion: CompanionDef | null;
   companionStage: CompanionStage;
-  // Only ever shown for variant "winner".
+  // Shown for "winner" and "result" (the player's own vote count either way).
   votes?: number;
+  // "result" only — the winning answer's text/votes, for comparison.
+  winnerText?: string;
+  winnerVotes?: number;
 }
 
 const STYLE_EMOJI: Record<StyleKey, string> = {
@@ -54,6 +62,7 @@ export const CARD_HEIGHT = 640;
 // and its two call sites), not on ShareCard itself.
 export function ShareCard({
   variant, lang, questionText, answerText, style, username, level, companion, companionStage, votes,
+  winnerText, winnerVotes,
 }: ShareCardProps) {
   const t = translations[lang];
   const isRtl = lang === "AR";
@@ -107,10 +116,22 @@ export function ShareCard({
             <Text style={[styles.answerTxt, isRtl && styles.centerRtl]} numberOfLines={8}>
               “{answerText}”
             </Text>
-            {variant === "winner" && typeof votes === "number" && (
+            {(variant === "winner" || variant === "result") && typeof votes === "number" && (
               <Text style={styles.votesTxt}>❤️ {votes}</Text>
             )}
           </View>
+
+          {variant === "result" && winnerText && winnerText !== answerText && (
+            <View style={[styles.quoteCard, styles.winnerQuoteCard]}>
+              <Text style={styles.winnerQuoteLabel}>🏆 {t.share.winningAnswerLabel}</Text>
+              <Text style={[styles.answerTxt, styles.winnerQuoteTxt, isRtl && styles.centerRtl]} numberOfLines={5}>
+                “{winnerText}”
+              </Text>
+              {typeof winnerVotes === "number" && (
+                <Text style={styles.votesTxt}>❤️ {winnerVotes}</Text>
+              )}
+            </View>
+          )}
         </View>
 
         {/* ── Bottom: username/level/rank + the viral hook line ── */}
@@ -200,6 +221,18 @@ const styles = StyleSheet.create({
     lineHeight: 27,
   },
   votesTxt: { fontSize: 15, fontWeight: "700", color: Colors.amber },
+
+  // The "result" variant's secondary quote card — the winning answer,
+  // shown smaller/dimmer than the player's own so their answer stays the
+  // visual focus of the card.
+  winnerQuoteCard: {
+    borderColor: Colors.amber,
+    backgroundColor: Colors.amber + "1A",
+    padding: Spacing.md,
+    gap: Spacing.sm,
+  },
+  winnerQuoteLabel: { fontSize: 13, fontWeight: "800", color: Colors.amber, textTransform: "uppercase", letterSpacing: 0.5 },
+  winnerQuoteTxt: { fontSize: 16 },
 
   bottomSection: { alignItems: "center", gap: Spacing.md },
   badgeRow: { alignItems: "center", gap: 8 },

@@ -242,6 +242,9 @@ export interface Translations {
     tieTitle: string;
     tieMsg: string;
     tieXpToast: string;
+    // Bug #6: heading on the non-winner's own persistent result card at
+    // finale/done, shown alongside the winner card(s).
+    yourResultLabel: string;
     // Shown to every OTHER participant when the host ends the room early
     // (handleLeave -> end_room) — see room.phase === 'closed' handling.
     // Distinct from a natural game-over ('ended'), which has its own
@@ -379,6 +382,7 @@ export interface Translations {
     dialogTitle: string;
     shareFailed: string;
     wonBadge: string;
+    winningAnswerLabel: string;
     levelBadge: (level: number) => string;
     hookLine: string;
     shareAllBtn: string;
@@ -1252,6 +1256,7 @@ export const translations: Record<Lang, Translations> = {
       tieTitle:         "Unentschieden! 🤝",
       tieMsg:           "Gleichstand — alle gewinnen!",
       tieXpToast:       "+50 XP alle",
+      yourResultLabel:  "Deine Antwort",
       roomClosedTitle: "Raum geschlossen",
       roomClosedMsg:   "Der Gastgeber hat das Spiel beendet.",
     },
@@ -1387,6 +1392,7 @@ export const translations: Record<Lang, Translations> = {
       dialogTitle:  "Antwort teilen",
       shareFailed:  "Teilen fehlgeschlagen. Bitte versuche es erneut.",
       wonBadge:     "Gewonnen!",
+      winningAnswerLabel: "Gewinner-Antwort",
       levelBadge:   (level) => `Level ${level}`,
       hookLine:     "Was hättest du geantwortet? 👀 efred.app",
       shareAllBtn:         "Alle teilen",
@@ -2174,6 +2180,7 @@ export const translations: Record<Lang, Translations> = {
       tieTitle:         "تعادل! 🤝",
       tieMsg:           "تعادل — الجميع يفوز!",
       tieXpToast:       "+50 XP للجميع",
+      yourResultLabel:  "إجابتك",
       roomClosedTitle: "أُغلقت الغرفة",
       roomClosedMsg:   "أنهى المضيف اللعبة.",
     },
@@ -2309,6 +2316,7 @@ export const translations: Record<Lang, Translations> = {
       dialogTitle:  "مشاركة الإجابة",
       shareFailed:  "فشلت المشاركة. حاول مرة أخرى.",
       wonBadge:     "فزت!",
+      winningAnswerLabel: "إجابة الفائز",
       levelBadge:   (level) => `المستوى ${level}`,
       hookLine:     "ماذا كنت ستجيب؟ 👀 efred.app",
       shareAllBtn:         "مشاركة الكل",
@@ -3100,6 +3108,7 @@ export const translations: Record<Lang, Translations> = {
       tieTitle:         "Tie! 🤝",
       tieMsg:           "Tie — everyone wins!",
       tieXpToast:       "+50 XP each",
+      yourResultLabel:  "Your answer",
       roomClosedTitle: "Room closed",
       roomClosedMsg:   "The host ended the game.",
     },
@@ -3235,6 +3244,7 @@ export const translations: Record<Lang, Translations> = {
       dialogTitle:  "Share answer",
       shareFailed:  "Sharing failed. Please try again.",
       wonBadge:     "Won!",
+      winningAnswerLabel: "Winning answer",
       levelBadge:   (level) => `Level ${level}`,
       hookLine:     "What would you have answered? 👀 efred.app",
       shareAllBtn:         "Share all",

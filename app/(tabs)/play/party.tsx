@@ -1380,6 +1380,10 @@ export default function PartyScreen() {
   // The player's own winning entry this round, if any — feeds both the
   // per-card "Teilen" button and the off-screen ShareCard below.
   const myWin = roundResult?.winners.find((w) => w.isMine) ?? null;
+  // Bug #6: same, for a round I answered but didn't win — revealList
+  // (losers only, see startReveal) persists past the ranking animation
+  // into finale/done, same as myWin's roundResult does.
+  const myLoserEntry = revealList.find((c) => c.isMine) ?? null;
 
   return (
     <KeyboardAvoidingView style={styles.root} behavior={Platform.OS === "ios" ? "padding" : "height"}>
@@ -2177,8 +2181,30 @@ export default function PartyScreen() {
                     </View>
                   ))}
 
+                  {/* ── Bug #6: your own result, if you didn't win ──── */}
+                  {myLoserEntry && (
+                    <View style={styles.winnerCardWrap}>
+                      <View style={styles.yourResultCard}>
+                        <Text style={styles.yourResultLabel}>{t.party.yourResultLabel}</Text>
+                        <Text style={styles.winnerTxt}>{myLoserEntry.text}</Text>
+                        <View style={[styles.winnerVotesRow, flexRow(isRtl)]}>
+                          <Text style={styles.winnerVotes}>❤️ {myLoserEntry.votes}</Text>
+                        </View>
+                        <TouchableOpacity
+                          style={styles.shareWinBtn}
+                          onPress={handleShareWin}
+                          disabled={shareBusy}
+                          activeOpacity={0.85}
+                        >
+                          {shareBusy
+                            ? <ActivityIndicator size="small" color="#fff" />
+                            : <Text style={styles.shareWinBtnTxt}>📤 {t.share.shareBtn}</Text>}
+                        </TouchableOpacity>
+                      </View>
+                    </View>
+                  )}
+
                   {(() => {
-                    const myLoserEntry = revealList.find((c) => c.isMine);
                     const topVotes = roundResult.winners[0]?.votes;
                     const margin = myLoserEntry && topVotes !== undefined ? topVotes - myLoserEntry.votes : null;
                     if (margin === null || margin < 1 || margin > 3) return null;
@@ -2332,9 +2358,12 @@ export default function PartyScreen() {
       {/* ── Share-as-image: ShareCard rendered off-screen (far outside
           the viewport, not opacity:0 — some platforms skip rendering
           fully transparent views) so it's already painted by the time
-          the winner card's "Teilen" button can be tapped. Mounted only
-          while there's a winning entry that's mine. ── */}
-      {myWin && (
+          either card's "Teilen" button can be tapped. Mounted for
+          whichever of the two is mine this round (mutually exclusive —
+          winners are excluded from revealList, see startReveal), so both
+          the winner and non-winner "Teilen" buttons share one ref/handler
+          (handleShareWin) — it just captures whatever's mounted here. ── */}
+      {myWin ? (
         <View style={styles.shareCardOffscreen} pointerEvents="none">
           <ViewShot ref={shareCardRef} options={{ format: "png", quality: 1, width: 1080, height: 1920 }}>
             <ShareCard
@@ -2351,7 +2380,26 @@ export default function PartyScreen() {
             />
           </ViewShot>
         </View>
-      )}
+      ) : myLoserEntry ? (
+        <View style={styles.shareCardOffscreen} pointerEvents="none">
+          <ViewShot ref={shareCardRef} options={{ format: "png", quality: 1, width: 1080, height: 1920 }}>
+            <ShareCard
+              variant="result"
+              lang={lang}
+              questionText={questionText}
+              answerText={myLoserEntry.text}
+              style={null}
+              username={myLoserEntry.name ?? t.party.guestLabel}
+              level={level}
+              companion={companion}
+              companionStage={companionStage}
+              votes={myLoserEntry.votes}
+              winnerText={roundResult?.winners[0]?.text}
+              winnerVotes={roundResult?.winners[0]?.votes}
+            />
+          </ViewShot>
+        </View>
+      ) : null}
 
       <ReportModal
         visible={!!reportingId}
@@ -2565,6 +2613,11 @@ const styles = StyleSheet.create({
   winnerTxt:    { fontSize: 17, fontWeight: "700", color: Colors.text, lineHeight: 24 },
   winnerVotesRow: { alignItems: "center", gap: Spacing.sm },
   winnerVotes:  { ...Typography.caption, color: Colors.amber, fontWeight: "700" },
+  // Bug #6: every non-winning player's own persistent result card,
+  // rendered alongside winnerCard(s) — same shape, neutral (not gold)
+  // border so it doesn't read as a second winner.
+  yourResultCard: { backgroundColor: Colors.surface, borderRadius: BorderRadius.xl, padding: Spacing.lg, borderWidth: 1, borderColor: Colors.border, gap: 6 },
+  yourResultLabel: { ...Typography.label, color: Colors.sub, textTransform: "uppercase", letterSpacing: 1 },
   shareWinBtn: {
     flexDirection: "row",
     alignItems: "center",
