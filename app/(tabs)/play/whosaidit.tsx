@@ -257,6 +257,16 @@ export default function WhoSaidItScreen() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [room?.phase, room?.round_number]);
 
+  // ── Host force-ended the room — non-host players redirect silently back.
+  // The host's own client is unaffected: leaveRoom() clears room from
+  // Zustand synchronously inside handleLeave, before endRoom's fire-and-
+  // forget write could possibly arrive back on the realtime channel.
+  useEffect(() => {
+    if (room?.phase !== "closed") return;
+    handleLeave();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [room?.phase]);
+
   // Anchored to room.round_advanced_at (+ANSWER_TIME) instead of counting
   // down a local integer — a bare per-tick decrement drifts between
   // devices (JS timer imprecision, worse under Android's more aggressive
@@ -403,6 +413,12 @@ export default function WhoSaidItScreen() {
   };
 
   const handleLeave = () => {
+    // Bug #9 fix: host leaving ends the room for everyone — same fire-and-forget
+    // pattern as party.tsx. Non-hosts just call leaveRoom() and reset locally.
+    const currentRoom = useRoomStore.getState().room;
+    if (isHost && currentRoom) {
+      roomsApi.endRoom(currentRoom.id, useRoomStore.getState().hostToken ?? undefined).catch(() => {});
+    }
     stopTimer();
     leaveRoom();
     setPhase("entry");

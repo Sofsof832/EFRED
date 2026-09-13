@@ -383,6 +383,16 @@ export default function CoupleScreen() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [room?.phase, phase]);
 
+  // ── Host force-ended the room — non-host players redirect silently back.
+  // The host's own client is unaffected: leaveRoom() clears room from
+  // Zustand synchronously inside handleLeave, before endRoom's fire-and-
+  // forget write could possibly arrive back on the realtime channel.
+  useEffect(() => {
+    if (room?.phase !== "closed") return;
+    handleLeave();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [room?.phase]);
+
   // ── Round advanced (either partner tapped "Weiter") or game ended ──
   useEffect(() => {
     if (!room || phase === "entry" || phase === "lobby") return;
@@ -620,6 +630,12 @@ export default function CoupleScreen() {
   };
 
   const handleLeave = () => {
+    // Bug #9 fix: host leaving ends the room for everyone — same fire-and-forget
+    // pattern as party.tsx. Non-hosts just call leaveRoom() and reset locally.
+    const currentRoom = useRoomStore.getState().room;
+    if (isHost && currentRoom) {
+      roomsApi.endRoom(currentRoom.id, useRoomStore.getState().hostToken ?? undefined).catch(() => {});
+    }
     stopTimer();
     leaveRoom();
     setPhase("entry");

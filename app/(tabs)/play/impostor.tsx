@@ -43,7 +43,7 @@ import { safeImpact, safeNotification } from "../../../lib/haptics";
 import { playSound } from "../../../lib/sound";
 import { Colors, Spacing, Typography, BorderRadius } from "../../../constants/design";
 import { useLangStore, useAuthStore, useRoomStore, type Room } from "../../../store";
-import { rooms as roomsApi, answers as answersApi, questions as questionsApi } from "../../../lib/supabase";
+import { rooms as roomsApi, answers as answersApi, questions as questionsApi, serverNow } from "../../../lib/supabase";
 import type { Enums } from "../../../lib/database.types";
 import { translations, LANGS, type Lang } from "../../../lib/i18n";
 import { flexRow } from "../../../lib/rtl";
@@ -214,29 +214,42 @@ export default function ImpostorScreen() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [room?.phase, room?.round_number]);
 
+  // ── Host force-ended the room — non-host players redirect silently back.
+  // The host's own client is unaffected: leaveRoom() clears room from
+  // Zustand synchronously inside handleLeave, before endRoom's fire-and-
+  // forget write could possibly arrive back on the realtime channel.
+  useEffect(() => {
+    if (room?.phase !== "closed") return;
+    handleLeave();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [room?.phase]);
+
   // Anchored to room.round_advanced_at (+ANSWER_TIME) instead of counting
   // down a local integer — a bare per-tick decrement drifts between
   // devices (JS timer imprecision, worse under Android's more aggressive
   // background/low-power throttling than iOS), and every client reading
   // the same DB timestamp gives everyone the same countdown instead of
   // each starting their own clock whenever their socket happened to
-  // receive the round-start update. Falls back to Date.now() when
+  // receive the round-start update. Falls back to serverNow() when
   // round_advanced_at isn't set yet (round 1 — start_game never writes
   // it, see room-actions/index.ts). enterAnswering awaits
   // fetchMyQuestionWithRetry before calling this — reading the deadline
   // fresh here (not captured earlier) correctly reflects any time already
   // lost to that retry loop, same as every other client's clock.
+  // Bug #7 fix: serverNow() instead of Date.now() so a device clock
+  // running ahead/behind the Supabase server doesn't give each player a
+  // different countdown.
   const startTimer = () => {
     if (timerRef.current) clearInterval(timerRef.current);
     const currentRoom = useRoomStore.getState().room;
     const anchorMs = currentRoom?.round_advanced_at
       ? new Date(currentRoom.round_advanced_at).getTime()
-      : Date.now();
+      : serverNow();
     const deadline = anchorMs + ANSWER_TIME * 1000;
 
     let lastRemaining = Infinity;
     const tick = () => {
-      const remaining = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
+      const remaining = Math.max(0, Math.ceil((deadline - serverNow()) / 1000));
       if (remaining !== lastRemaining) {
         if (remaining <= 5 && remaining > 0) safeImpact(Haptics.ImpactFeedbackStyle.Light);
         lastRemaining = remaining;
@@ -358,6 +371,12 @@ export default function ImpostorScreen() {
   };
 
   const handleLeave = () => {
+    // Bug #9 fix: host leaving ends the room for everyone — same fire-and-forget
+    // pattern as party.tsx. Non-hosts just call leaveRoom() and reset locally.
+    const currentRoom = useRoomStore.getState().room;
+    if (isHost && currentRoom) {
+      roomsApi.endRoom(currentRoom.id, useRoomStore.getState().hostToken ?? undefined).catch(() => {});
+    }
     stopTimer();
     leaveRoom();
     setPhase("entry");
