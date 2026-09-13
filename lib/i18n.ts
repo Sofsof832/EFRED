@@ -389,6 +389,17 @@ export interface Translations {
     shareAllDialogTitle: string;
     shareAllSubhead: string;
   };
+  // Feature #3: first-time tutorial overlay (components/TutorialOverlay.tsx),
+  // shown once per device after login — see TUTORIAL_KEY there. Fixed 5
+  // slides, tuple arrays (not a per-slide sub-object) matching the existing
+  // couple.levelNames precedent for a fixed-length translated list.
+  tutorial: {
+    skipBtn: string;
+    nextBtn: string;
+    doneBtn: string;
+    slideTitles: [string, string, string, string, string];
+    slideBodies: [string, string, string, string, string];
+  };
   notifications: {
     prePromptMsg: string;
     prePromptYes: string;
@@ -1399,6 +1410,25 @@ export const translations: Record<Lang, Translations> = {
       shareAllDialogTitle: "Alle Antworten teilen",
       shareAllSubhead:     "Meine 3 Antworten von heute",
     },
+    tutorial: {
+      skipBtn: "Überspringen",
+      nextBtn: "Weiter",
+      doneBtn: "Los geht's! 🚀",
+      slideTitles: [
+        "Tagesfragen",
+        "Reaktionen",
+        "Dein Begleiter",
+        "Party-Modi",
+        "Frage vorschlagen",
+      ],
+      slideBodies: [
+        "Jeden Tag warten 3 neue Fragen auf dich. Einfach lesen und antworten — mehr braucht's nicht.",
+        "Andere Spieler reagieren mit Emojis auf deine Antworten. Diese Reaktionen bestimmen, wie sich dein Begleiter entwickelt.",
+        "Dein Begleiter wächst und verändert sich, je mehr du spielst und je mehr Reaktionen du bekommst.",
+        "Spiel mit Freunden: Crew, Zu zweit, Der Hochstapler, Wer hat das gesagt? und mehr.",
+        "Du hast eine gute Frage? Reiche sie ein — vielleicht spielt sie bald die ganze Community.",
+      ],
+    },
     notifications: {
       prePromptMsg:        "🌍 Willst du erinnert werden, wenn die Welt eine neue Frage denkt?",
       prePromptYes:        "Ja, erinnere mich",
@@ -2322,6 +2352,26 @@ export const translations: Record<Lang, Translations> = {
       shareAllBtn:         "مشاركة الكل",
       shareAllDialogTitle: "مشاركة كل الإجابات",
       shareAllSubhead:     "إجاباتي الثلاث اليوم",
+    },
+    // Gulf dialect, per instruction.
+    tutorial: {
+      skipBtn: "تخطي",
+      nextBtn: "→ التالي",
+      doneBtn: "يلا نلعب! 🚀",
+      slideTitles: [
+        "أسئلة اليوم",
+        "التفاعلات",
+        "رفيقك",
+        "أوضاع الحفلة",
+        "اقترح سؤال",
+      ],
+      slideBodies: [
+        "كل يوم فيه 3 أسئلة جديدة تنتظرك. بس اقرأ وجاوب — ما تحتاج أكثر من كذا.",
+        "اللاعبين الثانيين يتفاعلون على إجاباتك بالإيموجي. هالتفاعلات هي اللي تحدد كيف يتطور رفيقك.",
+        "رفيقك يكبر ويتغير كل ما لعبت أكثر وحصلت تفاعلات أكثر.",
+        "العب مع أصحابك: طاقم، ثنائي، المحتال، مين قالها؟ وأكثر.",
+        "عندك سؤال حلو؟ رسله — يمكن يلعبه المجتمع كله.",
+      ],
     },
     notifications: {
       prePromptMsg:        "🌍 هل تريد أن نذكّرك عندما يفكر العالم بسؤال جديد؟",
@@ -3250,6 +3300,25 @@ export const translations: Record<Lang, Translations> = {
       shareAllBtn:         "Share all",
       shareAllDialogTitle: "Share all answers",
       shareAllSubhead:     "My 3 answers today",
+    },
+    tutorial: {
+      skipBtn: "Skip",
+      nextBtn: "Next",
+      doneBtn: "Let's go! 🚀",
+      slideTitles: [
+        "Daily Questions",
+        "Reactions",
+        "Your Companion",
+        "Party Modes",
+        "Suggest a Question",
+      ],
+      slideBodies: [
+        "Every day brings 3 new questions. Just read and answer — that's it.",
+        "Other players react to your answers with emoji. Those reactions shape how your companion develops.",
+        "Your companion grows and changes the more you play and the more reactions you receive.",
+        "Play with friends: Crew, Couples, The Impostor, Who Said It? and more.",
+        "Got a good question? Submit it — it might get played by the whole community.",
+      ],
     },
     notifications: {
       prePromptMsg:        "🌍 Want to be reminded when the world thinks up a new question?",

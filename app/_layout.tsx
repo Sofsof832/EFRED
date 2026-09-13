@@ -12,6 +12,7 @@ import { ONBOARDED_KEY } from "./onboarding";
 import { supabase, auth, calibrateServerClock } from "../lib/supabase";
 import { useAuthStore, useProgressStore, type User } from "../store";
 import { recoveryLink } from "../lib/recoveryLink";
+import { TutorialOverlay } from "../components/TutorialOverlay";
 
 // Bug #7 fix — calibrate device clock vs. server clock once at startup
 // so all game timers compute elapsed time against the same reference.
@@ -251,7 +252,15 @@ function RootLayout() {
       {!ready ? (
         <View style={{ flex: 1, backgroundColor: Colors.bg }} />
       ) : (
-        <Stack screenOptions={SCREEN_OPTIONS} />
+        <>
+          <Stack screenOptions={SCREEN_OPTIONS} />
+          {/* Feature #3: self-gating (checks AsyncStorage + the logged-in
+              user itself) — renders null until there's a real session that
+              hasn't seen it yet. Sibling to Stack, not a route, so it
+              overlays whatever screen is already showing rather than
+              redirecting anywhere. */}
+          <TutorialOverlay />
+        </>
       )}
     </SafeAreaProvider>
   );
