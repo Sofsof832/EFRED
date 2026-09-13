@@ -554,11 +554,17 @@ export interface Translations {
     bothAnswered: string;
     yourAnswer: string;
     partnerAnswer: string;
-    matchButton: string;
+    agreeButton: string;
+    disagreeButton: string;
+    waitingForPartnerChoice: string;
     matchedToast: string;
     nextQuestion: string;
-    gameCompleteTitle: string;
-    gameCompleteSub: string;
+    compatTitleNew: string;
+    compatTitleDeep: string;
+    compatLabelNew: (percentage: number) => string;
+    compatLabelDeep: (percentage: number) => string;
+    questionsAgreedLabel: (agreed: number, total: number) => string;
+    shareCompatButton: string;
     leaveLobby: string;
   };
   // "Wer hat das gesagt?" — a Party variant reached via its own card on
@@ -1529,11 +1535,27 @@ export const translations: Record<Lang, Translations> = {
       bothAnswered:         "Ihr habt beide geantwortet! 💜",
       yourAnswer:           "Deine Antwort",
       partnerAnswer:        "Antwort deines Partners",
-      matchButton:          "😍 Das trifft es",
-      matchedToast:         "Ihr passt zusammen! +15 XP 💜",
+      agreeButton:          "❤️ Wir stimmen überein",
+      disagreeButton:       "💔 Wir sehen es anders",
+      waitingForPartnerChoice: "Warte auf deinen Partner…",
+      matchedToast:         "Ihr stimmt überein! +5 XP 💜",
       nextQuestion:         "Weiter",
-      gameCompleteTitle:    "Geschafft! 💜",
-      gameCompleteSub:      "Ihr habt alle Stufen durchlaufen.",
+      compatTitleNew:       "Wie ähnlich seid ihr?",
+      compatTitleDeep:      "Wie gut kennt ihr euch?",
+      compatLabelNew: (p) =>
+        p >= 80 ? "Ihr denkt erstaunlich ähnlich 🌟" :
+        p >= 60 ? "Viel gemeinsam 😊" :
+        p >= 40 ? "Interessante Unterschiede 🤔" :
+        p >= 20 ? "Sehr verschieden — spannend! ⚡" :
+        "Gegensätze ziehen sich an 💫",
+      compatLabelDeep: (p) =>
+        p >= 80 ? "Seelenverwandte 💫" :
+        p >= 60 ? "Tiefe Verbindung 🔥" :
+        p >= 40 ? "Gutes Team 🤝" :
+        p >= 20 ? "Ihr wachst noch zusammen 🌱" :
+        "Noch viel zu entdecken 🗺️",
+      questionsAgreedLabel: (agreed, total) => `${agreed} von ${total} Fragen übereinstimmend`,
+      shareCompatButton:    "📤 Teilen",
       leaveLobby:           "Verlassen",
     },
     whosaidit: {
@@ -2435,11 +2457,31 @@ export const translations: Record<Lang, Translations> = {
       bothAnswered:         "الاتنين جاوبتوا! 💜",
       yourAnswer:           "إجابتك",
       partnerAnswer:        "إجابة شريكك",
-      matchButton:          "😍 ده ظبط",
-      matchedToast:         "متفقين مع بعض! +15 XP 💜",
+      // New agree/disagree + compatibility copy is Gulf dialect, per
+      // instruction — note this reads inconsistently next to the
+      // surrounding Egyptian-dialect couple.* strings above (ده, كمّل,
+      // خلصتوا) still shipped in this file.
+      agreeButton:          "❤️ إحنا متفقين",
+      disagreeButton:       "💔 مب متفقين",
+      waitingForPartnerChoice: "ننتظر اختيار شريكك…",
+      matchedToast:         "متفقين مع بعض! +5 XP 💜",
       nextQuestion:         "كمّل",
-      gameCompleteTitle:    "خلصتوا! 💜",
-      gameCompleteSub:      "عديتوا كل المستويات.",
+      compatTitleNew:       "شقد متشابهين؟",
+      compatTitleDeep:      "شقد تعرفون بعض؟",
+      compatLabelNew: (p) =>
+        p >= 80 ? "تفكيركم متشابه وايد 🌟" :
+        p >= 60 ? "عندكم أشياء وايدة مشتركة 😊" :
+        p >= 40 ? "فروقات حلوة 🤔" :
+        p >= 20 ? "مختلفين وايد — حماس! ⚡" :
+        "الأضداد تنجذب 💫",
+      compatLabelDeep: (p) =>
+        p >= 80 ? "توأم روح 💫" :
+        p >= 60 ? "ارتباط عميق 🔥" :
+        p >= 40 ? "فريق زين 🤝" :
+        p >= 20 ? "لسه تكبرون مع بعض 🌱" :
+        "فيه وايد تكتشفونه 🗺️",
+      questionsAgreedLabel: (agreed, total) => `${agreed} من ${total} أسئلة متفقين عليها`,
+      shareCompatButton:    "📤 شارك",
       leaveLobby:           "خروج",
     },
     whosaidit: {
@@ -3341,11 +3383,27 @@ export const translations: Record<Lang, Translations> = {
       bothAnswered:         "You both answered! 💜",
       yourAnswer:           "Your answer",
       partnerAnswer:        "Partner's answer",
-      matchButton:          "😍 That's so true",
-      matchedToast:         "You match! +15 XP 💜",
+      agreeButton:          "❤️ We agree",
+      disagreeButton:       "💔 We see it differently",
+      waitingForPartnerChoice: "Waiting for your partner…",
+      matchedToast:         "You agree! +5 XP 💜",
       nextQuestion:         "Continue",
-      gameCompleteTitle:    "All done! 💜",
-      gameCompleteSub:      "You made it through every level.",
+      compatTitleNew:       "How alike are you?",
+      compatTitleDeep:      "How well do you know each other?",
+      compatLabelNew: (p) =>
+        p >= 80 ? "You think remarkably alike 🌟" :
+        p >= 60 ? "You have a lot in common 😊" :
+        p >= 40 ? "Interesting differences 🤔" :
+        p >= 20 ? "Very different — exciting! ⚡" :
+        "Opposites attract 💫",
+      compatLabelDeep: (p) =>
+        p >= 80 ? "Soulmates 💫" :
+        p >= 60 ? "Deep connection 🔥" :
+        p >= 40 ? "Good team 🤝" :
+        p >= 20 ? "Still growing together 🌱" :
+        "Still so much to discover 🗺️",
+      questionsAgreedLabel: (agreed, total) => `${agreed} of ${total} questions agreed on`,
+      shareCompatButton:    "📤 Share",
       leaveLobby:           "Leave",
     },
     whosaidit: {

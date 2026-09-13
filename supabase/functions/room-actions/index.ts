@@ -249,7 +249,6 @@ serve(async (req: Request) => {
     close_round: { max: 50, windowSeconds: 3600 },
     advance_round: { max: 50, windowSeconds: 3600 },
     skip_question: { max: 30, windowSeconds: 3600 },
-    couple_reveal: { max: 200, windowSeconds: 3600 },
     close_answering: { max: 50, windowSeconds: 3600 },
     close_impostor_answering: { max: 50, windowSeconds: 3600 },
     close_guessme_answering: { max: 50, windowSeconds: 3600 },
@@ -1431,9 +1430,11 @@ serve(async (req: Request) => {
 
       // ── Couple mode: no voting, no winner — just advance ──────────
       // "Both answered, then compare" has nothing for this function to
-      // decide; the reveal itself (side-by-side answers, optional mutual
-      // "Das trifft es" tap) is handled entirely by the couple_reveal
-      // action below. This is purely the "we're both ready, move on" step.
+      // decide; the reveal itself (side-by-side answers, each partner's
+      // agree/disagree vote) is handled client-side against
+      // public.couple_agreements directly, not through room-actions — see
+      // supabase/sql/couple_agreements.sql. This is purely the "we're both
+      // ready, move on" step.
       if (room.mode === "couple") {
         const { isLastRound } = await advanceRoomRound(supabase, room);
         const { data: freshRoom } = await supabase.from("rooms").select("*").eq("id", room_id).single();
@@ -1615,91 +1616,12 @@ serve(async (req: Request) => {
       );
     }
 
-    // ── COUPLE MODE: "Das trifft es" mutual-love tap ───────────
-    // Either partner taps this on the OTHER partner's answer (the client
-    // never shows this button on your own answer). Awarding is handled by
-    // couple_love_answer's atomic array-append + RETURNING — see
-    // supabase/sql/couple_mode.sql for why a naive read-then-write here
-    // would double-award on two near-simultaneous taps.
-    case "couple_reveal": {
-      const { room_id, answer_id } = payload;
-
-      const { data: answerRow } = await supabase
-        .from("answers")
-        .select("id, room_id, question_id, user_id")
-        .eq("id", answer_id)
-        .eq("room_id", room_id)
-        .single();
-
-      if (!answerRow) {
-        return new Response(JSON.stringify({ error: "Invalid answer" }), {
-          status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" },
-        });
-      }
-      if (answerRow.user_id === user!.id) {
-        return new Response(JSON.stringify({ error: "Can't love your own answer" }), {
-          status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" },
-        });
-      }
-
-      const { data: room } = await supabase.from("rooms").select("mode").eq("id", room_id).single();
-      if (room?.mode !== "couple") {
-        return new Response(JSON.stringify({ error: "Not a couple room" }), {
-          status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" },
-        });
-      }
-
-      const { data: loveResult, error: loveError } = await supabase.rpc("couple_love_answer", {
-        p_room_id: room_id,
-        p_question_id: answerRow.question_id,
-        p_user_id: user!.id,
-      });
-      if (loveError) {
-        return new Response(JSON.stringify({ error: loveError.message }), {
-          status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" },
-        });
-      }
-      const justCompleted = !!loveResult?.[0]?.just_completed;
-
-      if (justCompleted) {
-        // Both partners loved each other's answer this question — flat
-        // +15 XP each, registered users only (a guest partner has no
-        // users row to credit; still counts as a match visually for both).
-        const { data: participants } = await supabase
-          .from("room_participants")
-          .select("user_id")
-          .eq("room_id", room_id);
-
-        for (const p of participants ?? []) {
-          if (!p.user_id) continue;
-          const { data: partnerUser } = await supabase
-            .from("users")
-            .select("xp")
-            .eq("id", p.user_id)
-            .single();
-          if (!partnerUser) continue;
-
-          const newXp = (partnerUser.xp ?? 0) + 15;
-          const { data: levelRow } = await supabase
-            .from("level_thresholds")
-            .select("level")
-            .lte("xp_required", newXp)
-            .order("xp_required", { ascending: false })
-            .limit(1)
-            .maybeSingle();
-
-          await supabase
-            .from("users")
-            .update({ xp: newXp, level: levelRow?.level ?? 1 })
-            .eq("id", p.user_id);
-        }
-      }
-
-      return new Response(
-        JSON.stringify({ matched: justCompleted }),
-        { headers: { ...corsHeaders, "Content-Type": "application/json" } }
-      );
-    }
+    // couple_reveal (the old "Das trifft es" single love-tap action) was
+    // removed here — replaced by the agree/disagree mechanic, which writes
+    // directly to public.couple_agreements from the client (RLS-gated, no
+    // edge function involved) and awards its bonus via the
+    // couple_agreement_bonus RPC. See supabase/sql/couple_agreements.sql.
+    // couple_loves/couple_love_answer are left in the database, unused.
 
     default:
       return new Response(JSON.stringify({ error: "Unknown action" }), {

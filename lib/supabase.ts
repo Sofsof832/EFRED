@@ -897,10 +897,10 @@ export const rooms = {
       onAnswerNew?: (payload: any) => void;
       onVoteUpdate?: (payload: any) => void;
       onRoomUpdate?: (payload: any) => void;
-      // Couple mode only — fires on INSERT/UPDATE of the (room, question)
-      // couple_loves row, i.e. whenever either partner taps "Das trifft
-      // es" for the current question (see supabase/sql/couple_mode.sql).
-      onCoupleLoveUpdate?: (payload: any) => void;
+      // Couple mode only — fires on INSERT of a couple_agreements row,
+      // i.e. whenever either partner taps agree/disagree for the current
+      // round (see supabase/sql/couple_agreements.sql).
+      onCoupleAgreementUpdate?: (payload: any) => void;
     }
   ) => {
     return supabase
@@ -908,9 +908,9 @@ export const rooms = {
       .on("postgres_changes", {
         event: "*",
         schema: "public",
-        table: "couple_loves",
+        table: "couple_agreements",
         filter: `room_id=eq.${room_id}`,
-      }, callbacks.onCoupleLoveUpdate ?? (() => {}))
+      }, callbacks.onCoupleAgreementUpdate ?? (() => {}))
       .on("postgres_changes", {
         event: "INSERT",
         schema: "public",
@@ -1048,43 +1048,47 @@ export const rooms = {
     return (await res.json()).room;
   },
 
-  // Couple mode only — current (room, question) mutual-love state, so a
-  // client can reflect "partner already loved this" (e.g. after a realtime
-  // onCoupleLoveUpdate event) without waiting on its own tap's response.
-  getCoupleLove: async (room_id: string, question_id: string) => {
-    const { data, error } = await supabase
-      .from("couple_loves")
-      .select("loved_user_ids")
-      .eq("room_id", room_id)
-      .eq("question_id", question_id)
-      .maybeSingle();
+  // Couple mode only — the current user's own agree/disagree tap for a
+  // round. Direct table insert, not a room-actions call: RLS
+  // (couple_agreements_insert in supabase/sql/couple_agreements.sql)
+  // already enforces user_id = auth.uid() and room participancy, so there's
+  // nothing left for a server-side action to check. Row-per-user, not an
+  // array-append like the old couple_loves — each partner writes their own
+  // row, so there's no concurrent-write race to guard against.
+  submitCoupleAgreement: async (room_id: string, round_number: number, agreed: boolean) => {
+    const { data: { user } } = await supabase.auth.getUser();
+    if (!user) throw new Error("Not authenticated");
+    const { error } = await supabase
+      .from("couple_agreements")
+      .insert({ room_id, round_number, user_id: user.id, agreed });
     if (error) throw error;
-    return data as { loved_user_ids: string[] } | null;
   },
 
-  // Couple mode only: tap "😍 Das trifft es" on the PARTNER's answer
-  // (never your own — the server 400s that). answer_id is the partner's
-  // answer for the current question. Returns { matched: true } only for
-  // whichever of the two taps completes the mutual match (see
-  // couple_love_answer in supabase/sql/couple_mode.sql) — that's the one
-  // call that actually earns both partners +15 XP.
-  coupleReveal: async (room_id: string, answer_id: string) => {
-    const session = await supabase.auth.getSession();
-    const token = session.data.session?.access_token;
+  // Couple mode only — every agreement row for a room (both partners,
+  // every round so far). Used to derive the current round's two choices
+  // during the reveal screen, and to compute the end-of-game compatibility
+  // score from every round at once. RLS already scopes this to the
+  // caller's own room (couple_agreements_select).
+  getCoupleAgreements: async (room_id: string) => {
+    const { data, error } = await supabase
+      .from("couple_agreements")
+      .select("round_number, user_id, agreed")
+      .eq("room_id", room_id);
+    if (error) throw error;
+    return (data ?? []) as { round_number: number; user_id: string; agreed: boolean }[];
+  },
 
-    const res = await fetch(`${SUPABASE_URL}/functions/v1/room-actions`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${token}`,
-      },
-      body: JSON.stringify({ action: "couple_reveal", payload: { room_id, answer_id } }),
+  // Couple mode only — the +5 XP mutual-agreement bonus (see
+  // couple_agreement_bonus in supabase/sql/couple_agreements.sql). That RPC
+  // re-verifies both partners actually agreed and guards against being
+  // called twice for the same round — safe to call speculatively, errors
+  // are expected/ignorable when this client loses a race to be first.
+  awardCoupleAgreementBonus: async (room_id: string, round_number: number) => {
+    const { error } = await supabase.rpc("couple_agreement_bonus", {
+      p_room_id: room_id,
+      p_round_number: round_number,
     });
-    if (!res.ok) {
-      const err = await res.json().catch(() => ({}));
-      throw new Error(err.error ?? "Failed to react");
-    }
-    return res.json() as Promise<{ matched: boolean }>;
+    if (error) throw error;
   },
 
   // "Wer hat das gesagt?" only — host-only: atomically ends the answering

@@ -346,6 +346,44 @@ export type Database = {
           },
         ]
       }
+      couple_agreements: {
+        Row: {
+          agreed: boolean
+          bonus_awarded: boolean
+          created_at: string
+          id: string
+          room_id: string
+          round_number: number
+          user_id: string
+        }
+        Insert: {
+          agreed: boolean
+          bonus_awarded?: boolean
+          created_at?: string
+          id?: string
+          room_id: string
+          round_number: number
+          user_id: string
+        }
+        Update: {
+          agreed?: boolean
+          bonus_awarded?: boolean
+          created_at?: string
+          id?: string
+          room_id?: string
+          round_number?: number
+          user_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "couple_agreements_room_id_fkey"
+            columns: ["room_id"]
+            isOneToOne: false
+            referencedRelation: "rooms"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       couple_loves: {
         Row: {
           created_at: string
@@ -1116,6 +1154,7 @@ export type Database = {
           id: string
           is_active: boolean
           is_daily: boolean
+          is_reviewed: boolean
           play_count: number
           question_type: Database["public"]["Enums"]["question_type"]
           show_author: boolean
@@ -1138,6 +1177,7 @@ export type Database = {
           id?: string
           is_active?: boolean
           is_daily?: boolean
+          is_reviewed?: boolean
           play_count?: number
           question_type?: Database["public"]["Enums"]["question_type"]
           show_author?: boolean
@@ -1160,6 +1200,7 @@ export type Database = {
           id?: string
           is_active?: boolean
           is_daily?: boolean
+          is_reviewed?: boolean
           play_count?: number
           question_type?: Database["public"]["Enums"]["question_type"]
           show_author?: boolean
@@ -1792,6 +1833,10 @@ export type Database = {
         Args: { target_user_id: string }
         Returns: undefined
       }
+      admin_mark_reviewed: {
+        Args: { p_question_id: string }
+        Returns: undefined
+      }
       admin_reject_submission: {
         Args: { note: string; submission_id: string }
         Returns: undefined
@@ -1861,6 +1906,10 @@ export type Database = {
           votes_against_impostor: number
           xp_awarded: number
         }[]
+      }
+      couple_agreement_bonus: {
+        Args: { p_room_id: string; p_round_number: number }
+        Returns: undefined
       }
       couple_love_answer: {
         Args: { p_question_id: string; p_room_id: string; p_user_id: string }
@@ -2103,6 +2152,7 @@ export type Database = {
           id: string
           is_active: boolean
           is_daily: boolean
+          is_reviewed: boolean
           play_count: number
           question_type: Database["public"]["Enums"]["question_type"]
           show_author: boolean
@@ -2146,10 +2196,7 @@ export type Database = {
           xp: number
         }[]
       }
-      get_room_mode_by_code: {
-        Args: { p_code: string }
-        Returns: string
-      }
+      get_room_mode_by_code: { Args: { p_code: string }; Returns: string }
       get_round_answers: {
         Args: { p_room_id: string; p_round_number: number }
         Returns: {
@@ -2396,12 +2443,12 @@ export type Tables<
   DefaultSchemaTableNameOrOptions extends
     | keyof (DefaultSchema["Tables"] & DefaultSchema["Views"])
     | { schema: keyof DatabaseWithoutInternals },
-  TableName extends DefaultSchemaTableNameOrOptions extends {
+  TableName extends (DefaultSchemaTableNameOrOptions extends {
     schema: keyof DatabaseWithoutInternals
   }
     ? keyof (DatabaseWithoutInternals[DefaultSchemaTableNameOrOptions["schema"]]["Tables"] &
         DatabaseWithoutInternals[DefaultSchemaTableNameOrOptions["schema"]]["Views"])
-    : never = never,
+    : never) = never,
 > = DefaultSchemaTableNameOrOptions extends {
   schema: keyof DatabaseWithoutInternals
 }
@@ -2425,11 +2472,11 @@ export type TablesInsert<
   DefaultSchemaTableNameOrOptions extends
     | keyof DefaultSchema["Tables"]
     | { schema: keyof DatabaseWithoutInternals },
-  TableName extends DefaultSchemaTableNameOrOptions extends {
+  TableName extends (DefaultSchemaTableNameOrOptions extends {
     schema: keyof DatabaseWithoutInternals
   }
     ? keyof DatabaseWithoutInternals[DefaultSchemaTableNameOrOptions["schema"]]["Tables"]
-    : never = never,
+    : never) = never,
 > = DefaultSchemaTableNameOrOptions extends {
   schema: keyof DatabaseWithoutInternals
 }
@@ -2450,11 +2497,11 @@ export type TablesUpdate<
   DefaultSchemaTableNameOrOptions extends
     | keyof DefaultSchema["Tables"]
     | { schema: keyof DatabaseWithoutInternals },
-  TableName extends DefaultSchemaTableNameOrOptions extends {
+  TableName extends (DefaultSchemaTableNameOrOptions extends {
     schema: keyof DatabaseWithoutInternals
   }
     ? keyof DatabaseWithoutInternals[DefaultSchemaTableNameOrOptions["schema"]]["Tables"]
-    : never = never,
+    : never) = never,
 > = DefaultSchemaTableNameOrOptions extends {
   schema: keyof DatabaseWithoutInternals
 }
@@ -2475,11 +2522,11 @@ export type Enums<
   DefaultSchemaEnumNameOrOptions extends
     | keyof DefaultSchema["Enums"]
     | { schema: keyof DatabaseWithoutInternals },
-  EnumName extends DefaultSchemaEnumNameOrOptions extends {
+  EnumName extends (DefaultSchemaEnumNameOrOptions extends {
     schema: keyof DatabaseWithoutInternals
   }
     ? keyof DatabaseWithoutInternals[DefaultSchemaEnumNameOrOptions["schema"]]["Enums"]
-    : never = never,
+    : never) = never,
 > = DefaultSchemaEnumNameOrOptions extends {
   schema: keyof DatabaseWithoutInternals
 }
@@ -2492,11 +2539,11 @@ export type CompositeTypes<
   PublicCompositeTypeNameOrOptions extends
     | keyof DefaultSchema["CompositeTypes"]
     | { schema: keyof DatabaseWithoutInternals },
-  CompositeTypeName extends PublicCompositeTypeNameOrOptions extends {
+  CompositeTypeName extends (PublicCompositeTypeNameOrOptions extends {
     schema: keyof DatabaseWithoutInternals
   }
     ? keyof DatabaseWithoutInternals[PublicCompositeTypeNameOrOptions["schema"]]["CompositeTypes"]
-    : never = never,
+    : never) = never,
 > = PublicCompositeTypeNameOrOptions extends {
   schema: keyof DatabaseWithoutInternals
 }

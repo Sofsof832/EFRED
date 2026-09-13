@@ -33,8 +33,10 @@ import { useLocalSearchParams } from "expo-router";
 import { LinearGradient } from "expo-linear-gradient";
 import * as Haptics from "expo-haptics";
 import * as Clipboard from "expo-clipboard";
+import ViewShot from "react-native-view-shot";
 import { safeImpact, safeNotification } from "../../../lib/haptics";
 import { playSound } from "../../../lib/sound";
+import { captureAndShare } from "../../../lib/share";
 import { Colors, Spacing, Typography, BorderRadius, CoupleColors } from "../../../constants/design";
 import { useLangStore, useAuthStore, useRoomStore, useGameStore, type Room } from "../../../store";
 import { rooms as roomsApi, answers as answersApi, questions as questionsApi } from "../../../lib/supabase";
@@ -43,6 +45,7 @@ import { translations, LANGS, type Lang } from "../../../lib/i18n";
 import { flexRow } from "../../../lib/rtl";
 import { Avatar } from "../../../components/Avatar";
 import { QuestionAttribution } from "../../../components/QuestionAttribution";
+import { CoupleCompatibilityShareCard } from "../../../components/CoupleCompatibilityShareCard";
 import { showAlert } from "../../../lib/alert";
 import {
   COUPLE_LEVELS,
@@ -262,14 +265,21 @@ export default function CoupleScreen() {
     submittedByUserId: string; showAuthor: boolean; submitterUsername: string | null;
   } | null>(null);
   const [submitted, setSubmitted] = useState(false);
-  const [iTapped, setITapped] = useState(false);
-  const [partnerTapped, setPartnerTapped] = useState(false);
-  const [matched, setMatched] = useState(false);
+  const [myChoice, setMyChoice] = useState<"agree" | "disagree" | null>(null);
+  const [partnerChoice, setPartnerChoice] = useState<"agree" | "disagree" | null>(null);
   const [levelUpIndex, setLevelUpIndex] = useState(0);
+  const [compatScore, setCompatScore] = useState<{ agreedRounds: number; totalRounds: number } | null>(null);
+  const [shareBusy, setShareBusy] = useState(false);
 
   const mySubmittedAnswerId = useRef<string | null>(null);
   const lastRoundNumberRef = useRef<number | null>(null);
   const lastLevelIndexRef = useRef<number | null>(null);
+  // Guards awardCoupleAgreementBonus so it's only ever requested once per
+  // round from this client — the RPC itself is also server-guarded
+  // (bonus_awarded), this just avoids a redundant call/error on every
+  // realtime re-delivery of the same "both agreed" state.
+  const bonusRequestedRoundRef = useRef<number | null>(null);
+  const shareCardRef = useRef<ViewShot>(null);
   // The room's round_number at the moment THIS client entered it (create or
   // join) — always the room's true first round (1, or 13 for "deep"), since
   // a couple room's phase stays 'lobby' (round_number untouched) until both
@@ -428,14 +438,28 @@ export default function CoupleScreen() {
     if (phase === "answering" && submitted && answers.length >= 2) {
       stopTimer();
       setPhase("revealing");
-      refetchCoupleLoveState();
+      refetchAgreementState();
       startHeartLoop();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [phase, submitted, answers.length]);
 
+  // ── Game over — compute the end-of-game compatibility score once ──
   useEffect(() => {
-    if (!matched) return;
+    if (phase === "ended") fetchCompatibilityScore();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [phase]);
+
+  // ── Both partners have tapped agree/disagree for this round — show the
+  // result. Only the both-agreed case gets the celebration animation
+  // (reusing the pulse/toast originally built for the old mutual-love
+  // match) and the XP bonus; a disagreed/mixed result is deliberately
+  // neutral — no animation, no bonus, just the plain result shown in JSX.
+  useEffect(() => {
+    if (myChoice === null || partnerChoice === null) return;
+    const bothAgreed = myChoice === "agree" && partnerChoice === "agree";
+    if (!bothAgreed) return;
+
     matchToastAnim.setValue(0);
     matchPulse.setValue(0);
     Animated.sequence([
@@ -444,8 +468,24 @@ export default function CoupleScreen() {
       Animated.timing(matchToastAnim, { toValue: 0, duration: 400, useNativeDriver: true }),
     ]).start();
     Animated.spring(matchPulse, { toValue: 1, useNativeDriver: true, speed: 10, bounciness: 12 }).start();
+    safeNotification(Haptics.NotificationFeedbackType.Success);
+    playSound("win");
+
+    // Ref-guarded so a realtime re-delivery of the same state (e.g. a
+    // reconnect) doesn't re-request the bonus — the RPC itself is also
+    // server-guarded (bonus_awarded), this just avoids a redundant call.
+    const currentRoom = useRoomStore.getState().room;
+    if (currentRoom && bonusRequestedRoundRef.current !== currentRoom.round_number) {
+      bonusRequestedRoundRef.current = currentRoom.round_number;
+      roomsApi.awardCoupleAgreementBonus(currentRoom.id, currentRoom.round_number).catch(() => {
+        // Each partner's own client calls this for their own account (the
+        // RPC only ever credits auth.uid()) — a failure here just means
+        // this client already requested it for this round (bonus_awarded
+        // guard on the server), not a race with the partner's client.
+      });
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [matched]);
+  }, [myChoice, partnerChoice]);
 
   const startTimer = () => {
     stopTimer();
@@ -481,25 +521,31 @@ export default function CoupleScreen() {
     setTimeLeft(ANSWER_TIME);
     mySubmittedAnswerId.current = null;
     setSubmitted(false);
-    setITapped(false);
-    setPartnerTapped(false);
-    setMatched(false);
+    setMyChoice(null);
+    setPartnerChoice(null);
     setAnswers([]);
     setPhase("answering");
     startTimer();
   };
 
-  const refetchCoupleLoveState = async () => {
+  // Reads both partners' agree/disagree choices for the CURRENT round from
+  // couple_agreements. Called on entering `revealing` and as the realtime
+  // callback for INSERTs on that table (see subscribeToRoom below) — a
+  // plain re-fetch rather than deriving from the payload, since a payload
+  // only ever carries one row and this needs both.
+  const refetchAgreementState = async () => {
     const currentRoom = useRoomStore.getState().room;
-    if (!currentRoom?.question_id || !currentUser) return;
+    if (!currentRoom || !currentUser) return;
     try {
-      const row = await roomsApi.getCoupleLove(currentRoom.id, currentRoom.question_id);
-      const ids = row?.loved_user_ids ?? [];
-      setITapped(ids.includes(currentUser.id));
-      setPartnerTapped(ids.some((id) => id !== currentUser.id));
-      setMatched(ids.length >= 2);
+      const rows = await roomsApi.getCoupleAgreements(currentRoom.id);
+      const roundRows = rows.filter((r) => r.round_number === currentRoom.round_number);
+      const mine = roundRows.find((r) => r.user_id === currentUser.id);
+      const partner = roundRows.find((r) => r.user_id !== currentUser.id);
+      setMyChoice(mine ? (mine.agreed ? "agree" : "disagree") : null);
+      setPartnerChoice(partner ? (partner.agreed ? "agree" : "disagree") : null);
     } catch {
-      // Best-effort — the tap button's own response is still authoritative.
+      // Best-effort — the tap button's own response is still authoritative
+      // for this client's own choice.
     }
   };
 
@@ -517,7 +563,7 @@ export default function CoupleScreen() {
       onParticipantUpdate: refetchParticipants,
       onAnswerNew: refetchAnswers,
       onRoomUpdate: (payload: any) => useRoomStore.getState().setRoom(payload.new as Room),
-      onCoupleLoveUpdate: refetchCoupleLoveState,
+      onCoupleAgreementUpdate: refetchAgreementState,
     });
     setChannel(channel);
 
@@ -671,19 +717,19 @@ export default function CoupleScreen() {
     }
   };
 
-  const handleLoveTap = async (answerId: string) => {
-    if (!currentUser || !room || iTapped || busy) return;
+  // Each partner votes independently on whether the two answers just
+  // revealed feel aligned — not "tap the other person's answer" like the
+  // old love-tap, but a single choice about the pair as a whole. Optimistic
+  // local set; refetchAgreementState (fired by the realtime INSERT this
+  // causes) is what confirms it and picks up the partner's row.
+  const handleAgreementTap = async (choice: "agree" | "disagree") => {
+    if (!currentUser || !room || myChoice !== null || busy) return;
     safeImpact(Haptics.ImpactFeedbackStyle.Light);
-    setITapped(true);
+    setMyChoice(choice);
     try {
-      const res = await roomsApi.coupleReveal(room.id, answerId);
-      if (res.matched) {
-        setMatched(true);
-        safeNotification(Haptics.NotificationFeedbackType.Success);
-        playSound("win");
-      }
+      await roomsApi.submitCoupleAgreement(room.id, room.round_number, choice === "agree");
     } catch {
-      setITapped(false);
+      setMyChoice(null);
     }
   };
 
@@ -697,6 +743,47 @@ export default function CoupleScreen() {
       // Best-effort — either partner can just tap again.
     } finally {
       setBusy(false);
+    }
+  };
+
+  // Fired once on entering the "ended" phase (see the phase effect above)
+  // — aggregates every round's couple_agreements rows into the
+  // end-of-game percentage. A plain client-side reduce rather than a new
+  // RPC/view: at most 24 rows for the longest room, and RLS already
+  // permits reading every row for the caller's own room.
+  const fetchCompatibilityScore = async () => {
+    const currentRoom = useRoomStore.getState().room;
+    if (!currentRoom) return;
+    try {
+      const rows = await roomsApi.getCoupleAgreements(currentRoom.id);
+      const byRound = new Map<number, boolean[]>();
+      for (const r of rows) {
+        const list = byRound.get(r.round_number) ?? [];
+        list.push(r.agreed);
+        byRound.set(r.round_number, list);
+      }
+      let agreedRounds = 0;
+      for (const list of byRound.values()) {
+        if (list.length >= 2 && list.every(Boolean)) agreedRounds++;
+      }
+      setCompatScore({ agreedRounds, totalRounds: currentRoom.total_rounds ?? COUPLE_TOTAL_ROUNDS });
+    } catch {
+      setCompatScore({ agreedRounds: 0, totalRounds: currentRoom.total_rounds ?? COUPLE_TOTAL_ROUNDS });
+    }
+  };
+
+  // Captures the off-screen CoupleCompatibilityShareCard (rendered further
+  // below, mounted only while phase==='ended') — same captureAndShare
+  // helper Home/Party's own "Teilen" buttons use (see lib/share.ts).
+  const handleShareCompat = async () => {
+    setShareBusy(true);
+    try {
+      await captureAndShare(shareCardRef, t.share.dialogTitle);
+    } catch (err) {
+      console.error("[Couple] compatibility share failed:", err);
+      showAlert("", t.share.shareFailed);
+    } finally {
+      setShareBusy(false);
     }
   };
 
@@ -735,6 +822,17 @@ export default function CoupleScreen() {
   const entryPreviewRange = coupleMode ? COUPLE_MODE_LEVEL_INDEX[coupleMode] : { start: 0, end: COUPLE_LEVELS.length - 1 };
   const myAnswer = answers.find((a) => a.id === mySubmittedAnswerId.current);
   const partnerAnswer = answers.find((a) => a.id !== mySubmittedAnswerId.current);
+
+  // Which end-of-game copy set to use — derived from room.total_rounds,
+  // same reasoning as gameEndLevelIndex above: a joining partner never has
+  // the coupleMode URL param, only the host does, so this can't read from
+  // `coupleMode`. total_rounds:12 only ever happens for "Erstes Kapitel"
+  // (see coupleModeCreatePayload); every other room (plain "Zu zweit" or
+  // "Tiefe Verbindung") is 24 and shares "Tiefe Verbindung"'s copy.
+  const coupleModeForEnd: "new" | "deep" = room?.total_rounds === 12 ? "new" : "deep";
+  const compatPercentage = compatScore
+    ? Math.round((compatScore.agreedRounds / Math.max(1, compatScore.totalRounds)) * 100)
+    : 0;
   const partnerHasAnswered = !myAnswer && answers.length >= 1;
   const timerColor = timeLeft <= 10 ? Colors.red : CoupleColors.to;
 
@@ -987,27 +1085,42 @@ export default function CoupleScreen() {
                 </View>
 
                 <Animated.Text style={[styles.heartBetween, { transform: [{ scale: matchPulse.interpolate({ inputRange: [0, 1], outputRange: [1, 1.6] }) }] }]}>
-                  {matched ? "💞" : "🤍"}
+                  {myChoice !== null && partnerChoice !== null
+                    ? (myChoice === "agree" && partnerChoice === "agree" ? "💞" : "💔")
+                    : "🤍"}
                 </Animated.Text>
 
                 <View style={styles.revealCard}>
                   <Text style={styles.revealCardLabel}>{t.couple.partnerAnswer}</Text>
                   <Text style={[styles.revealCardTxt, isRtl && styles.rtl]}>{partnerAnswer?.text ?? ""}</Text>
-                  {currentUser && partnerAnswer && (
-                    <TouchableOpacity
-                      onPress={() => handleLoveTap(partnerAnswer.id)}
-                      disabled={iTapped}
-                      style={[styles.matchBtn, iTapped && styles.matchBtnOff]}
-                      activeOpacity={0.8}
-                    >
-                      <Text style={styles.matchBtnTxt}>{t.couple.matchButton}</Text>
-                    </TouchableOpacity>
-                  )}
-                  {partnerTapped && !matched && (
-                    <Text style={styles.partnerTappedHint}>💜</Text>
-                  )}
                 </View>
               </View>
+
+              {/* Each partner votes independently on whether the two
+                  answers above feel aligned — not tied to either card. */}
+              <View style={[styles.agreeRow, flexRow(isRtl)]}>
+                <TouchableOpacity
+                  onPress={() => handleAgreementTap("agree")}
+                  disabled={myChoice !== null}
+                  style={[styles.agreeBtn, myChoice === "agree" && styles.agreeBtnPicked, myChoice === "disagree" && styles.agreeBtnDimmed]}
+                  activeOpacity={0.8}
+                >
+                  <Text style={styles.agreeBtnEmoji}>❤️</Text>
+                  <Text style={[styles.agreeBtnTxt, isRtl && styles.rtl]}>{t.couple.agreeButton}</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  onPress={() => handleAgreementTap("disagree")}
+                  disabled={myChoice !== null}
+                  style={[styles.agreeBtn, myChoice === "disagree" && styles.agreeBtnPicked, myChoice === "agree" && styles.agreeBtnDimmed]}
+                  activeOpacity={0.8}
+                >
+                  <Text style={styles.agreeBtnEmoji}>💔</Text>
+                  <Text style={[styles.agreeBtnTxt, isRtl && styles.rtl]}>{t.couple.disagreeButton}</Text>
+                </TouchableOpacity>
+              </View>
+              {myChoice !== null && partnerChoice === null && (
+                <Text style={[styles.waitingTxt, isRtl && styles.rtl]}>{t.couple.waitingForPartnerChoice}</Text>
+              )}
 
               <Animated.View
                 pointerEvents="none"
@@ -1016,28 +1129,51 @@ export default function CoupleScreen() {
                 <Text style={styles.matchToastTxt}>{t.couple.matchedToast}</Text>
               </Animated.View>
 
-              {currentUser ? (
-                <TouchableOpacity onPress={handleAdvanceRound} disabled={busy} activeOpacity={0.85}>
-                  <LinearGradient
-                    colors={[CoupleColors.from, CoupleColors.to]}
-                    start={{ x: 0, y: 0 }} end={{ x: 1, y: 0 }}
-                    style={styles.nextBtn}
-                  >
-                    {busy ? <ActivityIndicator color="#fff" /> : <Text style={styles.nextBtnTxt}>{t.couple.nextQuestion}</Text>}
-                  </LinearGradient>
-                </TouchableOpacity>
-              ) : (
-                <Text style={[styles.waitingTxt, isRtl && styles.rtl]}>{t.couple.waitingForPartner}</Text>
-              )}
+              {myChoice !== null && partnerChoice !== null ? (
+                currentUser ? (
+                  <TouchableOpacity onPress={handleAdvanceRound} disabled={busy} activeOpacity={0.85}>
+                    <LinearGradient
+                      colors={[CoupleColors.from, CoupleColors.to]}
+                      start={{ x: 0, y: 0 }} end={{ x: 1, y: 0 }}
+                      style={styles.nextBtn}
+                    >
+                      {busy ? <ActivityIndicator color="#fff" /> : <Text style={styles.nextBtnTxt}>{t.couple.nextQuestion}</Text>}
+                    </LinearGradient>
+                  </TouchableOpacity>
+                ) : (
+                  <Text style={[styles.waitingTxt, isRtl && styles.rtl]}>{t.couple.waitingForPartner}</Text>
+                )
+              ) : null}
             </View>
           )}
 
-          {/* ══════════════ ENDED ══════════════ */}
+          {/* ══════════════ ENDED (compatibility score) ══════════════ */}
           {phase === "ended" && (
             <View style={styles.entryWrap}>
               <Text style={styles.entryEmoji}>💜</Text>
-              <Text style={[styles.entryTitle, isRtl && styles.rtl]}>{t.couple.gameCompleteTitle}</Text>
-              <Text style={[styles.entrySub, isRtl && styles.rtl]}>{t.couple.gameCompleteSub}</Text>
+              <Text style={[styles.entryTitle, isRtl && styles.rtl]}>
+                {coupleModeForEnd === "new" ? t.couple.compatTitleNew : t.couple.compatTitleDeep}
+              </Text>
+
+              <Text style={styles.compatPercentage}>{compatPercentage}%</Text>
+              <View style={styles.compatMeterTrack}>
+                <View style={[styles.compatMeterFill, { width: `${compatPercentage}%` }]} />
+              </View>
+              <Text style={[styles.entrySub, isRtl && styles.rtl]}>
+                {coupleModeForEnd === "new" ? t.couple.compatLabelNew(compatPercentage) : t.couple.compatLabelDeep(compatPercentage)}
+              </Text>
+              {compatScore && (
+                <Text style={[styles.compatCountTxt, isRtl && styles.rtl]}>
+                  {t.couple.questionsAgreedLabel(compatScore.agreedRounds, compatScore.totalRounds)}
+                </Text>
+              )}
+
+              <TouchableOpacity onPress={handleShareCompat} disabled={shareBusy} activeOpacity={0.85} style={styles.shareCompatBtn}>
+                {shareBusy
+                  ? <ActivityIndicator color={CoupleColors.to} />
+                  : <Text style={styles.shareCompatBtnTxt}>{t.couple.shareCompatButton}</Text>}
+              </TouchableOpacity>
+
               <TouchableOpacity onPress={handleLeave} activeOpacity={0.85}>
                 <LinearGradient
                   colors={[CoupleColors.from, CoupleColors.to]}
@@ -1051,6 +1187,24 @@ export default function CoupleScreen() {
           )}
         </Animated.View>
       </ScrollView>
+
+      {/* Off-screen compatibility ShareCard — mounted only while phase is
+          'ended' so the "Teilen" button can be tapped. Same far-outside-
+          viewport pattern party.tsx uses for its own off-screen ShareCard. */}
+      {phase === "ended" && compatScore && (
+        <View style={styles.shareCardOffscreen} pointerEvents="none">
+          <ViewShot ref={shareCardRef} options={{ format: "png", quality: 1, width: 1080, height: 1920 }}>
+            <CoupleCompatibilityShareCard
+              lang={lang}
+              percentage={compatPercentage}
+              title={coupleModeForEnd === "new" ? t.couple.compatTitleNew : t.couple.compatTitleDeep}
+              resultLabel={coupleModeForEnd === "new" ? t.couple.compatLabelNew(compatPercentage) : t.couple.compatLabelDeep(compatPercentage)}
+              agreedRounds={compatScore.agreedRounds}
+              totalRounds={compatScore.totalRounds}
+            />
+          </ViewShot>
+        </View>
+      )}
     </KeyboardAvoidingView>
   );
 }
@@ -1157,13 +1311,21 @@ const styles = StyleSheet.create({
   revealCardLabel: { ...Typography.label, color: CoupleColors.to, marginBottom: Spacing.xs, textAlign: "center" },
   revealCardTxt: { ...Typography.body, color: Colors.text, textAlign: "center" },
   heartBetween: { fontSize: 28, marginTop: Spacing.lg },
-  matchBtn: {
-    marginTop: Spacing.sm, backgroundColor: CoupleColors.to + "22", borderRadius: BorderRadius.full,
-    paddingVertical: 6, paddingHorizontal: Spacing.sm, alignSelf: "center",
+
+  // Large, obvious touch targets for the agree/disagree vote — each ~72pt
+  // tall including padding, well above the ~44pt minimum tap-target
+  // guidance, since this is the one interaction the whole reveal moment
+  // hinges on.
+  agreeRow: { flexDirection: "row", gap: Spacing.md, marginTop: Spacing.lg, width: "100%" },
+  agreeBtn: {
+    flex: 1, alignItems: "center", justifyContent: "center", gap: 4,
+    backgroundColor: Colors.surface, borderRadius: BorderRadius.xl, borderWidth: 2,
+    borderColor: Colors.border, paddingVertical: Spacing.md,
   },
-  matchBtnOff: { opacity: 0.5 },
-  matchBtnTxt: { ...Typography.caption, color: CoupleColors.to, fontWeight: "700" },
-  partnerTappedHint: { marginTop: Spacing.xs, fontSize: 14, textAlign: "center" },
+  agreeBtnPicked: { borderColor: CoupleColors.to, backgroundColor: CoupleColors.to + "1A" },
+  agreeBtnDimmed: { opacity: 0.4 },
+  agreeBtnEmoji: { fontSize: 36 },
+  agreeBtnTxt: { ...Typography.caption, color: Colors.text, fontWeight: "700", textAlign: "center" },
 
   matchToast: {
     position: "absolute", top: 0, alignSelf: "center", backgroundColor: CoupleColors.from,
@@ -1176,6 +1338,24 @@ const styles = StyleSheet.create({
 
   floatingHeart: { position: "absolute", bottom: 0 },
   floatingHeartTxt: { fontSize: 18 },
+
+  // ── End-of-game compatibility score ──
+  compatPercentage: { fontSize: 56, fontWeight: "900", color: CoupleColors.to, marginTop: Spacing.md },
+  compatMeterTrack: {
+    width: "100%", height: 14, borderRadius: BorderRadius.full, backgroundColor: Colors.surfaceHigh,
+    overflow: "hidden", marginTop: Spacing.sm, borderWidth: 1, borderColor: Colors.border,
+  },
+  compatMeterFill: { height: "100%", borderRadius: BorderRadius.full, backgroundColor: CoupleColors.to },
+  compatCountTxt: { ...Typography.caption, color: Colors.muted, marginTop: -Spacing.sm, marginBottom: Spacing.lg },
+  shareCompatBtn: {
+    borderRadius: BorderRadius.lg, borderWidth: 1.5, borderColor: CoupleColors.to,
+    paddingVertical: Spacing.sm, paddingHorizontal: Spacing.xl, alignItems: "center", marginBottom: Spacing.md,
+  },
+  shareCompatBtnTxt: { ...Typography.button, color: CoupleColors.to },
+  // Off-screen ShareCard mount point — see the render comment above for why
+  // it must still be mounted (not display:none) for the "Teilen" button to
+  // capture it. Same pattern party.tsx uses for its own off-screen ShareCard.
+  shareCardOffscreen: { position: "absolute", top: -100000, left: -100000 },
 });
 
 const PATH_ICON_SIZE = 44;
