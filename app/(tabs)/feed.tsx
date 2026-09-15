@@ -1,5 +1,5 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
-import { View, Text, ScrollView, TouchableOpacity, ActivityIndicator, StyleSheet, Animated, RefreshControl } from "react-native";
+import React, { useCallback, useEffect, useState } from "react";
+import { View, Text, ScrollView, TouchableOpacity, ActivityIndicator, StyleSheet, RefreshControl } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
 import { useFocusEffect } from "@react-navigation/native";
@@ -38,9 +38,6 @@ export default function FeedScreen() {
   const [refreshing, setRefreshing] = useState(false);
   const [entries, setEntries] = useState<FeedEntry[]>([]);
   const [unreadCount, setUnreadCount] = useState(0);
-
-  const [toastVisible, setToastVisible] = useState(false);
-  const toastAnim = useRef(new Animated.Value(0)).current;
 
   // Reported answers vanish from the feed immediately, client-side — no
   // refetch needed, and no wait for the admin queue to act (auto-hide only
@@ -123,16 +120,6 @@ export default function FeedScreen() {
       return () => { cancelled = true; };
     }, [fetchUnread])
   );
-
-  const showToast = () => {
-    setToastVisible(true);
-    toastAnim.setValue(0);
-    Animated.sequence([
-      Animated.timing(toastAnim, { toValue: 1, duration: 200, useNativeDriver: true }),
-      Animated.delay(1600),
-      Animated.timing(toastAnim, { toValue: 0, duration: 200, useNativeDriver: true }),
-    ]).start(() => setToastVisible(false));
-  };
 
   if (loading) {
     return (
@@ -222,9 +209,6 @@ export default function FeedScreen() {
                   </View>
                   <View style={[styles.metaRight, flexRow(isRtl)]}>
                     <Text style={styles.date}>{dateLabel}</Text>
-                    <TouchableOpacity style={styles.giftBtn} onPress={showToast} activeOpacity={0.7}>
-                      <Text style={styles.giftIcon}>🎁</Text>
-                    </TouchableOpacity>
                     {entry.userId !== user?.id && (
                       <TouchableOpacity
                         style={styles.giftBtn}
@@ -249,30 +233,6 @@ export default function FeedScreen() {
           })
         )}
       </ScrollView>
-
-      {toastVisible && (
-        // toastAnim is native-driven (opacity/transform) — the shadow lives
-        // on a plain View child instead of styles.toast's shadow properties
-        // sitting directly on this Animated.View (crashes on iOS: "Style
-        // property 'shadowColor' is not supported by native animated
-        // module"). Positioning stays on the Animated.View since
-        // position/bottom/alignSelf aren't shadow properties.
-        <Animated.View
-          pointerEvents="none"
-          style={[
-            styles.toastPosition,
-            {
-              bottom: insets.bottom + 24,
-              opacity: toastAnim,
-              transform: [{ translateY: toastAnim.interpolate({ inputRange: [0, 1], outputRange: [10, 0] }) }],
-            },
-          ]}
-        >
-          <View style={styles.toast}>
-            <Text style={styles.toastTxt}>{t.feed.giftToast}</Text>
-          </View>
-        </Animated.View>
-      )}
 
       <ReportModal
         visible={!!reportingId}
@@ -349,22 +309,6 @@ const styles = StyleSheet.create({
 
   giftBtn:  { width: 28, height: 28, borderRadius: 14, backgroundColor: Colors.surfaceHigh, justifyContent: "center", alignItems: "center", borderWidth: 1, borderColor: Colors.border },
   giftIcon: { fontSize: 14 },
-
-  toastPosition: { position: "absolute", alignSelf: "center" },
-  toast: {
-    backgroundColor: Colors.surfaceHigh,
-    borderWidth: 1,
-    borderColor: Colors.border,
-    borderRadius: BorderRadius.full,
-    paddingHorizontal: Spacing.lg,
-    paddingVertical: 10,
-    shadowColor: "#000",
-    shadowOffset: { width: 0, height: 6 },
-    shadowOpacity: 0.3,
-    shadowRadius: 12,
-    elevation: 8,
-  },
-  toastTxt: { ...Typography.body, color: Colors.text, fontWeight: "600" },
 
   rtl: { textAlign: "right", writingDirection: "rtl" },
 });

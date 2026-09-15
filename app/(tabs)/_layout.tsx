@@ -97,11 +97,15 @@ export default function TabLayout() {
       {/* Circular avatar frame — a step up from a plain person silhouette. */}
       <Tabs.Screen name="profile" options={profileOptions} />
       {/* Hidden from non-admins: href: null drops it from the tab bar
-          entirely (same trick as play/solo etc. below) rather than just
+          entirely (same trick as play/couple etc. below) rather than just
           hiding the label, so it never renders as an empty slot. */}
       <Tabs.Screen name="admin/index" options={adminOptions} />
-      <Tabs.Screen name="play/solo" options={HIDDEN_SCREEN_OPTIONS} />
-      <Tabs.Screen name="play/fanstage" options={HIDDEN_SCREEN_OPTIONS} />
+      {/* play/solo and play/fanstage deliberately have NO Tabs.Screen entry
+          here — neither has any real backend connectivity (solo.tsx ships
+          hardcoded fake data, fanstage.tsx is fully mocked) and nothing in
+          the app links to either, so they're unreachable from the UI. The
+          .tsx files are left in place, not deleted, in case either is
+          revived later. */}
       <Tabs.Screen name="play/starduell" options={HIDDEN_SCREEN_OPTIONS} />
       <Tabs.Screen name="play/couple" options={HIDDEN_SCREEN_OPTIONS} />
       <Tabs.Screen name="play/whosaidit" options={HIDDEN_SCREEN_OPTIONS} />
