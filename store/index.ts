@@ -652,6 +652,14 @@ interface NotificationState {
   // unrelated Cliffhanger "remind me at midnight" notification
   // (app/(tabs)/index.tsx's CliffhangerCard).
   scheduledReminderId: string | null;
+  // Phase 12 — same stored-identifier dedup pattern as scheduledReminderId
+  // above, for CliffhangerCard's separate "remind me at midnight"
+  // notification (app/(tabs)/index.tsx). Kept as its own field rather
+  // than reusing scheduledReminderId: cancelling/replacing the standing
+  // 19:00 reminder must never touch this one, and vice versa (same
+  // reasoning as scheduledReminderId's own comment on why
+  // cancelAllScheduledNotificationsAsync is never used).
+  scheduledCliffhangerReminderId: string | null;
   // Which app build (Constants.nativeBuildVersion) the "re-enable" nudge
   // (lib/notifications.ts's shouldShowReEnablePrompt) was last shown for —
   // null until shown once. Deliberately separate from
@@ -663,6 +671,7 @@ interface NotificationState {
   setHasPromptedNotifications: (v: boolean) => void;
   setDailyReminderEnabled: (v: boolean) => void;
   setScheduledReminderId: (id: string | null) => void;
+  setScheduledCliffhangerReminderId: (id: string | null) => void;
   setReEnablePromptShownForVersion: (v: string | null) => void;
 }
 
@@ -672,10 +681,12 @@ export const useNotificationStore = create<NotificationState>()(
       hasPromptedNotifications: false,
       dailyReminderEnabled: false,
       scheduledReminderId: null,
+      scheduledCliffhangerReminderId: null,
       reEnablePromptShownForVersion: null,
       setHasPromptedNotifications: (hasPromptedNotifications) => set({ hasPromptedNotifications }),
       setDailyReminderEnabled: (dailyReminderEnabled) => set({ dailyReminderEnabled }),
       setScheduledReminderId: (scheduledReminderId) => set({ scheduledReminderId }),
+      setScheduledCliffhangerReminderId: (scheduledCliffhangerReminderId) => set({ scheduledCliffhangerReminderId }),
       setReEnablePromptShownForVersion: (reEnablePromptShownForVersion) => set({ reEnablePromptShownForVersion }),
     }),
     {

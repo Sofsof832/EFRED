@@ -42,6 +42,12 @@ export interface ShareCardProps {
   // "result" only — the winning answer's text/votes, for comparison.
   winnerText?: string;
   winnerVotes?: number;
+  // Phase 10 P0 — the deep link back into EFRED, printed on the card
+  // itself (see lib/share.ts's answerDeepLink/profileDeepLink). Optional:
+  // omitted entirely when the caller has no real identifier yet (e.g. the
+  // answer hasn't synced to the backend) rather than showing a broken/
+  // placeholder link.
+  shareLink?: string;
 }
 
 const STYLE_EMOJI: Record<StyleKey, string> = {
@@ -62,7 +68,7 @@ export const CARD_HEIGHT = 640;
 // and its two call sites), not on ShareCard itself.
 export function ShareCard({
   variant, lang, questionText, answerText, style, username, level, companion, companionStage, votes,
-  winnerText, winnerVotes,
+  winnerText, winnerVotes, shareLink,
 }: ShareCardProps) {
   const t = translations[lang];
   const isRtl = lang === "AR";
@@ -146,6 +152,12 @@ export function ShareCard({
           </View>
           <Text style={styles.username}>@{username}</Text>
           <Text style={[styles.hookTxt, isRtl && styles.centerRtl]}>{t.share.hookLine}</Text>
+          {shareLink && (
+            <View style={styles.linkWrap}>
+              <Text style={styles.linkHint}>{t.share.linkHint}</Text>
+              <Text style={styles.linkTxt} numberOfLines={1}>{shareLink}</Text>
+            </View>
+          )}
         </View>
       </View>
     </View>
@@ -261,6 +273,9 @@ const styles = StyleSheet.create({
     color: Colors.text,
     textAlign: "center",
   },
+  linkWrap: { alignItems: "center", gap: 2, marginTop: 2 },
+  linkHint: { fontSize: 11, fontWeight: "600", color: Colors.muted },
+  linkTxt: { fontSize: 12, fontWeight: "700", color: Colors.sub },
 
   // Centered text that must still get correct Arabic shaping — see the
   // same-named style's rationale in app/(tabs)/index.tsx: writingDirection

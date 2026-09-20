@@ -16,7 +16,7 @@ import {
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
-import * as Notifications from "expo-notifications";
+import { Ionicons } from "@expo/vector-icons";
 import * as Haptics from "expo-haptics";
 import { safeImpact, safeNotification } from "../../lib/haptics";
 import { playSound } from "../../lib/sound";
@@ -41,10 +41,11 @@ import {
   CARD_HEIGHT as SUMMARY_CARD_HEIGHT,
   type DailyQA,
 } from "../../components/DailySummaryShareCard";
-import { captureAndShare, CAPTURE_TIMEOUT_MS_SUMMARY } from "../../lib/share";
+import { captureAndShare, CAPTURE_TIMEOUT_MS_SUMMARY, answerDeepLink, profileDeepLink } from "../../lib/share";
+import { trackEvent } from "../../lib/analytics";
 import { showAlert, confirmAlert } from "../../lib/alert";
 import { maybeShowSignupNudge } from "../../lib/signupNudge";
-import { requestPermissionAndEnable, syncDailyReminder, shouldShowReEnablePrompt, maybeRetryPushTokenRegistration } from "../../lib/notifications";
+import { requestPermissionAndEnable, syncDailyReminder, shouldShowReEnablePrompt, maybeRetryPushTokenRegistration, scheduleCliffhangerReminder, isCliffhangerReminderScheduled } from "../../lib/notifications";
 import { ReactionBar } from "../../components/ReactionBar";
 import { ReportModal } from "../../components/ReportModal";
 import { CommentSection } from "../../components/CommentSection";
@@ -132,7 +133,15 @@ const QUESTION_TYPE_EMOJI: Record<string, string> = {
   perspective:  "🫂",
 };
 
-const ANSWER_TIME = 55;
+// Phase 9 — 90s (was 55s): a deliberate product change (more room to read
+// the question and write before deadline pressure), not an experiment.
+// Timer *behavior* (start-on-first-keystroke, urgency thresholds, etc.)
+// is unchanged — only this duration moved.
+const ANSWER_TIME = 90;
+
+// Daily Question answer cap — 150 (was 80). Single source of truth for
+// the input's hard cap, its counter, and the shake-at-limit trigger below.
+const ANSWER_MAX_LENGTH = 150;
 
 // World Pulse Teaser count formatting — "23.4k" above 1000, plain digits
 // below (no point abbreviating "340").
@@ -411,6 +420,50 @@ export default function HomeScreen() {
   // real fallback id.
   const effectiveQuestionId = supaQuestion?.id ?? "";
 
+  // Phase 6 P0 — daily_question_opened, fired exactly once per distinct
+  // question id shown this app session, not once per render. Keyed on
+  // the effect's own dependency array rather than placed at each of the
+  // several imperative call sites that can set supaQuestion (initial
+  // load, advancing to the next of the 3 daily slots, re-entering an
+  // already-answered question) — a single effect keyed on the question's
+  // id gives exact-once-per-question semantics for free, regardless of
+  // which of those paths set it, and fires after the question has
+  // actually committed to state (so "opened" means "the content is on
+  // screen," not "a fetch started"). Switching language afterward does
+  // NOT re-fire this — the dependency array only tracks the id, so a
+  // language toggle mid-question is correctly treated as the same
+  // "open," not a new one.
+  //
+  // Phase 9 — must represent a genuine, still-open opportunity, not just
+  // "the id changed": enterQuestion() loads an already-answered question
+  // straight into "results" (initial resume, or a revisit later), and
+  // that used to still fire this event every time, since it only tracked
+  // supaQuestion.id. Gated on answeredQuestionIds directly (not the
+  // hasAnsweredCurrent derived below, which is declared later in this
+  // component) — same source of truth, same formula. A question that's
+  // already in answeredQuestionIds when this runs is skipped WITHOUT
+  // being added to the ref, so if it's later reset to unanswered (e.g.
+  // the admin "Meine Antworten löschen" test flow), a genuinely fresh
+  // opportunity can still fire once.
+  const firedDailyQuestionOpenedRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    const id = supaQuestion?.id;
+    if (!id || firedDailyQuestionOpenedRef.current.has(id)) return;
+    if (answeredQuestionIds.includes(id)) return;
+    firedDailyQuestionOpenedRef.current.add(id);
+    void trackEvent("daily_question_opened", {
+      question_id: id,
+      question_type: supaQuestion?.question_type ?? undefined,
+      language: lang,
+      // Which of today's 3 admin-confirmed slots this is (0-indexed) —
+      // see dailyIndex above; the closest "date/context" available here
+      // without querying for daily_date, which isn't part of
+      // supaQuestion's fetched shape.
+      daily_slot_index: dailyIndex,
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [supaQuestion?.id, answeredQuestionIds]);
+
   // Bug fix (2026-07-21): "answers from other questions appear under the
   // current question" — every answers.getForQuestion()/getRecent() call
   // was already correctly scoped by question_id in the query itself, but
@@ -582,6 +635,17 @@ export default function HomeScreen() {
   const skipToastAnim = useRef(new Animated.Value(0)).current;
   const [dailySkippedDone, setDailySkippedDone] = useState(false);
 
+  // ── Phase 12 — positive streak toast: the counterpart to the
+  // streakBroken modal below, but deliberately a brief toast (same shape
+  // as the skip toast above) rather than a second modal — "lightweight"
+  // per spec, not competing with streakBroken's full-screen interrupt.
+  // Triggered only from submitAnswer/handleTimeUp's own
+  // recordAnswerSubmitted() result (see triggerStreakCelebration) —
+  // never from a render/effect, so it can't fire on a re-render.
+  const [streakCelebrationVisible, setStreakCelebrationVisible] = useState(false);
+  const [streakCelebrationDays, setStreakCelebrationDays] = useState(0);
+  const streakCelebrationAnim = useRef(new Animated.Value(0)).current;
+
   // ── Report (🚩): voting-phase and results answer cards ──────────
   const [reportingId, setReportingId] = useState<string | null>(null);
   const [hiddenAnswerIds, setHiddenAnswerIds] = useState<Set<string>>(new Set());
@@ -595,6 +659,23 @@ export default function HomeScreen() {
   // first-ever answer (see maybeShowNotificationPrompt below).
   const [showNotificationPrompt, setShowNotificationPrompt] = useState(false);
   const [notifBusy, setNotifBusy] = useState(false);
+  // P1.10 — streak-broken and the notification pre-prompt are both
+  // full-screen modalScrim overlays with no priority relationship: the
+  // streak-broken effect below can flip its state true up to 1200ms after
+  // mount, while maybeShowReEnablePrompt (also mount-time, network-timed)
+  // can flip this one true at any point — either order is possible, and
+  // with no gate they can render stacked. streakBrokenGateRef goes true as
+  // soon as we know the streak-broken modal WILL show (not just once it's
+  // actually visible, closing the 1200ms gap too) and stays true until its
+  // CTA is dismissed. requestNotificationPrompt below is the only path
+  // allowed to set showNotificationPrompt true — while the gate is up it
+  // queues instead, and the streak-broken CTA drains the queue on dismiss.
+  const streakBrokenGateRef = useRef(false);
+  const notificationPromptQueuedRef = useRef(false);
+  const requestNotificationPrompt = () => {
+    if (streakBrokenGateRef.current) { notificationPromptQueuedRef.current = true; return; }
+    setShowNotificationPrompt(true);
+  };
 
   const isRtl    = lang === "AR";
   const winner   = [...answers].sort((a, b) => b.reactionCount - a.reactionCount)[0];
@@ -644,8 +725,21 @@ export default function HomeScreen() {
   useEffect(() => { inputRef.current = input; }, [input]);
 
   // ── Streak check: once per app open, not per lang switch ──────
+  // P1.8 — checkStreakOnOpen() itself is untouched; only WHEN the already-
+  // computed result gets shown changed. Previously this flipped the modal
+  // visible synchronously on mount, before the hero staging sequence below
+  // had drawn anything — a returning player's very first paint was a
+  // full-screen "you broke your streak" interrupt, ahead of the Daily
+  // Question it's supposed to lead back to. Deferred past that sequence's
+  // own ~1050ms settle time (see its comment) so the question card gets
+  // its moment first; the streak result is unchanged; a player who broke
+  // their streak still sees it, just after the product's actual first
+  // goal has had a chance to register.
   useEffect(() => {
-    if (checkStreakOnOpen().broken) setStreakBrokenVisible(true);
+    if (!checkStreakOnOpen().broken) return;
+    streakBrokenGateRef.current = true;
+    const timeout = setTimeout(() => setStreakBrokenVisible(true), 1200);
+    return () => clearTimeout(timeout);
   }, []);
 
   // ── Hero staging sequence: slogan → divider → question card → world
@@ -960,8 +1054,12 @@ export default function HomeScreen() {
       return next;
     });
     try {
-      if (isFollowing) await social.unfollowUser(userId);
-      else await social.followUser(userId);
+      if (isFollowing) {
+        await social.unfollowUser(userId);
+      } else {
+        await social.followUser(userId);
+        void trackEvent("follow_created", { followed_user_id: userId, source: "daily_results" });
+      }
     } catch {
       setFollowingIds((prev) => {
         const next = new Set(prev);
@@ -1033,11 +1131,20 @@ export default function HomeScreen() {
   // 'vote'/'win' events) was removed from the daily flow — 'win' now goes
   // through maybeClaimReactionWin instead, which awards server-side as
   // part of the same claim_reaction_win call rather than a separate RPC.
-  const syncXPToBackend = async () => {
+  //
+  // Takes the real, persisted answers.id — award_xp_event('answer', ...)
+  // now requires it server-side and verifies a matching row exists for
+  // this caller (C-2 fix, supabase/sql/award_xp_event_consolidated.sql),
+  // closing the gap where XP could be awarded even when the answer
+  // insert had failed. Only ever called from syncAnswerToBackend's own
+  // success path below (never independently), so this ordering is
+  // guaranteed, not just conventional — but the server check is what
+  // actually enforces it either way.
+  const syncXPToBackend = async (answerId: string) => {
     try {
       const { data: { user } } = await supabase.auth.getUser();
       if (!user) return;
-      await auth.awardXP("answer");
+      await auth.awardXP("answer", answerId);
       await reconcileProgressFromServer();
     } catch {
       // Local useProgressStore already reflects the XP; server sync is best-effort.
@@ -1098,10 +1205,33 @@ export default function HomeScreen() {
   // this question excluding this one. Any failure at any step leaves the
   // local mock answers/flow completely untouched.
   const submittedAnswerId = useRef<string | null>(null);
+  // P1.10 — synchronous re-entrancy guard for submitAnswer/handleTimeUp.
+  // Both can add a real answer + XP/streak side effects; without this, a
+  // fast double-tap on Submit (two onPress calls landing before React
+  // commits the re-render that disables/hides the button) or a manual tap
+  // landing inside handleTimeUp's ~400ms flash-animation delay both run the
+  // full submit body twice for one answer. A ref is checked/set
+  // synchronously in the same tick, unlike state — closures from either
+  // call still see the same pre-render values, so only a ref actually
+  // blocks the second call. Reset alongside submittedAnswerId.current at
+  // every point a fresh round starts.
+  const submitLockRef = useRef(false);
+  // Phase 9 — split into a real persistence step (the insert itself) and a
+  // best-effort follow-up (refreshing "recent others"), where only the
+  // first is a genuine save failure. The two used to share one try/catch,
+  // which meant a failure in the follow-up fetch alone (the insert had
+  // already succeeded) was indistinguishable from the insert itself
+  // failing — it reset backendLiveRef to false and ran the recordStyle
+  // fallback meant only for "the row never landed," double-counting
+  // daily_stats for an answer that actually did save. Guests can no
+  // longer reach this call at all (submitAnswer/handleTimeUp both block
+  // them before this fires), so a failure here is a genuine authenticated-
+  // user save failure (network/server), not the account-required case.
   const syncAnswerToBackend = async (localAnswer: Answer) => {
     const questionId = effectiveQuestionId;
+    let real: { id: string } | null = null;
     try {
-      const real = await answersApi.submit({
+      real = await answersApi.submit({
         question_id: questionId,
         text: localAnswer.text,
         // Always null now — there's no style picker left to have chosen
@@ -1112,16 +1242,45 @@ export default function HomeScreen() {
         style: null,
         language: lang.toLowerCase() as Enums<"language_code">,
       });
-      submittedAnswerId.current = real.id;
-      backendLiveRef.current = true;
-      // This whole function is fire-and-forget from submitAnswer/handleTimeUp
-      // (not awaited by the phase-transition code), so by the time either
-      // network round-trip below resolves, a fast player may have already
-      // voted, reached results, and advanced to the NEXT daily question —
-      // never let that stale data land on top of the new question's answers.
-      if (activeQuestionIdRef.current !== questionId) return;
-      setAnswers((prev) => prev.map((a) => (a.id === localAnswer.id ? { ...a, id: real.id } : a)));
+    } catch (err) {
+      console.error("[Home] answer persistence failed:", err);
+      backendLiveRef.current = false;
+      // Never surface the raw error — the player only needs to know their
+      // answer didn't save, not why. The local "results" round they're
+      // already looking at stays as-is (see the known-limitations note in
+      // this task's report); this alert is the failure signal that used
+      // to not exist at all.
+      showAlert("", t.home.answerSaveFailedMsg);
+      // The answers-table insert above didn't happen, so the
+      // on_answer_inserted trigger never fired for this round — fall back
+      // to the direct RPC so it still lands in daily_stats (see
+      // supabase/sql/daily_stats_fix.sql). Never call both for the same
+      // answer, or it double-counts.
+      try {
+        await statsApi.recordStyle(localAnswer.style);
+      } catch {
+        // Best-effort — local progress already reflects this answer.
+      }
+      return;
+    }
 
+    submittedAnswerId.current = real.id;
+    backendLiveRef.current = true;
+    // Only fired once the answers row above is confirmed persisted — see
+    // syncXPToBackend's own comment and the C-2 fix in
+    // supabase/sql/award_xp_event_consolidated.sql. Not awaited, same
+    // best-effort fire-and-forget style as everything else in this
+    // function; award_xp_event verifies the row server-side regardless.
+    syncXPToBackend(real.id);
+    // This whole function is fire-and-forget from submitAnswer/handleTimeUp
+    // (not awaited by the phase-transition code), so by the time either
+    // network round-trip below resolves, a fast player may have already
+    // voted, reached results, and advanced to the NEXT daily question —
+    // never let that stale data land on top of the new question's answers.
+    if (activeQuestionIdRef.current !== questionId) return;
+    setAnswers((prev) => prev.map((a) => (a.id === localAnswer.id ? { ...a, id: real!.id } : a)));
+
+    try {
       const recent = await answersApi.getRecent(questionId, real.id, 5);
       console.log(`[Home] syncAnswerToBackend: question_id=${questionId} -> ${recent?.length ?? 0} recent answers`);
       if (activeQuestionIdRef.current !== questionId) return;
@@ -1134,22 +1293,15 @@ export default function HomeScreen() {
       // refetch still picks up real data afterward regardless.
       if (others.length > 0) {
         setAnswers((prev) => {
-          const own = prev.find((a) => a.id === real.id);
+          const own = prev.find((a) => a.id === real!.id);
           return own ? [own, ...others] : others;
         });
       }
     } catch {
-      backendLiveRef.current = false;
-      // The answers-table insert above didn't happen, so the
-      // on_answer_inserted trigger never fired for this round — fall back
-      // to the direct RPC so it still lands in daily_stats (see
-      // supabase/sql/daily_stats_fix.sql). Never call both for the same
-      // answer, or it double-counts.
-      try {
-        await statsApi.recordStyle(localAnswer.style);
-      } catch {
-        // Best-effort — local progress already reflects this answer.
-      }
+      // Best-effort — the answer itself already saved (submittedAnswerId/
+      // backendLiveRef above are already set); only this "recent others"
+      // refresh failed. The results-phase refetch effect picks up real
+      // data on its own regardless.
     }
   };
 
@@ -1174,6 +1326,25 @@ export default function HomeScreen() {
       Animated.delay(900),
       Animated.timing(goldTextOpacity, { toValue: 0, duration: 300, useNativeDriver: true }),
     ]).start(() => setLevelUpValue(null));
+  };
+
+  // Phase 12 — positive streak toast. Same in/hold/out shape as
+  // triggerAnswerReaction's win-reaction overlay above (200ms in, 1500ms
+  // hold, 300ms out — "brief celebratory moment, ~2s total"), reused here
+  // rather than inventing new timing. Callers (submitAnswer/handleTimeUp)
+  // are the only ones that call this, and only when
+  // recordAnswerSubmitted()'s own return value confirms a genuine
+  // extension — see that call site for the exact condition.
+  const triggerStreakCelebration = (days: number) => {
+    safeImpact(Haptics.ImpactFeedbackStyle.Light);
+    setStreakCelebrationDays(days);
+    setStreakCelebrationVisible(true);
+    streakCelebrationAnim.setValue(0);
+    Animated.sequence([
+      Animated.timing(streakCelebrationAnim, { toValue: 1, duration: 200, useNativeDriver: true }),
+      Animated.delay(1500),
+      Animated.timing(streakCelebrationAnim, { toValue: 0, duration: 300, useNativeDriver: true }),
+    ]).start(() => setStreakCelebrationVisible(false));
   };
 
   // ── Timer urgency bar overlay ──────────────────────────────────
@@ -1230,7 +1401,7 @@ export default function HomeScreen() {
 
   // ── CHAR COUNTER: color change + shake at limit ────────────────
   useEffect(() => {
-    if (input.length === 80 && lastCharLenRef.current < 80) {
+    if (input.length === ANSWER_MAX_LENGTH && lastCharLenRef.current < ANSWER_MAX_LENGTH) {
       charShakeAnim.setValue(0);
       Animated.sequence([
         Animated.timing(charShakeAnim, { toValue: 3,  duration: 50, useNativeDriver: true }),
@@ -1245,9 +1416,11 @@ export default function HomeScreen() {
     lastCharLenRef.current = input.length;
   }, [input]);
 
+  // Same proportions as the old 80-char cap (amber at 75%, red at 93.75%),
+  // rescaled to 150.
   const charCountColor =
-    input.length >= 75 ? Colors.red :
-    input.length >= 60 ? Colors.amber :
+    input.length >= 140 ? Colors.red :
+    input.length >= 110 ? Colors.amber :
     Colors.muted;
 
   // ── Stop loops + fade edge glow ───────────────────────────────
@@ -1298,6 +1471,41 @@ export default function HomeScreen() {
     ]).start(() => {
       const currentInput = inputRef.current;
       if (currentInput.trim()) {
+        // Guests can't persist a daily/solo answer (RLS requires an
+        // account — daily_answers_require_account.sql). Timer expiry used
+        // to fake a successful submit for them anyway (local XP, results
+        // phase) while the real insert silently failed server-side. Same
+        // block + draft-preservation path as submitAnswer's explicit guard
+        // below, just reached from the clock instead of a tap — phase
+        // stays "answering" and the typed text is untouched.
+        if (!useAuthStore.getState().user) {
+          useAuthStore.getState().setPendingAnswerDraft({
+            questionId: effectiveQuestionId,
+            text: currentInput,
+            style: null,
+          });
+          void trackEvent("daily_answer_blocked_signup", {
+            question_id: effectiveQuestionId,
+            question_type: supaQuestion?.question_type ?? undefined,
+            language: lang,
+            block_reason: "timer_expiry",
+          });
+          confirmAlert({
+            title: t.home.answerRequiresAccountTitle,
+            message: t.home.answerRequiresAccountMsg,
+            confirmLabel: t.home.createAccountCta,
+            cancelLabel: t.notifications.prePromptLater,
+            onConfirm: () => router.push("/(tabs)/profile"),
+          });
+          return;
+        }
+        // P1.10 — same submitLockRef as submitAnswer: a manual tap landing
+        // inside this ~400ms flash delay (phase is still "answering", the
+        // Submit button is untouched) would otherwise run its own full
+        // submission first, then this callback would add a second one for
+        // the same question. Whichever path gets here first wins.
+        if (submitLockRef.current) { setPhase("results"); return; }
+        submitLockRef.current = true;
         const wasFirstEverAnswer = useAuthStore.getState().answerHistory.length === 0;
         const newAnswer: Answer = {
           id: `local-${Date.now()}`,
@@ -1309,7 +1517,7 @@ export default function HomeScreen() {
         setAnswers((prev) => [newAnswer, ...prev]);
         setInput("");
         const xpResult = addXP(10);
-        recordAnswerSubmitted();
+        const streakResult = recordAnswerSubmitted();
         addAnswerToHistory({
           question: questionText,
           answer: newAnswer.text,
@@ -1321,7 +1529,15 @@ export default function HomeScreen() {
         addAnsweredQuestionId(effectiveQuestionId);
         animateXP(xpResult.xpGained);
         if (xpResult.leveledUp) triggerLevelUp(xpResult.newLevel);
-        syncXPToBackend();
+        // Phase 12 — changed:true means this genuinely moved streakDays
+        // today (not a 2nd/3rd daily question already accounted for);
+        // days>=2 is what actually confirms an extension rather than a
+        // fresh day-1 restart (see recordAnswerSubmitted, store/index.ts)
+        // — the only two conditions this is allowed to trust.
+        if (streakResult.changed && streakResult.days >= 2) triggerStreakCelebration(streakResult.days);
+        // syncXPToBackend is no longer called from here directly — it now
+        // fires from inside syncAnswerToBackend, only once the answer row
+        // is confirmed persisted (see both functions' comments; C-2 fix).
         syncStatsToBackend();
         syncAnswerToBackend(newAnswer);
         triggerAnswerReaction();
@@ -1345,6 +1561,7 @@ export default function HomeScreen() {
     setAnswers([]);
     backendLiveRef.current = false;
     submittedAnswerId.current = null;
+    submitLockRef.current = false;
     setWorldStats(null);
     setFollowingIds(new Set());
     progressAnim.setValue(1);
@@ -1389,7 +1606,7 @@ export default function HomeScreen() {
     if (!wasFirstEverAnswer) return;
     if (useNotificationStore.getState().hasPromptedNotifications) return;
     useNotificationStore.getState().setHasPromptedNotifications(true);
-    setShowNotificationPrompt(true);
+    requestNotificationPrompt();
   };
 
   // Re-enable nudge for RETURNING players — see shouldShowReEnablePrompt's
@@ -1404,7 +1621,7 @@ export default function HomeScreen() {
   // there's nothing new to translate.
   const maybeShowReEnablePrompt = async () => {
     const totalAnswers = useAuthStore.getState().user?.total_answers ?? 0;
-    if (await shouldShowReEnablePrompt(totalAnswers)) setShowNotificationPrompt(true);
+    if (await shouldShowReEnablePrompt(totalAnswers)) requestNotificationPrompt();
   };
 
   // ── Submit ────────────────────────────────────────────────────
@@ -1426,6 +1643,12 @@ export default function HomeScreen() {
         text: input,
         style: null,
       });
+      void trackEvent("daily_answer_blocked_signup", {
+        question_id: effectiveQuestionId,
+        question_type: supaQuestion?.question_type ?? undefined,
+        language: lang,
+        block_reason: "explicit_submit",
+      });
       confirmAlert({
         title: t.home.answerRequiresAccountTitle,
         message: t.home.answerRequiresAccountMsg,
@@ -1435,6 +1658,8 @@ export default function HomeScreen() {
       });
       return;
     }
+    if (submitLockRef.current) return;
+    submitLockRef.current = true;
     safeImpact(Haptics.ImpactFeedbackStyle.Medium);
     playSound("submit");
     stopTimer();
@@ -1450,7 +1675,7 @@ export default function HomeScreen() {
     setInput("");
     setPhase("results");
     const xpResult = addXP(10);
-    recordAnswerSubmitted();
+    const streakResult = recordAnswerSubmitted();
     addAnswerToHistory({
       question: questionText,
       answer: newAnswer.text,
@@ -1462,7 +1687,12 @@ export default function HomeScreen() {
     addAnsweredQuestionId(effectiveQuestionId);
     animateXP(xpResult.xpGained);
     if (xpResult.leveledUp) triggerLevelUp(xpResult.newLevel);
-    syncXPToBackend();
+    // Phase 12 — same condition as handleTimeUp above: changed:true (this
+    // is today's first accounted answer, not a 2nd/3rd daily question)
+    // and days>=2 (a genuine extension, not a fresh day-1 restart).
+    if (streakResult.changed && streakResult.days >= 2) triggerStreakCelebration(streakResult.days);
+    // syncXPToBackend is no longer called from here directly — see the
+    // matching comment in handleTimeUp above.
     syncStatsToBackend();
     syncAnswerToBackend(newAnswer);
     triggerAnswerReaction();
@@ -1504,12 +1734,18 @@ export default function HomeScreen() {
   const handleShare = async () => {
     setShareBusy(true);
     try {
-      await captureAndShare(shareCardRef, t.share.dialogTitle);
+      await captureAndShare(shareCardRef, t.share.dialogTitle, undefined, {
+        answerId: ownAnswer?.id,
+        source: "daily_answer",
+      });
     } catch (err) {
       console.error("[Home] image share failed, falling back to text:", err);
       try {
+        // Same real answer-id guard as the ShareCard's shareLink prop
+        // below — never link a still-local (unsynced) optimistic id.
+        const link = ownAnswer && isRealAnswerId(ownAnswer.id) ? answerDeepLink(ownAnswer.id) : null;
         await Share.share({
-          message: `${questionText}\n\n"${ownAnswer?.text ?? ""}"\n\n${t.share.hookLine}`,
+          message: `${questionText}\n\n"${ownAnswer?.text ?? ""}"\n\n${t.share.hookLine}${link ? `\n${link}` : ""}`,
         });
       } catch (textErr) {
         console.error("[Home] text share fallback also failed:", textErr);
@@ -1531,15 +1767,18 @@ export default function HomeScreen() {
   const handleShareAll = async () => {
     setShareAllBusy(true);
     try {
-      await captureAndShare(shareAllCardRef, t.share.shareAllDialogTitle, CAPTURE_TIMEOUT_MS_SUMMARY);
+      await captureAndShare(shareAllCardRef, t.share.shareAllDialogTitle, CAPTURE_TIMEOUT_MS_SUMMARY, {
+        source: "daily_summary",
+      });
     } catch (err) {
       console.error("[Home] image share-all failed, falling back to text:", err);
       try {
         const bodyLines = dailySummaryItems
           .map((item, i) => `${i + 1}. ${item.questionText}\n"${item.answerText}"`)
           .join("\n\n");
+        const link = currentUser ? profileDeepLink(currentUser.id) : null;
         await Share.share({
-          message: `${t.share.shareAllSubhead}\n\n${bodyLines}\n\n${t.share.hookLine}`,
+          message: `${t.share.shareAllSubhead}\n\n${bodyLines}\n\n${t.share.hookLine}${link ? `\n${link}` : ""}`,
         });
       } catch (textErr) {
         console.error("[Home] text share-all fallback also failed:", textErr);
@@ -1587,6 +1826,7 @@ export default function HomeScreen() {
       setAnswers([]);
       backendLiveRef.current = false;
       submittedAnswerId.current = null;
+      submitLockRef.current = false;
     }
     setTimeLeft(ANSWER_TIME);
     setTimerStarted(false);
@@ -1617,6 +1857,7 @@ export default function HomeScreen() {
     setAnswers([]);
     backendLiveRef.current = false;
     submittedAnswerId.current = null;
+    submitLockRef.current = false;
     setTimeLeft(ANSWER_TIME);
     setTimerStarted(false);
     progressAnim.setValue(1);
@@ -1664,6 +1905,13 @@ export default function HomeScreen() {
       }
       recordSkip();
       if (currentQid) addAnsweredQuestionId(currentQid);
+      if (currentQid) {
+        void trackEvent("daily_question_skipped", {
+          question_id: currentQid,
+          question_type: supaQuestion?.question_type ?? undefined,
+          language: lang,
+        });
+      }
     }
 
     stopTimer();
@@ -1693,8 +1941,18 @@ export default function HomeScreen() {
     if (!canSkipToday() || !effectiveQuestionId) return;
     safeImpact(Haptics.ImpactFeedbackStyle.Light);
     stopTimer();
+    // P1.10 — both toasts share the same bottom position (styles.
+    // skipToastPosition); if a streak celebration from the previous
+    // question is still in its ~2s run when Skip is tapped, force it off
+    // now so the two never render stacked.
+    setStreakCelebrationVisible(false);
     recordSkip();
     addAnsweredQuestionId(effectiveQuestionId);
+    void trackEvent("daily_question_skipped", {
+      question_id: effectiveQuestionId,
+      question_type: supaQuestion?.question_type ?? undefined,
+      language: lang,
+    });
     const stillHasMore = hasMoreDaily; // capture now — dailyIndex hasn't advanced yet
     setSkipToastVisible(true);
     skipToastAnim.setValue(0);
@@ -1817,17 +2075,31 @@ export default function HomeScreen() {
               <Text style={styles.wordmark}>efred</Text>
               {streakDays > 0 && <StreakFlame days={streakDays} />}
             </View>
-            <View style={styles.langPill}>
-              {LANGS.map((l) => (
-                <TouchableOpacity key={l} onPress={() => switchLang(l)} activeOpacity={0.7}>
-                  <Animated.View style={[
-                    styles.langBtn,
-                    lang === l ? { backgroundColor: accentColor } : null,
-                  ]}>
-                    <Text style={[styles.langTxt, lang === l && styles.langTxtOn]}>{l}</Text>
-                  </Animated.View>
-                </TouchableOpacity>
-              ))}
+            <View style={[styles.topBarRight, flexRow(isRtl)]}>
+              {/* Feed no longer has its own bottom tab (nav restructure —
+                  BOTTOM: Heute/Party/Profil, Feed reachable top-right on
+                  every primary tab instead) — same route, same screen,
+                  just a different entry point. */}
+              <TouchableOpacity
+                style={styles.feedTopBtn}
+                onPress={() => router.push("/(tabs)/feed")}
+                activeOpacity={0.7}
+                accessibilityLabel={t.tabs.feed}
+              >
+                <Ionicons name="albums-outline" size={20} color={Colors.text} />
+              </TouchableOpacity>
+              <View style={styles.langPill}>
+                {LANGS.map((l) => (
+                  <TouchableOpacity key={l} onPress={() => switchLang(l)} activeOpacity={0.7}>
+                    <Animated.View style={[
+                      styles.langBtn,
+                      lang === l ? { backgroundColor: accentColor } : null,
+                    ]}>
+                      <Text style={[styles.langTxt, lang === l && styles.langTxtOn]}>{l}</Text>
+                    </Animated.View>
+                  </TouchableOpacity>
+                ))}
+              </View>
             </View>
           </View>
 
@@ -1901,6 +2173,7 @@ export default function HomeScreen() {
                   <Text style={[styles.dailyDoneTxt, isRtl && styles.centerRtl]}>{t.home.dailyDoneMsg}</Text>
                 </ImageBackground>
                 <CliffhangerCard lang={lang} />
+                <FeedDiscoverCard lang={lang} />
               </>
             ) : (
               <>
@@ -2050,7 +2323,7 @@ export default function HomeScreen() {
                 peek/skip buttons below: phase defaults to "answering"
                 before the daily question has resolved. timerStarted keeps
                 this hidden until the player's first keystroke (see the
-                input's onChangeText) — showing "55s" ticking before
+                input's onChangeText) — showing "90s" ticking before
                 they've touched the input is confusing, and the countdown
                 itself doesn't actually start until then either. */}
             {phase === "answering" && !!supaQuestion && timerStarted && (
@@ -2112,7 +2385,7 @@ export default function HomeScreen() {
                     placeholderTextColor={Colors.muted}
                     value={input}
                     onChangeText={(text) => {
-                      const next = text.slice(0, 80);
+                      const next = text.slice(0, ANSWER_MAX_LENGTH);
                       // First keystroke for this question starts the
                       // clock — timerStarted latches true and never
                       // fires again, so clearing back to empty and
@@ -2125,13 +2398,13 @@ export default function HomeScreen() {
                     }}
                     onFocus={() => maybeShowSignupNudge(t, "answer", () => router.push("/(tabs)/profile"))}
                     multiline
-                    maxLength={80}
+                    maxLength={ANSWER_MAX_LENGTH}
                     textAlignVertical="top"
                   />
                   {/* CHAR COUNTER: color + shake animation */}
                   <Animated.View style={{ transform: [{ translateX: charShakeAnim }] }}>
                     <Text style={[styles.charCount, { color: charCountColor }]}>
-                      {input.length}/80
+                      {input.length}/{ANSWER_MAX_LENGTH}
                     </Text>
                   </Animated.View>
                 </View>
@@ -2157,46 +2430,40 @@ export default function HomeScreen() {
                   </AnimatedTouchable>
                 </View>
 
-                {/* Viewing is open to anyone, before they've written a word
-                    — moved here from the removed style-picker phase, which
-                    used to be the only pre-timer moment; answering starts
-                    the timer immediately now, so this is the only phase
-                    left to offer it in. */}
-                {!!supaQuestion && (
+                {/* Redesign — Skip and Peek merged into one quiet row
+                    (styles.secondaryActionsRow) instead of two separately-
+                    centered stacked pills, so both read as clearly
+                    secondary to the submit button above rather than each
+                    getting its own line of visual weight. Both buttons,
+                    both guards, and both handlers are unchanged — only the
+                    wrapper changed. Skip's own comment (why it stays
+                    visible-but-disabled once used, why !!supaQuestion
+                    guards the cold-start window) still applies unchanged,
+                    just no longer needs repeating at its own top-level
+                    conditional since it now shares this block's. */}
+                <View style={[styles.secondaryActionsRow, flexRow(isRtl)]}>
+                  {!!supaQuestion && (
+                    <TouchableOpacity
+                      style={styles.peekAnswersBtn}
+                      onPress={() => peekAnswers(effectiveQuestionId)}
+                      activeOpacity={0.7}
+                    >
+                      <Text style={styles.peekAnswersTxt}>👀 {t.home.peekAnswersBtn}</Text>
+                    </TouchableOpacity>
+                  )}
                   <TouchableOpacity
-                    style={styles.peekAnswersBtn}
-                    onPress={() => peekAnswers(effectiveQuestionId)}
+                    style={[styles.skipDailyBtn, !canSkipToday() && styles.skipDailyBtnDisabled]}
+                    onPress={handleSkipQuestion}
                     activeOpacity={0.7}
+                    disabled={!canSkipToday()}
+                    accessibilityLabel={canSkipToday() ? t.home.skipQuestionBtn : t.home.skipUsedHint}
                   >
-                    <Text style={styles.peekAnswersTxt}>👀 {t.home.peekAnswersBtn}</Text>
+                    <Text style={styles.skipDailyTxt}>
+                      {canSkipToday() ? t.home.skipQuestionBtn : t.home.skipUsedHint}
+                    </Text>
                   </TouchableOpacity>
-                )}
+                </View>
               </View>
-            )}
-
-            {/* ── Skip: answering only, subtle secondary style — not
-                as prominent as the submit button. Stays visible (disabled,
-                grayed) once today's one skip is used instead of
-                disappearing — otherwise Q2/Q3 look like skipping was
-                never an option at all, when it's really just a 1/day cap
-                already spent on an earlier question. !!supaQuestion
-                guards against the cold-start window where `phase` is
-                already its initial "answering" but the daily question
-                hasn't resolved yet — without it, a tap there would record
-                a skip against effectiveQuestionId === "" and burn the
-                day's only skip on nothing. ── */}
-            {phase === "answering" && !!supaQuestion && (
-              <TouchableOpacity
-                style={[styles.skipDailyBtn, !canSkipToday() && styles.skipDailyBtnDisabled]}
-                onPress={handleSkipQuestion}
-                activeOpacity={0.7}
-                disabled={!canSkipToday()}
-                accessibilityLabel={canSkipToday() ? t.home.skipQuestionBtn : t.home.skipUsedHint}
-              >
-                <Text style={styles.skipDailyTxt}>
-                  {canSkipToday() ? t.home.skipQuestionBtn : t.home.skipUsedHint}
-                </Text>
-              </TouchableOpacity>
             )}
 
             {/* ═══════════════════════════════════════════════
@@ -2229,10 +2496,11 @@ export default function HomeScreen() {
                     onPress={handleShare}
                     disabled={shareBusy}
                     activeOpacity={0.85}
+                    hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
                   >
                     {shareBusy
-                      ? <ActivityIndicator size="small" color="#fff" />
-                      : <Text style={styles.shareBtnTxt}>📤 {t.share.shareBtn}</Text>}
+                      ? <ActivityIndicator size="small" color={Colors.sub} />
+                      : <Text style={styles.shareBtnTxtCompact}>📤 {t.share.shareBtn}</Text>}
                   </TouchableOpacity>
                 )}
 
@@ -2411,6 +2679,7 @@ export default function HomeScreen() {
                 {!hasMoreDaily && (
                   <>
                     <CliffhangerCard lang={lang} />
+                    <FeedDiscoverCard lang={lang} />
                     <SubmitQuestionPrompt lang={lang} key={`sqp-${refreshKey}`} />
                   </>
                 )}
@@ -2418,6 +2687,16 @@ export default function HomeScreen() {
             )}
               </>
             )}
+
+            {/* Redesign — one quiet hairline marking "everything below
+                this is secondary/discovery content, not the core loop"
+                (Weekly Archive, Time Capsule/Category Journeys already
+                live on Party, not here — see this pass's report). Placed
+                outside the dailyNotConfigured/dailySkippedDone/normal
+                three-way branch above so it renders in every state,
+                including "coming soon" — not a new card, just spacing +
+                one hairline, per "keine unnötigen neuen Cards." */}
+            <View style={styles.secondaryZoneDivider} />
 
             {/* ── Community: yesterday's top-voted answer ──────────── */}
             {answerOfTheDay && (() => {
@@ -2583,12 +2862,34 @@ export default function HomeScreen() {
         </>
       )}
 
-      {/* ── ANSWER REACTION: brief companion celebration overlay ──────── */}
+      {/* ── ANSWER REACTION: brief companion celebration ─────────────────
+          Redesign (Companion UX pass) — was a full-screen 88%-opaque scrim
+          that briefly covered the just-revealed results/answer entirely;
+          this pass's brief is explicit that the companion "soll die
+          Antwort nicht überdecken und darf die Daily Question UX nicht
+          dominieren." Same trigger, same timing, same Companion instance/
+          ref/triggerReaction("win") call (untouched, in the effect above)
+          — only the container changed, from a full-screen View to a
+          small bottom-anchored card (same positioning idiom as
+          skipToastPosition/skipToast elsewhere in this file), so the
+          answer/XP badge stay visible underneath it the whole time. */}
       {reactionVisible && companion && (
-        <Animated.View pointerEvents="none" style={[styles.reactionOverlay, { opacity: reactionOpacity }]}>
-          <View style={styles.reactionCard}>
-            <Companion ref={reactionCompanionRef} type={companion.id} stage={companionStage} size={120} />
-            <Text style={[styles.reactionText, isRtl && styles.centerRtl]}>{t.companion.reactions[companion.id]}</Text>
+        <Animated.View
+          pointerEvents="none"
+          style={[
+            styles.reactionToastPosition,
+            // A higher offset than skipToast/streakToast (insets.bottom +
+            // 24) — triggerStreakCelebration can fire from the same
+            // submitAnswer/handleTimeUp call as this, and both are brief,
+            // independently-timed toasts; stacking them here instead of
+            // sharing one slot keeps them from rendering on top of each
+            // other if both happen to be visible at once.
+            { bottom: insets.bottom + 90, opacity: reactionOpacity },
+          ]}
+        >
+          <View style={styles.reactionToast}>
+            <Companion ref={reactionCompanionRef} type={companion.id} stage={companionStage} size={56} />
+            <Text style={[styles.reactionToastTxt, isRtl && styles.centerRtl]}>{t.companion.reactions[companion.id]}</Text>
           </View>
         </Animated.View>
       )}
@@ -2614,6 +2915,30 @@ export default function HomeScreen() {
         </Animated.View>
       )}
 
+      {/* ── Phase 12 — positive streak toast: same shape as the skip
+          toast above, amber-accented to tie it visually to the flame
+          icon (StreakFlame) rather than the plain skip toast's neutral
+          styling. Deliberately not the streakBroken modal's shape — a
+          brief toast is the "lightweight" counterpart the spec asked
+          for, not a second interrupt to click through. ── */}
+      {streakCelebrationVisible && (
+        <Animated.View
+          pointerEvents="none"
+          style={[
+            styles.skipToastPosition,
+            {
+              bottom: insets.bottom + 24,
+              opacity: streakCelebrationAnim,
+              transform: [{ translateY: streakCelebrationAnim.interpolate({ inputRange: [0, 1], outputRange: [10, 0] }) }],
+            },
+          ]}
+        >
+          <View style={[styles.skipToast, styles.streakToast]}>
+            <Text style={styles.skipToastTxt}>{t.progress.streakExtended(streakCelebrationDays)}</Text>
+          </View>
+        </Animated.View>
+      )}
+
       {/* ── Share-as-image: ShareCard rendered off-screen (far outside the
           viewport, not opacity:0 — some platforms skip rendering fully
           transparent views) so it's already painted by the time the
@@ -2632,6 +2957,7 @@ export default function HomeScreen() {
               level={level}
               companion={companion}
               companionStage={companionStage}
+              shareLink={isRealAnswerId(ownAnswer.id) ? answerDeepLink(ownAnswer.id) : undefined}
             />
           </ViewShot>
         </View>
@@ -2660,6 +2986,7 @@ export default function HomeScreen() {
               level={level}
               companion={companion}
               companionStage={companionStage}
+              shareLink={currentUser ? profileDeepLink(currentUser.id) : undefined}
             />
           </ViewShot>
         </View>
@@ -2674,7 +3001,14 @@ export default function HomeScreen() {
             <Text style={[styles.modalMsg, isRtl && styles.centerRtl]}>{t.progress.streakBrokenMsg}</Text>
             <TouchableOpacity
               style={styles.modalBtn}
-              onPress={() => setStreakBrokenVisible(false)}
+              onPress={() => {
+                setStreakBrokenVisible(false);
+                streakBrokenGateRef.current = false;
+                if (notificationPromptQueuedRef.current) {
+                  notificationPromptQueuedRef.current = false;
+                  setShowNotificationPrompt(true);
+                }
+              }}
               activeOpacity={0.85}
             >
               <Text style={styles.modalBtnTxt}>{t.progress.streakBrokenCta}</Text>
@@ -2811,27 +3145,21 @@ function CliffhangerCard({ lang }: { lang: Lang }) {
   const t = translations[lang];
   const isRtl = lang === "AR";
   const countdown = useMidnightCountdown();
-  const [reminderOn, setReminderOn] = useState(false);
+  // Phase 12 — reflects real persisted state (lib/notifications.ts's
+  // isCliffhangerReminderScheduled, backed by useNotificationStore's
+  // scheduledCliffhangerReminderId) on mount, instead of always starting
+  // at false. That was the actual bug: this used to be plain local state
+  // that reset every remount (new day, app restart), so a returning
+  // player who'd already enabled the reminder saw the button back at
+  // "off" and could tap it again — scheduleCliffhangerReminder's own
+  // early-return is what actually stops that from stacking a duplicate
+  // notification, this just keeps the button honest about it too.
+  const [reminderOn, setReminderOn] = useState(isCliffhangerReminderScheduled);
 
   const handleRemindMe = async () => {
     if (reminderOn) return;
-    try {
-      const existing = await Notifications.getPermissionsAsync();
-      let granted = existing.status === "granted";
-      if (!granted) {
-        const requested = await Notifications.requestPermissionsAsync();
-        granted = requested.status === "granted";
-      }
-      if (granted) {
-        await Notifications.scheduleNotificationAsync({
-          content: { title: "efred", body: t.progress.cliffhangerTitle },
-          trigger: { hour: 0, minute: 5, repeats: true } as Notifications.NotificationTriggerInput,
-        });
-        setReminderOn(true);
-      }
-    } catch {
-      // Scheduling isn't supported on every platform (e.g. web) — fail quietly.
-    }
+    const active = await scheduleCliffhangerReminder(t.progress.cliffhangerTitle);
+    if (active) setReminderOn(true);
   };
 
   return (
@@ -2872,14 +3200,17 @@ function CliffhangerCard({ lang }: { lang: Lang }) {
 }
 
 const cliffStyles = StyleSheet.create({
+  // Redesign — softer shadow; this card lives in the secondary/discovery
+  // zone now (below the core-loop hairline), not competing with the
+  // question/winner cards above it.
   cardShadow: {
     marginTop: Spacing.lg,
     borderRadius: BorderRadius.xl,
     shadowColor: Colors.accent,
-    shadowOffset: { width: 0, height: 6 },
-    shadowOpacity: 0.15,
-    shadowRadius: 12,
-    elevation: 3,
+    shadowOffset: { width: 0, height: 3 },
+    shadowOpacity: 0.08,
+    shadowRadius: 8,
+    elevation: 1,
   },
   card: {
     borderRadius: BorderRadius.xl,
@@ -2938,6 +3269,55 @@ const cliffStyles = StyleSheet.create({
   remindBtnOn: { backgroundColor: Colors.surfaceHigh, shadowOpacity: 0, borderWidth: 1, borderColor: Colors.green },
   remindTxt:   { ...Typography.button, color: "#fff" },
   remindTxtOn: { color: Colors.green },
+});
+
+// ── Feed discover card: the end-of-day (Heute → Feed) half of the
+// Phase 10 P1 core-loop connection — the other half is Feed's own
+// "unanswered Daily Question" banner (app/(tabs)/feed.tsx's
+// renderHeader). Placed alongside CliffhangerCard/SubmitQuestionPrompt,
+// the same "you're done for today, here's what else to do" moment.
+// Guest-aware by simply not rendering: Feed is entirely account-gated
+// (see feed.tsx's own guest empty-state), so routing a guest there from
+// here would be a dead end — the existing ProfileBanner further down
+// this same screen is already this screen's guest-facing CTA, no need
+// to duplicate it here. No new analytics: this direction isn't named in
+// the daily_question_cta_* events (those are specifically for the
+// Feed-side banner below), and Feed's own feed_opened event already
+// captures a visit regardless of entry point.
+function FeedDiscoverCard({ lang }: { lang: Lang }) {
+  const router = useRouter();
+  const user = useAuthStore((s) => s.user);
+  const t = translations[lang];
+  const isRtl = lang === "AR";
+  if (!user) return null;
+  return (
+    <TouchableOpacity
+      style={[feedCtaStyles.card, flexRow(isRtl)]}
+      onPress={() => router.push("/(tabs)/feed")}
+      activeOpacity={0.85}
+    >
+      <Text style={feedCtaStyles.icon}>🧭</Text>
+      <Text style={[feedCtaStyles.txt, isRtl && styles.rtl]}>{t.home.discoverFeedCta}</Text>
+      <Text style={feedCtaStyles.chevron}>{isRtl ? "‹" : "›"}</Text>
+    </TouchableOpacity>
+  );
+}
+
+const feedCtaStyles = StyleSheet.create({
+  card: {
+    alignItems: "center",
+    gap: Spacing.sm,
+    backgroundColor: Colors.surface,
+    borderRadius: BorderRadius.xl,
+    borderWidth: 1,
+    borderColor: Colors.border,
+    paddingHorizontal: Spacing.lg,
+    paddingVertical: Spacing.md,
+    marginTop: Spacing.sm,
+  },
+  icon: { fontSize: 18 },
+  txt: { ...Typography.body, fontWeight: "700", color: Colors.text, flex: 1 },
+  chevron: { fontSize: 18, color: Colors.muted },
 });
 
 // ── World Emotion Bar — % of today's RECEIVED reactions per companion
@@ -3152,8 +3532,16 @@ const styles = StyleSheet.create({
   root:    { flex: 1, backgroundColor: Colors.bg },
   content: { paddingHorizontal: Spacing.md, paddingBottom: 120 },
 
-  topBar:     { flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginBottom: Spacing.xl },
+  // Redesign (Heute = game screen, not homepage): topBar + dailyProgressWrap
+  // now read as one tight header block (small gap) instead of two rows
+  // separated by a big Spacing.xl gap — see HEADER in this pass's report.
+  topBar:     { flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginBottom: Spacing.sm },
   topBarLeft: { flexDirection: "row", alignItems: "center", gap: 8 },
+  topBarRight: { flexDirection: "row", alignItems: "center", gap: 8 },
+  feedTopBtn: {
+    width: 34, height: 34, borderRadius: 17, backgroundColor: Colors.surface,
+    borderWidth: 1, borderColor: Colors.border, alignItems: "center", justifyContent: "center",
+  },
   wordmark:  { fontSize: 22, fontWeight: "800", color: Colors.text, letterSpacing: -0.5 },
   langPill:  { flexDirection: "row", backgroundColor: Colors.surface, borderRadius: BorderRadius.full, borderWidth: 1, borderColor: Colors.border, padding: 3, gap: 2 },
   langBtn:   { paddingHorizontal: 11, paddingVertical: 5, borderRadius: BorderRadius.full },
@@ -3213,29 +3601,38 @@ const styles = StyleSheet.create({
   dailyDoneOverlay: { ...StyleSheet.absoluteFillObject, backgroundColor: "rgba(0,0,0,0.55)" },
   dailyDoneTxt: { ...Typography.body, color: Colors.text, textAlign: "center", fontWeight: "700", lineHeight: 22 },
 
-  // The dramatic opener — textShadow* here is a static style (not
-  // animated), so it's always safe; only the entrance opacity/translateY
-  // above are Animated props. fontSize 28 sits in the requested 26-30 range.
+  // Redesign — was a 28px "dramatic opener" with a glow, competing with
+  // the question card for the dominant-element role ("Frage > Decoration"
+  // in this pass's brief). Demoted to a small quiet eyebrow line: same
+  // Animated.Text element, same sloganOpacity/sloganTranslateY entrance
+  // (untouched — only these static style values changed), just no longer
+  // trying to be the visual star. textShadow* removed (no more glow to
+  // carry); fontSize/letterSpacing now match this file's other quiet
+  // uppercase labels (styles.sectionLabel, companionRowTxt) rather than a
+  // headline.
   slogan: {
-    fontSize: 28,
-    fontWeight: "800",
-    color: Colors.text,
+    fontSize: 12,
+    fontWeight: "700",
+    color: Colors.muted,
     textAlign: "center",
-    letterSpacing: -0.3,
-    marginBottom: Spacing.md,
-    textShadowOffset: { width: 0, height: 0 },
-    textShadowRadius: 14,
+    letterSpacing: 1,
+    textTransform: "uppercase",
+    marginBottom: Spacing.sm,
   },
   // Draws in on mount via scaleX 0→1 (native, transform-only) — RN scales
   // from the element's center by default, which reads as the divider
-  // "opening outward," a fine stage-curtain substitute for a directional
-  // wipe without needing transformOrigin.
-  sloganDivider: { alignSelf: "center", width: 64, height: 2, borderRadius: 1, marginBottom: Spacing.lg },
+  // "opening outward." Shrunk alongside slogan above — still the same
+  // Animated.View/dividerScale entrance, smaller resting size only.
+  sloganDivider: { alignSelf: "center", width: 36, height: 2, borderRadius: 1, marginBottom: Spacing.md, opacity: 0.5 },
 
   // "Frage vorschlagen" — standalone slim row, end of screen (Zeitkapsel/
   // Reisen, formerly grouped with it here under "Mehr entdecken", moved
   // to the Party screen).
   submitQuestionRow: { marginTop: Spacing.lg },
+
+  // Redesign — marks the start of the secondary/discovery zone (see the
+  // render comment above where this is used).
+  secondaryZoneDivider: { height: 1, backgroundColor: Colors.border, marginTop: Spacing.lg, marginBottom: Spacing.lg },
 
   // "Community" — wraps the "Antwort des Tages" card (moved here from
   // just under the slogan, see the restructure note above).
@@ -3243,21 +3640,25 @@ const styles = StyleSheet.create({
 
   // Companion progress — compact single-line summary row at the very
   // bottom of Heute, tappable to open the full CompanionShowcase.
+  // Redesign — quieted (thinner border, softer shadow) now that this sits
+  // in the secondary/discovery zone, below the core-loop hairline — it
+  // shouldn't visually compete with the question card or winner card
+  // above it anymore. Same row, same tap target, same content.
   companionRow: {
     alignItems: "center",
     gap: Spacing.sm,
     backgroundColor: Colors.surface,
     borderRadius: BorderRadius.lg,
-    borderWidth: 2,
-    borderColor: Colors.accent + "40",
+    borderWidth: 1,
+    borderColor: Colors.accent + "30",
     paddingVertical: Spacing.sm,
     paddingHorizontal: Spacing.md,
     marginBottom: Spacing.lg,
     shadowColor: Colors.accent,
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.15,
-    shadowRadius: 10,
-    elevation: 3,
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.08,
+    shadowRadius: 6,
+    elevation: 1,
   },
   companionIconWrap: { width: 44, height: 44, borderRadius: 22, alignItems: "center", justifyContent: "center" },
   companionRowBody: { flex: 1, gap: 6 },
@@ -3271,19 +3672,21 @@ const styles = StyleSheet.create({
   // paints over it) — borderRadius/borderWidth/borderColor/padding/gap are
   // what the LinearGradient itself actually renders with (passed as its
   // own `style` in the JSX above).
+  // Redesign — softer border/shadow now that this lives in the secondary
+  // zone (below the core-loop hairline); same card, same content.
   aotdCard: {
     backgroundColor: Colors.amberDim,
     borderRadius: BorderRadius.xl,
-    borderWidth: 2,
-    borderColor: Colors.amber + "66",
+    borderWidth: 1.5,
+    borderColor: Colors.amber + "50",
     padding: Spacing.lg,
     marginBottom: Spacing.lg,
     gap: Spacing.xs,
     shadowColor: Colors.amber,
-    shadowOffset: { width: 0, height: 6 },
-    shadowOpacity: 0.2,
-    shadowRadius: 12,
-    elevation: 4,
+    shadowOffset: { width: 0, height: 3 },
+    shadowOpacity: 0.12,
+    shadowRadius: 8,
+    elevation: 2,
   },
   aotdTitle: { fontSize: 16, fontWeight: "800", color: Colors.amber, textAlign: "center" },
   aotdSubtitle: { ...Typography.caption, color: Colors.muted, textAlign: "center", marginBottom: Spacing.xs },
@@ -3367,10 +3770,14 @@ const styles = StyleSheet.create({
 
   sectionLabel: { ...Typography.label, color: Colors.muted, textTransform: "uppercase", letterSpacing: 1.2, marginBottom: Spacing.sm },
 
-  // 2px accent-tinted border — the answer input is the primary interactive
-  // element on this screen, so it gets the same "obviously tappable"
-  // treatment as the buttons rather than inputWrap's old neutral 1px.
-  inputWrap: { backgroundColor: Colors.surface, borderRadius: BorderRadius.lg, borderWidth: 2, borderColor: Colors.accent + "45", padding: Spacing.md, marginBottom: Spacing.sm },
+  // Accent-tinted border, thicker than the app's generic neutral 1px —
+  // the answer input is the primary interactive element on this screen,
+  // so it reads as "obviously tappable" like the buttons. P1.7 — this
+  // exact shape (1.5 / Colors.accent+"40" / BorderRadius.lg) is now the
+  // shared answer-input identity across Heute, ProfileQuestionSection's
+  // composer, and every game screen's answerInput/inputWrap — keep them
+  // in sync if this changes again.
+  inputWrap: { backgroundColor: Colors.surface, borderRadius: BorderRadius.lg, borderWidth: 1.5, borderColor: Colors.accent + "40", padding: Spacing.md, marginBottom: Spacing.sm },
   input:     { ...Typography.body, color: Colors.text, minHeight: 80, textAlignVertical: "top" },
   charCount: { ...Typography.caption, textAlign: "right", marginTop: 6 },
 
@@ -3386,16 +3793,19 @@ const styles = StyleSheet.create({
   submitBtnShadowOff: { shadowOpacity: 0 },
   submitTxt:    { ...Typography.button, color: "#fff", fontSize: 16 },
 
+  // Redesign — Skip and Peek now share one row (secondaryActionsRow
+  // below) instead of each carrying its own marginTop as a separately-
+  // centered stacked pill; the row supplies the top spacing once.
+  secondaryActionsRow: { flexDirection: "row", justifyContent: "center", alignItems: "center", gap: Spacing.sm, marginTop: Spacing.sm },
+
   // Deliberately smaller/quieter than the submit button — a full-width
   // outlined card would compete with it, not defer to it.
   skipDailyBtn: {
-    alignSelf: "center",
     borderRadius: BorderRadius.full,
     borderWidth: 1,
     borderColor: Colors.border,
     paddingHorizontal: Spacing.md,
     paddingVertical: 7,
-    marginTop: Spacing.sm,
   },
   skipDailyBtnDisabled: { opacity: 0.4 },
   skipDailyTxt: { ...Typography.caption, color: Colors.muted, fontWeight: "600" },
@@ -3403,13 +3813,11 @@ const styles = StyleSheet.create({
   // Same quiet pill treatment as skipDailyBtn above — a secondary,
   // low-emphasis affordance next to the submit button.
   peekAnswersBtn: {
-    alignSelf: "center",
     borderRadius: BorderRadius.full,
     borderWidth: 1,
     borderColor: Colors.border,
     paddingHorizontal: Spacing.md,
     paddingVertical: 7,
-    marginTop: Spacing.sm,
   },
   peekAnswersTxt: { ...Typography.caption, color: Colors.muted, fontWeight: "600" },
 
@@ -3440,6 +3848,7 @@ const styles = StyleSheet.create({
     elevation: 6,
   },
   skipToastTxt: { ...Typography.body, color: Colors.text, fontWeight: "600" },
+  streakToast: { borderColor: Colors.amber, backgroundColor: Colors.amberDim },
 
   answerCardOwn:   { borderColor: Colors.accent, backgroundColor: "rgba(109,40,217,0.08)" },
   answerTop:       { flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
@@ -3469,18 +3878,35 @@ const styles = StyleSheet.create({
   xpBadge: { alignSelf: "center", backgroundColor: Colors.accent, borderRadius: BorderRadius.full, paddingHorizontal: 24, paddingVertical: 10, marginBottom: Spacing.lg, shadowColor: Colors.accent, shadowOffset: { width: 0, height: 8 }, shadowOpacity: 0.5, shadowRadius: 16, elevation: 8 },
   xpText:  { fontSize: 22, fontWeight: "900", color: "#fff", letterSpacing: -0.5 },
 
+  // Redesign — was full-width at submit-button-level padding, visually
+  // competing with the winner card right after it for "primary action in
+  // this state." Demoted to a compact centered pill (share is a nice-to-
+  // have utility post-answer, not the one primary action of the results
+  // state) — still its own sibling element, same ownAnswer gate, same
+  // onPress/handler, only the style values changed. shareAllBtn (the
+  // end-of-day "Alle teilen" CTA) is intentionally left at its original
+  // weight — that one IS the primary action of the end-of-day state.
   shareBtn: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "center",
+    alignSelf: "center",
     backgroundColor: Colors.surfaceHigh,
     borderRadius: BorderRadius.full,
-    borderWidth: 1.5,
-    borderColor: Colors.accent,
-    paddingVertical: 13,
-    marginBottom: Spacing.lg,
+    borderWidth: 1,
+    borderColor: Colors.accent + "80",
+    paddingVertical: 8,
+    paddingHorizontal: Spacing.lg,
+    marginBottom: Spacing.md,
   },
+  // Still used, unchanged, by shareAllBtn's own Text below — that end-of-
+  // day CTA is intentionally left at full weight (see shareBtn's comment
+  // above), so this style itself must stay exactly as it was.
   shareBtnTxt: { ...Typography.button, color: Colors.text, fontWeight: "800" },
+  // The demoted per-answer share button (shareBtn above) gets its own,
+  // quieter text style instead of reusing shareBtnTxt, so shareAllBtn's
+  // text is never accidentally affected by this pass.
+  shareBtnTxtCompact: { ...Typography.caption, color: Colors.sub, fontWeight: "700" },
 
   shareAllBtn: {
     flexDirection: "row",
@@ -3556,21 +3982,30 @@ const styles = StyleSheet.create({
     textShadowRadius: 24,
   },
 
-  // Answer-reaction overlay — a joyful beat (companion celebrating right
-  // after answering), not a modal backdrop, so it gets the same light/
-  // playful wash as the rest of the screen instead of a dark scrim: a
-  // translucent cream wash (still dims the content behind it enough to
-  // draw focus) with dark saturated text, rather than the dark-scrim +
-  // white-text pattern modalScrim/dailyDoneOverlay use for actual modals.
-  reactionOverlay: {
-    position: "absolute",
-    top: 0, left: 0, right: 0, bottom: 0,
-    backgroundColor: "rgba(255,248,240,0.88)",
-    justifyContent: "center",
+  // Answer-reaction toast — a joyful beat (companion celebrating right
+  // after answering), redesigned from a full-screen scrim (see this
+  // pass's report) to a small bottom-anchored card, same positioning
+  // idiom as skipToastPosition/skipToast below — the answer/XP badge stay
+  // visible above it the whole time instead of being briefly covered.
+  reactionToastPosition: { position: "absolute", alignSelf: "center" },
+  reactionToast: {
+    flexDirection: "row",
     alignItems: "center",
+    gap: Spacing.sm,
+    backgroundColor: Colors.surfaceHigh,
+    borderWidth: 1,
+    borderColor: Colors.accent + "55",
+    borderRadius: BorderRadius.full,
+    paddingVertical: 8,
+    paddingHorizontal: Spacing.md,
+    maxWidth: 280,
+    shadowColor: "#000",
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.25,
+    shadowRadius: 10,
+    elevation: 6,
   },
-  reactionCard: { alignItems: "center", gap: Spacing.md },
-  reactionText: { ...Typography.h2, color: Colors.accent, textAlign: "center" },
+  reactionToastTxt: { ...Typography.body, color: Colors.text, fontWeight: "700", flexShrink: 1 },
 
   // Off-screen ShareCard mount point — see the render comment above for
   // why this is position:absolute far outside the viewport rather than

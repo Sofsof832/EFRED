@@ -79,33 +79,45 @@ export default function TabLayout() {
 
   return (
     <Tabs
-      // Party is the default landing tab on app launch — expo-router's
-      // <Tabs> uses file convention (index.tsx) for the "(tabs)" group's
-      // own default route otherwise, so this must be set explicitly;
-      // reordering the Tabs.Screen elements below only changes the tab
-      // bar's left-to-right order, not which one opens first.
-      initialRouteName="play/party"
+      // Final nav (release): BOTTOM = Heute, Party, Profil; Feed moved to
+      // a top-right button on the primary tabs instead of its own bottom
+      // slot (see app/(tabs)/index.tsx's/play/party.tsx's topBar) — same
+      // route (`feed`), same screen, still fully reachable, just no
+      // longer a 4th bottom icon. href: null below is what actually keeps
+      // it out of the tab bar while leaving it a real, routable screen
+      // (same trick already used for admin/couple/whosaidit/impostor/
+      // guessme) — reordering Tabs.Screen elements changes left-to-right
+      // tab bar order, so Heute is listed first to match.
+      initialRouteName="index"
       screenOptions={TABS_SCREEN_OPTIONS}
     >
-      <Tabs.Screen name="play/party" options={partyOptions} />
       {/* Globe, not a house — "what's the world's take today?". No
           combined globe+question-mark glyph exists in Ionicons, so this is
           the explicit globe-alone fallback rather than help-circle. */}
       <Tabs.Screen name="index" options={heuteOptions} />
-      {/* Albums — stacked-cards motif for a feed of answer cards. */}
-      <Tabs.Screen name="feed" options={feedOptions} />
+      <Tabs.Screen name="play/party" options={partyOptions} />
       {/* Circular avatar frame — a step up from a plain person silhouette. */}
       <Tabs.Screen name="profile" options={profileOptions} />
+      {/* No longer a bottom tab — see the nav-restructure comment above.
+          Still a real, routable screen (router.push("/(tabs)/feed")). */}
+      <Tabs.Screen name="feed" options={{ ...feedOptions, href: null }} />
       {/* Hidden from non-admins: href: null drops it from the tab bar
           entirely (same trick as play/couple etc. below) rather than just
           hiding the label, so it never renders as an empty slot. */}
       <Tabs.Screen name="admin/index" options={adminOptions} />
-      {/* play/solo and play/fanstage deliberately have NO Tabs.Screen entry
-          here — neither has any real backend connectivity (solo.tsx ships
-          hardcoded fake data, fanstage.tsx is fully mocked) and nothing in
-          the app links to either, so they're unreachable from the UI. The
-          .tsx files are left in place, not deleted, in case either is
-          revived later. */}
+      {/* play/solo, play/fanstage, play/starduell: none of these are linked
+          from anywhere in the UI (solo.tsx ships hardcoded fake data,
+          fanstage.tsx is fully mocked, starduell's only entry point —
+          Heute's LiveBanner — is gated behind isLiveEventActive = false),
+          but Expo Router auto-registers every file under app/(tabs)/play/
+          as a bottom tab unless it has an explicit Tabs.Screen entry here —
+          omitting the entry does NOT keep a file out of the tab bar, it was
+          still showing up as one in production. href: null is what
+          actually hides it (same trick already used for couple/whosaidit/
+          impostor/guessme/admin below). The .tsx files are left in place,
+          not deleted, in case any is revived later. */}
+      <Tabs.Screen name="play/solo" options={HIDDEN_SCREEN_OPTIONS} />
+      <Tabs.Screen name="play/fanstage" options={HIDDEN_SCREEN_OPTIONS} />
       <Tabs.Screen name="play/starduell" options={HIDDEN_SCREEN_OPTIONS} />
       <Tabs.Screen name="play/couple" options={HIDDEN_SCREEN_OPTIONS} />
       <Tabs.Screen name="play/whosaidit" options={HIDDEN_SCREEN_OPTIONS} />

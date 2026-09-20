@@ -461,6 +461,59 @@ export const questions = {
   },
 };
 
+// ── PROFILE DAILY QUESTION ──────────────────────────────────────
+// See supabase/sql/profile_daily_question.sql. `(supabase as any)` on
+// every call here — none of these three RPCs exist in the generated
+// Database type yet (no regeneration has run since this feature's SQL),
+// same pattern used throughout this file for anything added after the
+// last types regeneration (e.g. get_feed above, admin.getAdminStats).
+export interface ProfileQuestion {
+  id: string;
+  text: string;
+  profile_owner_id: string;
+  profile_question_date: string;
+  is_active: boolean;
+}
+
+export const profileQuestions = {
+  // Today's active question for a user if one exists, else their most
+  // recently closed one — never a list (no archive UI in V1). Null means
+  // this user has never published one. Public (guests may view).
+  get: async (userId: string): Promise<ProfileQuestion | null> => {
+    const { data, error } = await (supabase as any).rpc("get_profile_question", { p_user_id: userId });
+    if (error) throw error;
+    return (data && data[0]) ?? null;
+  },
+  // Throws with a specific message on: already posted today, empty text,
+  // too long, or disallowed language (see the RPC's own checks) — callers
+  // should surface error.message directly, it's already user-facing.
+  publish: async (text: string, language: Enums<"language_code">): Promise<void> => {
+    const { error } = await (supabase as any).rpc("publish_profile_question", {
+      p_text: text,
+      p_language: language,
+    });
+    if (error) throw error;
+  },
+  // Throws on: not found, self-answer, question closed, already
+  // answered, empty/too-long text, or disallowed language.
+  submitAnswer: async (questionId: string, text: string, language: Enums<"language_code">): Promise<void> => {
+    const { data, error } = await (supabase as any).rpc("submit_profile_question_answer", {
+      p_question_id: questionId,
+      p_text: text,
+      p_language: language,
+    });
+    if (error) throw error;
+    // Push to the question owner — the in-app notifications row is
+    // already handled server-side (on_profile_question_answer_insert_notify
+    // trigger, profile_daily_question.sql); this is the separate,
+    // client-invoked push half, same split every other engagement
+    // notification (comment/reaction/follow) already uses. Fire-and-forget
+    // (engagement.notify never throws) — a push hiccup must never make the
+    // answer submission itself look like it failed.
+    if (data?.id) void engagement.notify(data.id, "profile_question_answer");
+  },
+};
+
 // ── ANSWERS ──────────────────────────────────────────────────
 
 export const answers = {
@@ -655,7 +708,10 @@ export const answers = {
   // table entirely, never in `answers`, so nothing extra is needed to
   // keep those out of a public profile's history.
   getPublicForUser: async (userId: string, limit = 10) => {
-    const { data, error } = await supabase
+    // `(supabase as any)` — is_profile_question (profile_daily_question.sql)
+    // isn't in the generated Database type yet, same reason as every
+    // other post-regeneration column/RPC cast in this file.
+    const { data, error } = await (supabase as any)
       .from("answers")
       .select(`
         id, text, style, vote_count, is_winner, created_at,
@@ -664,6 +720,12 @@ export const answers = {
       .eq("user_id", userId)
       .eq("is_flagged", false)
       .is("room_id", null)
+      // Profile Daily Question (profile_daily_question.sql): room_id is
+      // null no longer means "Daily/Solo answer" alone — a
+      // profile-question answer also has room_id null. This history list
+      // is specifically the Daily/Solo one (Profile Question answers get
+      // their own section, player/[id].tsx).
+      .eq("is_profile_question", false)
       .order("created_at", { ascending: false })
       .limit(limit);
     if (error) throw error;
@@ -686,7 +748,8 @@ export const answers = {
   getOwnHistory: async (limit = 20) => {
     const { data: { user } } = await supabase.auth.getUser();
     if (!user) return [];
-    const { data, error } = await supabase
+    // `(supabase as any)` — see getPublicForUser's matching comment above.
+    const { data, error } = await (supabase as any)
       .from("answers")
       .select(`
         id, text, style, vote_count, is_winner, created_at,
@@ -694,6 +757,9 @@ export const answers = {
       `)
       .eq("user_id", user.id)
       .is("room_id", null)
+      // Profile Daily Question (profile_daily_question.sql): see
+      // getPublicForUser's matching comment above.
+      .eq("is_profile_question", false)
       .order("created_at", { ascending: false })
       .limit(limit);
     if (error) throw error;
@@ -1568,6 +1634,73 @@ export const stats = {
 // ── SOCIAL (follows) ────────────────────────────────────────────
 // See supabase/sql/follows_table.sql for the table + RLS policies.
 
+// Opaque page-boundary marker, shared by social.getFeed (Following) and
+// social.getForYouFeed (For You) — each RPC only ever reads/writes the
+// fields it defined, so both can live behind one cursor slot in
+// app/(tabs)/feed.tsx without that screen needing to know which source
+// it's paginating. Pass back exactly the value the matching fetch
+// returned as `nextCursor`; there's no other valid way to construct one.
+//
+//   Following (get_feed):        { score, id }
+//   For You   (get_for_you_feed): { sessionId, rankPosition, id }
+//
+// For You's score/position is no longer recomputed per page (see
+// supabase/sql/feed_for_you.sql's "PAGINATION DESIGN") — sessionId
+// identifies a one-time ranking snapshot written to
+// public.for_you_feed_sessions, and rankPosition is that snapshot's
+// stored, immutable position for the last item on the previous page.
+// Passing session_id: null (i.e. cursor: null) on the RPC call is what
+// tells the server to compute a brand-new snapshot — exactly what
+// "start a new scroll session" / "refresh" already meant before this
+// change, so no caller needs to treat this specially.
+export interface FeedCursor {
+  id: string;
+  score?: number;        // Following only
+  sessionId?: string;    // For You only
+  rankPosition?: number; // For You only
+}
+
+export interface FeedRow {
+  id: string;
+  text: string;
+  style: string | null;
+  vote_count: number;
+  is_winner: boolean;
+  created_at: string;
+  user_id: string;
+  score: number;              // get_feed only
+  sessionId: string | null;   // get_for_you_feed only
+  rankPosition: number | null; // get_for_you_feed only
+  questions: { text_de: string; text_ar: string };
+  users: { username: string; avatar_url: string | null; level: number };
+}
+
+// Shared row-mapper for get_feed / get_for_you_feed — both RPCs return
+// the same display columns (id, text, style, vote_count, is_winner,
+// created_at, user_id, question_text_*, username, avatar_url, level);
+// only their ranking/pagination columns differ (get_feed: `score`;
+// get_for_you_feed: `session_id` + `rank_position`, added by the Phase 4
+// pagination redesign — see feed_for_you.sql). Reading a column the
+// other RPC doesn't return just yields undefined here, mapped to null —
+// each caller (getFeed vs. getForYouFeed) only ever consults the fields
+// its own RPC actually populates.
+function mapFeedRows(data: any[] | null): FeedRow[] {
+  return (data ?? []).map((row: any) => ({
+    id: row.id,
+    text: row.text,
+    style: row.style,
+    vote_count: row.vote_count,
+    is_winner: row.is_winner,
+    created_at: row.created_at,
+    user_id: row.user_id,
+    score: row.score,
+    sessionId: row.session_id ?? null,
+    rankPosition: row.rank_position ?? null,
+    questions: { text_de: row.question_text_de, text_ar: row.question_text_ar },
+    users: { username: row.username, avatar_url: row.avatar_url, level: row.level },
+  }));
+}
+
 export const social = {
   followUser: async (userId: string) => {
     const { data: { user } } = await supabase.auth.getUser();
@@ -1690,28 +1823,124 @@ export const social = {
     return data;
   },
 
-  // Last 20 answers from users that `userId` follows, newest first —
-  // powers app/(tabs)/feed.tsx. Previously two round trips (fetch
-  // follows.following_id, then answers where user_id in that list) because
-  // postgrest-js's query builder can't express a correlated subquery in one
-  // request — now a single get_feed() RPC call (see
-  // supabase/sql/feed_optimization.sql). Reshaped back into the nested
-  // `questions`/`users` embed shape the RPC's flat columns don't have, so
-  // feed.tsx's row.questions/row.users consumption is unchanged.
-  getFeed: async (userId: string, limit = 20) => {
-    const { data, error } = await supabase.rpc("get_feed", { p_user_id: userId, p_limit: limit });
+  // Cursor/keyset-paginated AND ranked (Phase 3 — see
+  // supabase/sql/feed_ranking.sql for the scoring formula): the caller's
+  // people-they-follow answers, ordered by a blend of recency + reaction
+  // count + comment count + the caller's own past engagement with that
+  // author, not pure newest-first. Powers app/(tabs)/feed.tsx.
+  //
+  // `rankingNow` must be frozen by the caller for one scroll session
+  // (generate it once — e.g. `new Date().toISOString()` — reuse the
+  // *returned* value for every subsequent page request in that session,
+  // and only pass null again on a refresh) — see feed_ranking.sql's
+  // header for why: it pins the recency component of the ranking formula
+  // so paging further doesn't reorder items that already scrolled past.
+  // Passing null lets the server pick "now" itself (page 1, or a
+  // refresh's fresh ranking snapshot).
+  //
+  // `(supabase as any)` — get_feed's generated type still reflects the
+  // pre-ranking signature (not regenerated since), same pattern as every
+  // other signature-drifted RPC call in this file.
+  getFeed: async (
+    userId: string,
+    limit = 20,
+    cursor: FeedCursor | null = null,
+    rankingNow: string | null = null
+  ): Promise<{ items: FeedRow[]; nextCursor: FeedCursor | null; rankingNow: string }> => {
+    const effectiveNow = rankingNow ?? new Date().toISOString();
+    const { data, error } = await (supabase as any).rpc("get_feed", {
+      p_user_id: userId,
+      p_limit: limit,
+      p_cursor_score: cursor?.score ?? null,
+      p_cursor_id: cursor?.id ?? null,
+      p_now: effectiveNow,
+    });
     if (error) throw error;
-    return (data ?? []).map((row: any) => ({
-      id: row.id,
-      text: row.text,
-      style: row.style,
-      vote_count: row.vote_count,
-      is_winner: row.is_winner,
-      created_at: row.created_at,
-      user_id: row.user_id,
-      questions: { text_de: row.question_text_de, text_ar: row.question_text_ar },
-      users: { username: row.username, avatar_url: row.avatar_url, level: row.level },
-    }));
+    const items = mapFeedRows(data);
+    // Fewer rows than requested means this was the last page — avoids an
+    // extra round trip that would just come back empty to find that out.
+    const last = items[items.length - 1];
+    const nextCursor: FeedCursor | null =
+      items.length < limit || !last ? null : { score: last.score, id: last.id };
+    return { items, nextCursor, rankingNow: effectiveNow };
+  },
+
+  // Phase 4 — the algorithmic, non-follow-gated counterpart to getFeed
+  // above. Same guest gating (feed.tsx never calls this without a real
+  // user either), same public contract shape ({items, nextCursor,
+  // rankingNow}) — but pagination itself works differently since the
+  // "pagination redesign" bugfix (see supabase/sql/feed_for_you.sql's
+  // "PAGINATION DESIGN"): the ranking is computed ONCE per scroll
+  // session and persisted server-side, not recomputed on every page.
+  //
+  //   cursor === null (first call of a session, or a refresh): the RPC
+  //   is told p_session_id = null, which makes it generate a brand-new
+  //   session, rank the current candidate pool exactly once, persist
+  //   that snapshot, and return page 1 of it.
+  //
+  //   cursor !== null (continuing a session): the RPC is told
+  //   p_session_id = cursor.sessionId and
+  //   p_cursor_rank_position = cursor.rankPosition — it does NOT
+  //   recompute anything, just reads the next slice of the already-
+  //   persisted snapshot. This is what makes duplicates structurally
+  //   impossible now: rank_position is a fact written once per session,
+  //   not a position re-derived from live, mutable data on every call.
+  //
+  // `rankingNow` keeps exactly the same freeze-per-session contract as
+  // before (see getFeed above) — it's still required by the RPC
+  // (p_now), still only actually consulted by the server when a NEW
+  // session is created, and this method still always supplies it, so
+  // nothing about how app/(tabs)/feed.tsx manages rankingNow needs to
+  // change: resetting it to null already meant "start fresh," which is
+  // now also exactly the trigger for a new ranking snapshot.
+  getForYouFeed: async (
+    userId: string,
+    limit = 20,
+    cursor: FeedCursor | null = null,
+    rankingNow: string | null = null
+  ): Promise<{ items: FeedRow[]; nextCursor: FeedCursor | null; rankingNow: string }> => {
+    const effectiveNow = rankingNow ?? new Date().toISOString();
+    const { data, error } = await (supabase as any).rpc("get_for_you_feed", {
+      p_user_id: userId,
+      p_now: effectiveNow,
+      p_session_id: cursor?.sessionId ?? null,
+      p_cursor_rank_position: cursor?.rankPosition ?? null,
+      p_limit: limit,
+    });
+    if (error) throw error;
+    const items = mapFeedRows(data);
+    const last = items[items.length - 1];
+    const nextCursor: FeedCursor | null =
+      items.length < limit || !last || last.sessionId == null || last.rankPosition == null
+        ? null
+        : { id: last.id, sessionId: last.sessionId, rankPosition: last.rankPosition };
+    return { items, nextCursor, rankingNow: effectiveNow };
+  },
+
+  // Records that the signed-in caller has meaningfully viewed this Feed
+  // item — see supabase/sql/feed_impressions.sql. Upserts with
+  // ignoreDuplicates so re-viewing something already seen (scrolling back
+  // up, a later app open) is a silent no-op, not a second row or an
+  // error. Fire-and-forget, same non-throwing contract as
+  // engagement.notifyFollow above — a failed impression write must never
+  // disrupt scrolling.
+  recordFeedImpression: async (answerId: string): Promise<void> => {
+    try {
+      const { data: { user } } = await supabase.auth.getUser();
+      // Feed itself already gates on a real session (feed.tsx returns
+      // early for guests, so this is never reached for one) — defensive
+      // only, mirrors the same guard in followUser/unfollowUser above.
+      if (!user) return;
+      const { error } = await (supabase as any)
+        .from("feed_impressions")
+        .upsert(
+          { user_id: user.id, answer_id: answerId },
+          { onConflict: "user_id,answer_id", ignoreDuplicates: true }
+        );
+      if (error) console.warn("[social.recordFeedImpression] failed (non-fatal):", error);
+    } catch (err) {
+      console.warn("[social.recordFeedImpression] threw (non-fatal):", err);
+    }
   },
 
   // Friends leaderboard — the people userId follows, plus userId
@@ -2267,7 +2496,7 @@ export const pushRegistrationLog = {
 // would start failing/blocking the comment/reaction/follow itself over a
 // push hiccup.
 export const engagement = {
-  notify: async (answerId: string, type: "comment" | "reaction"): Promise<void> => {
+  notify: async (answerId: string, type: "comment" | "reaction" | "profile_question_answer"): Promise<void> => {
     try {
       const session = await supabase.auth.getSession();
       const token = session.data.session?.access_token;
@@ -2353,6 +2582,19 @@ export const reports = {
   submit: async (answerId: string, reason: ReportReason, note?: string): Promise<void> => {
     const { error } = await supabase.rpc("report_answer", {
       p_answer_id: answerId,
+      p_reason: reason,
+      p_note: note?.trim() || null,
+    });
+    if (error) throw error;
+  },
+  // Profile Daily Question (profile_daily_question.sql) — reporting the
+  // question itself, not one of its answers. Same graceful-no-op-on-
+  // repeat shape as submit() above (report_question's own ON CONFLICT).
+  submitQuestion: async (questionId: string, reason: ReportReason, note?: string): Promise<void> => {
+    // `(supabase as any)` — report_question isn't in the generated RPC
+    // type union yet, same reason as every other new-RPC cast in this file.
+    const { error } = await (supabase as any).rpc("report_question", {
+      p_question_id: questionId,
       p_reason: reason,
       p_note: note?.trim() || null,
     });

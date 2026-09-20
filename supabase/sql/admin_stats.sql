@@ -75,7 +75,11 @@ begin
   select count(*) into v_answers_today_daily
   from public.answers a
   where a.created_at >= current_date
-    and a.room_id is null;
+    and a.room_id is null
+    -- Profile Daily Question (profile_daily_question.sql): this counter
+    -- means "Daily/Solo answers today" specifically — a profile-question
+    -- answer also has room_id null but isn't one.
+    and a.is_profile_question = false;
 
   select count(*) into v_answers_today_party
   from public.answers a

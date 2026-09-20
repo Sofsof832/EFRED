@@ -20,7 +20,7 @@
 // which swaps in the sign-up nudge instead.
 
 import React, { useEffect, useState } from "react";
-import { View, Text, TouchableOpacity, TextInput, Modal, ActivityIndicator, StyleSheet } from "react-native";
+import { View, Text, TouchableOpacity, TextInput, Modal, ActivityIndicator, StyleSheet, KeyboardAvoidingView, Platform } from "react-native";
 import { useRouter } from "expo-router";
 import { Colors, Spacing, Typography, BorderRadius } from "../constants/design";
 import { useLangStore, useAuthStore } from "../store";
@@ -35,6 +35,11 @@ const THANKS_DISPLAY_MS = 1200;
 
 interface ReportModalProps {
   visible: boolean;
+  // The id being reported — an answer id for kind "answer"/"comment", or
+  // a question id for kind "question" (Profile Daily Question,
+  // player/[id].tsx). Prop name kept as answerId for every existing call
+  // site (all "answer"/"comment") rather than renamed to something
+  // generic — it's just "the id this modal currently targets" either way.
   answerId: string | null;
   onClose: () => void;
   // Fired the moment the report is on file server-side (before the
@@ -43,9 +48,11 @@ interface ReportModalProps {
   onReported: (answerId: string) => void;
   // "answer" (default, unchanged) reports answerId via report_answer.
   // "comment" reports it via report_comment instead (components/
-  // CommentSection.tsx) — same modal, same UX, different RPC target. Every
-  // existing call site omits this and keeps reporting answers.
-  kind?: "answer" | "comment";
+  // CommentSection.tsx). "question" reports it via report_question
+  // (Profile Daily Question, supabase/sql/profile_daily_question.sql) —
+  // same modal, same UX, different RPC target. Every pre-existing call
+  // site omits this and keeps reporting answers.
+  kind?: "answer" | "comment" | "question";
 }
 
 export function ReportModal({ visible, answerId, onClose, onReported, kind = "answer" }: ReportModalProps) {
@@ -100,6 +107,7 @@ export function ReportModal({ visible, answerId, onClose, onReported, kind = "an
     setBusy(true);
     try {
       if (kind === "comment") await commentsApi.reportComment(answerId, reason, note);
+      else if (kind === "question") await reportsApi.submitQuestion(answerId, reason, note);
       else await reportsApi.submit(answerId, reason, note);
       onReported(answerId);
       setThanks(true);
@@ -113,7 +121,11 @@ export function ReportModal({ visible, answerId, onClose, onReported, kind = "an
 
   return (
     <Modal visible={visible && !!currentUser} transparent animationType="fade" onRequestClose={onClose}>
-      <TouchableOpacity style={styles.overlay} activeOpacity={1} onPress={thanks ? undefined : onClose}>
+      <KeyboardAvoidingView
+        style={styles.overlay}
+        behavior={Platform.OS === "ios" ? "padding" : "height"}
+      >
+      <TouchableOpacity style={styles.overlayTouch} activeOpacity={1} onPress={thanks ? undefined : onClose}>
         <TouchableOpacity style={styles.card} activeOpacity={1} onPress={() => {}}>
           {thanks ? (
             <Text style={[styles.thanksTxt, isRtl && styles.rtl]}>{t.report.thanksMsg}</Text>
@@ -121,7 +133,7 @@ export function ReportModal({ visible, answerId, onClose, onReported, kind = "an
             <>
               <Text style={[styles.title, isRtl && styles.rtl]}>{t.report.modalTitle}</Text>
 
-              <View style={styles.reasonGrid}>
+              <View style={[styles.reasonGrid, isRtl && styles.reasonGridRtl]}>
                 {REASONS.map((r) => (
                   <TouchableOpacity
                     key={r}
@@ -160,12 +172,14 @@ export function ReportModal({ visible, answerId, onClose, onReported, kind = "an
           )}
         </TouchableOpacity>
       </TouchableOpacity>
+      </KeyboardAvoidingView>
     </Modal>
   );
 }
 
 const styles = StyleSheet.create({
-  overlay: { flex: 1, backgroundColor: "rgba(0,0,0,0.7)", alignItems: "center", justifyContent: "center", padding: Spacing.lg },
+  overlay: { flex: 1, backgroundColor: "rgba(0,0,0,0.7)" },
+  overlayTouch: { flex: 1, alignItems: "center", justifyContent: "center", padding: Spacing.lg },
   card: {
     width: "100%", maxWidth: 380, backgroundColor: Colors.bg, borderRadius: BorderRadius.xl,
     borderWidth: 1, borderColor: Colors.border, padding: Spacing.lg, gap: Spacing.md,
@@ -175,6 +189,7 @@ const styles = StyleSheet.create({
   title: { ...Typography.h3, color: Colors.text },
 
   reasonGrid: { flexDirection: "row", flexWrap: "wrap", gap: Spacing.xs },
+  reasonGridRtl: { flexDirection: "row-reverse" },
   reasonChip: {
     borderRadius: BorderRadius.full, borderWidth: 1, borderColor: Colors.border,
     backgroundColor: Colors.surface, paddingHorizontal: 12, paddingVertical: 7,

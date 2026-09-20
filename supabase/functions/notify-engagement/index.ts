@@ -27,7 +27,7 @@ const corsHeaders = {
 
 const EXPO_PUSH_URL = "https://exp.host/--/api/v2/push/send";
 
-type EngagementType = "comment" | "reaction" | "follow";
+type EngagementType = "comment" | "reaction" | "follow" | "profile_question_answer";
 
 // Recipient's own users.language (public.language_code: 'de'|'ar'|'en',
 // not null, default 'de') picks the text — never the actor's language.
@@ -36,16 +36,19 @@ const TEXTS: Record<"de" | "ar" | "en", Record<EngagementType, (username: string
     comment:  (u) => `💬 ${u} hat auf deine Antwort geantwortet`,
     reaction: (u) => `🔥 ${u} hat auf deine Antwort reagiert`,
     follow:   (u) => `👤 ${u} folgt dir jetzt`,
+    profile_question_answer: (u) => `✍️ ${u} hat deine Frage beantwortet`,
   },
   ar: {
     comment:  (u) => `علق ${u} على إجابتك`,
     reaction: (u) => `تفاعل ${u} مع إجابتك`,
     follow:   (u) => `بدأ ${u} بمتابعتك`,
+    profile_question_answer: (u) => `أجاب ${u} على سؤالك`,
   },
   en: {
     comment:  (u) => `${u} commented on your answer`,
     reaction: (u) => `${u} reacted to your answer`,
     follow:   (u) => `${u} started following you`,
+    profile_question_answer: (u) => `${u} answered your question`,
   },
 };
 
@@ -70,26 +73,51 @@ serve(async (req: Request) => {
 
   try {
     const { answer_id, following_id, type } = await req.json();
-    const validType = type === "comment" || type === "reaction" || type === "follow";
+    const validType = type === "comment" || type === "reaction" || type === "follow" || type === "profile_question_answer";
     // follow carries following_id (the followed user — no answer involved);
-    // comment/reaction carry answer_id, same as before.
+    // comment/reaction/profile_question_answer all carry answer_id.
     if (!validType || (type === "follow" ? !following_id : !answer_id)) {
       return new Response(
         JSON.stringify({
           ok: false,
-          error: "type ('comment'|'reaction'|'follow') required, plus answer_id (comment/reaction) or following_id (follow)",
+          error:
+            "type ('comment'|'reaction'|'follow'|'profile_question_answer') required, plus answer_id (comment/reaction/profile_question_answer) or following_id (follow)",
         }),
         { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } }
       );
     }
 
-    // Recipient: the answer's author for comment/reaction, or the followed
-    // user directly for follow — follows.following_id is never null (not
-    // nullable, unlike answers.user_id for a guest answer), so there's no
-    // "guest" case to skip here the way there is below.
+    // Recipient: the answer's author for comment/reaction, the followed
+    // user directly for follow, or — profile_question_answer only — the
+    // OWNER OF THE QUESTION the answer replied to, which is a different
+    // person from the answer's own author (the answerer). follows.
+    // following_id is never null, so there's no "guest" case to skip for
+    // that branch the way there is for the two answer-based ones.
     let recipientId: string;
     if (type === "follow") {
       recipientId = following_id;
+    } else if (type === "profile_question_answer") {
+      const { data: answer } = await supabase
+        .from("answers")
+        .select("id, question_id")
+        .eq("id", answer_id)
+        .maybeSingle();
+      if (!answer?.question_id) {
+        return new Response(JSON.stringify({ ok: true, skipped: "answer_not_found" }), {
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+      const { data: question } = await supabase
+        .from("questions")
+        .select("profile_owner_id")
+        .eq("id", answer.question_id)
+        .maybeSingle();
+      if (!question?.profile_owner_id) {
+        return new Response(JSON.stringify({ ok: true, skipped: "not_a_profile_question" }), {
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+      recipientId = question.profile_owner_id;
     } else {
       const { data: answer } = await supabase
         .from("answers")

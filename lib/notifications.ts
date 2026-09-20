@@ -101,6 +101,61 @@ async function scheduleReminder(lang: Lang): Promise<void> {
   }
 }
 
+// Phase 12 — CliffhangerCard's "remind me at midnight" notification
+// (app/(tabs)/index.tsx), moved here to reuse the exact same stored-
+// identifier dedup pattern as scheduleReminder/cancelScheduledReminder
+// above, instead of the component scheduling it directly with no
+// persistence. That was the actual bug: CliffhangerCard's `reminderOn`
+// was local component state, reset on every remount (new day, app
+// restart) — a returning player who'd already enabled it saw the button
+// back at "off," and tapping it again scheduled a second, functionally
+// identical `repeats: true` daily notification alongside the first,
+// since nothing ever checked whether one was already active. Kept as its
+// own stored identifier (scheduledCliffhangerReminderId, store/index.ts)
+// rather than sharing scheduledReminderId — cancelling/rescheduling the
+// standing 19:00 reminder must never touch this one.
+//
+// No `data` payload on the scheduled content, same as scheduleReminder
+// above — Phase 11's notification-tap router (app/_layout.tsx) already
+// treats any notification with no recognized `data.type` as "open
+// Heute," which is exactly where this should land, so there is nothing
+// to add here for that to keep working.
+export async function scheduleCliffhangerReminder(body: string): Promise<boolean> {
+  if (useNotificationStore.getState().scheduledCliffhangerReminderId) return true;
+  // Same web limitation as scheduleReminder above — no scheduling
+  // implementation exists there at all.
+  if (Platform.OS === "web") return false;
+  try {
+    const existing = await Notifications.getPermissionsAsync();
+    let granted = existing.status === "granted";
+    if (!granted) {
+      const requested = await Notifications.requestPermissionsAsync();
+      granted = requested.status === "granted";
+    }
+    if (!granted) return false;
+    const id = await Notifications.scheduleNotificationAsync({
+      content: { title: "efred", body },
+      trigger: { hour: 0, minute: 5, repeats: true } as Notifications.NotificationTriggerInput,
+    });
+    useNotificationStore.getState().setScheduledCliffhangerReminderId(id);
+    return true;
+  } catch {
+    // Scheduling isn't supported on every platform — fail quietly, same
+    // as the try/catch this replaces in CliffhangerCard itself.
+    return false;
+  }
+}
+
+// CliffhangerCard's own mount-time read — lets its button reflect a
+// reminder already scheduled from an earlier day/session instead of
+// always defaulting to "off" (the actual symptom of the bug this phase
+// fixes). Synchronous: scheduledCliffhangerReminderId is already
+// persisted, rehydrated Zustand state by the time CliffhangerCard mounts
+// (same store already relied on elsewhere for hasPromptedNotifications).
+export function isCliffhangerReminderScheduled(): boolean {
+  return useNotificationStore.getState().scheduledCliffhangerReminderId !== null;
+}
+
 // Called on every app open (the Heute screen's daily-questions mount
 // effect, right after it knows whether today's 3 are already answered) —
 // re-decides whether the standing reminder should be active right now.

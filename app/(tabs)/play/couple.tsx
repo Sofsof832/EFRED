@@ -44,9 +44,10 @@ import type { Enums } from "../../../lib/database.types";
 import { translations, LANGS, type Lang } from "../../../lib/i18n";
 import { flexRow } from "../../../lib/rtl";
 import { Avatar } from "../../../components/Avatar";
+import { GameHUD } from "../../../components/GameHUD";
 import { QuestionAttribution } from "../../../components/QuestionAttribution";
 import { CoupleCompatibilityShareCard } from "../../../components/CoupleCompatibilityShareCard";
-import { showAlert } from "../../../lib/alert";
+import { showAlert, confirmAlert } from "../../../lib/alert";
 import {
   COUPLE_LEVELS,
   coupleLevelIndexForRound,
@@ -705,6 +706,25 @@ export default function CoupleScreen() {
     setInput("");
   };
 
+  // P1.10 — see party.tsx's identical handleExitPress comment: GameHUD's
+  // exit "✕" had no confirmation, and for the host that instantly ends the
+  // room for the other partner with no undo.
+  const handleExitPress = () => {
+    const currentRoom = useRoomStore.getState().room;
+    if (isHost && currentRoom) {
+      confirmAlert({
+        title: t.common.endRoomConfirmTitle,
+        message: t.common.endRoomConfirmMsg,
+        confirmLabel: t.common.endRoomConfirmYes,
+        cancelLabel: t.common.endRoomConfirmCancel,
+        destructive: true,
+        onConfirm: handleLeave,
+      });
+      return;
+    }
+    handleLeave();
+  };
+
   const submitAnswer = async () => {
     const currentRoom = useRoomStore.getState().room;
     if (!input.trim() || busy || !currentRoom?.question_id) return;
@@ -793,7 +813,7 @@ export default function CoupleScreen() {
   const handleShareCompat = async () => {
     setShareBusy(true);
     try {
-      await captureAndShare(shareCardRef, t.share.dialogTitle);
+      await captureAndShare(shareCardRef, t.share.dialogTitle, undefined, { source: "couple_compatibility" });
     } catch (err) {
       console.error("[Couple] compatibility share failed:", err);
       showAlert("", t.share.shareFailed);
@@ -849,7 +869,15 @@ export default function CoupleScreen() {
     ? Math.round((compatScore.agreedRounds / Math.max(1, compatScore.totalRounds)) * 100)
     : 0;
   const partnerHasAnswered = !myAnswer && answers.length >= 1;
-  const timerColor = timeLeft <= 10 ? Colors.red : CoupleColors.to;
+
+  // ── GameHUD props — pure display mapping over already-existing state.
+  // See components/GameHUD.tsx: never feed it anything this viewer isn't
+  // already safe to see. Couple has no host-gated UI anywhere (unlike the
+  // other four modes) — onExit/roomCode/timer are the only overlap.
+  const hudRoundLabel = phase === "answering" ? t.couple.roundLabel(relativeRoundNumber, relativeTotalRounds) : undefined;
+  const hudRoundCompact = phase === "answering" ? `${relativeRoundNumber}/${relativeTotalRounds}` : undefined;
+  const hudTimerSeconds = phase === "answering" && !submitted ? timeLeft : undefined;
+  const hudPlayersLabel = phase === "lobby" ? `${participants.length}/2` : undefined;
 
   return (
     <KeyboardAvoidingView style={styles.root} behavior={Platform.OS === "ios" ? "padding" : "height"}>
@@ -858,12 +886,18 @@ export default function CoupleScreen() {
         showsVerticalScrollIndicator={false}
         keyboardShouldPersistTaps="handled"
       >
-        {/* ── Top bar ─────────────────────────────────────── */}
-        <View style={[styles.topBar, flexRow(isRtl)]}>
-          <Text style={styles.wordmark}>
-            {phase === "entry" || !room ? t.couple.entryTitle : `${t.couple.entryTitle}  ·  ${room.code}`}
-          </Text>
-          <View style={styles.topRight}>
+        {/* ── HUD ─────────────────────────────────────────── */}
+        <GameHUD
+          isRtl={isRtl}
+          modeTitle={t.couple.entryTitle}
+          roomCode={phase !== "entry" && room ? room.code : undefined}
+          roundLabel={hudRoundLabel}
+          roundCompact={hudRoundCompact}
+          timerSeconds={hudTimerSeconds}
+          playersLabel={hudPlayersLabel}
+          onExit={phase !== "entry" ? handleExitPress : undefined}
+          accentColor={CoupleColors.to}
+          accessory={
             <View style={styles.langPill}>
               {LANGS.map((l) => (
                 <TouchableOpacity key={l} onPress={() => switchLang(l)}
@@ -872,13 +906,8 @@ export default function CoupleScreen() {
                 </TouchableOpacity>
               ))}
             </View>
-            {phase !== "entry" && (
-              <TouchableOpacity onPress={handleLeave} style={styles.leaveBtn}>
-                <Text style={styles.leaveTxt}>✕</Text>
-              </TouchableOpacity>
-            )}
-          </View>
-        </View>
+          }
+        />
 
         {/* Level path — visible for the whole game once past the lobby */}
         {phase !== "entry" && phase !== "lobby" && (
@@ -952,7 +981,8 @@ export default function CoupleScreen() {
 
               <View style={[styles.joinRow, flexRow(isRtl)]}>
                 <TextInput
-                  style={[styles.codeInput, isRtl && styles.rtl]}
+                  // P1.10 — join code stays LTR regardless of app language.
+                  style={styles.codeInput}
                   placeholder={t.couple.codePlaceholder}
                   placeholderTextColor={Colors.muted}
                   value={joinInput}
@@ -1026,9 +1056,6 @@ export default function CoupleScreen() {
           {/* ══════════════ ANSWERING ══════════════ */}
           {phase === "answering" && room && (
             <View style={styles.answerWrap}>
-              <Text style={[styles.roundLabel, isRtl && styles.rtl]}>
-                {t.couple.roundLabel(relativeRoundNumber, relativeTotalRounds)}
-              </Text>
               <Text style={[styles.questionTxt, isRtl && styles.rtl]}>{questionText}</Text>
               <QuestionAttribution
                 lang={lang}
@@ -1039,7 +1066,6 @@ export default function CoupleScreen() {
 
               {!submitted ? (
                 <>
-                  <Text style={[styles.timerTxt, { color: timerColor }]}>{timeLeft}s</Text>
                   {partnerHasAnswered && (
                     <Text style={[styles.nudgeTxt, isRtl && styles.rtl]}>{t.couple.waitingForYou}</Text>
                   )}
@@ -1229,16 +1255,11 @@ const styles = StyleSheet.create({
   content: { padding: Spacing.lg, paddingBottom: Spacing.xxl },
   rtl: { textAlign: "right", writingDirection: "rtl" },
 
-  topBar: { justifyContent: "space-between", alignItems: "center", marginBottom: Spacing.md },
-  wordmark: { ...Typography.h2, color: Colors.text },
-  topRight: { flexDirection: "row", alignItems: "center", gap: Spacing.sm },
   langPill: { flexDirection: "row", backgroundColor: Colors.surface, borderRadius: BorderRadius.full, padding: 2 },
   langBtn: { paddingHorizontal: 10, paddingVertical: 4, borderRadius: BorderRadius.full },
   langBtnOn: { backgroundColor: CoupleColors.to },
   langTxt: { ...Typography.caption, color: Colors.muted, fontWeight: "700" },
   langTxtOn: { color: "#fff" },
-  leaveBtn: { width: 30, height: 30, borderRadius: 15, backgroundColor: Colors.surface, alignItems: "center", justifyContent: "center" },
-  leaveTxt: { color: Colors.sub, fontSize: 14, fontWeight: "700" },
 
   entryWrap: { alignItems: "center", paddingTop: Spacing.xl },
   entryEmoji: { fontSize: 48, marginBottom: Spacing.sm },
@@ -1303,13 +1324,11 @@ const styles = StyleSheet.create({
   levelUpSub: { ...Typography.body, color: Colors.sub, textAlign: "center", marginTop: Spacing.sm },
 
   answerWrap: { alignItems: "center" },
-  roundLabel: { ...Typography.label, color: Colors.muted, textAlign: "center", marginBottom: Spacing.sm },
   questionTxt: { ...Typography.h1, color: Colors.text, textAlign: "center", marginBottom: Spacing.lg },
   questionTxtSmall: { ...Typography.body, color: Colors.sub, textAlign: "center", marginBottom: Spacing.lg },
-  timerTxt: { fontSize: 22, fontWeight: "800", marginBottom: Spacing.md },
   answerInput: {
     width: "100%", minHeight: 100, backgroundColor: Colors.surface, borderRadius: BorderRadius.lg,
-    borderWidth: 1, borderColor: Colors.border, padding: Spacing.md, color: Colors.text,
+    borderWidth: 1.5, borderColor: Colors.accent + "40", padding: Spacing.md, color: Colors.text,
     textAlignVertical: "top", marginBottom: Spacing.md,
   },
   submitBtn: { borderRadius: BorderRadius.lg, paddingVertical: Spacing.md, paddingHorizontal: Spacing.xl, alignItems: "center", minWidth: 200 },

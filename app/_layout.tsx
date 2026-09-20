@@ -13,6 +13,7 @@ import { supabase, auth, calibrateServerClock } from "../lib/supabase";
 import { useAuthStore, useProgressStore, type User } from "../store";
 import { recoveryLink } from "../lib/recoveryLink";
 import { TutorialOverlay } from "../components/TutorialOverlay";
+import { ensureSessionStarted } from "../lib/analytics";
 
 // Bug #7 fix — calibrate device clock vs. server clock once at startup
 // so all game timers compute elapsed time against the same reference.
@@ -110,6 +111,22 @@ function RootLayout() {
 
   const router = useRouter();
   const pathname = usePathname();
+
+  // Phase 6 P0 — true app-open/session-start signal, independent of
+  // whether the user ever visits Feed. Before this, lib/analytics.ts's
+  // session_started only fired lazily the first time ANY trackEvent()
+  // call happened to occur — which, until now, meant only after
+  // reaching the Feed tab. This calls the exact same session bootstrap
+  // (ensureSessionStarted -> getSessionId), just from the one place
+  // that's guaranteed to mount on every app launch regardless of which
+  // tab the user lands on. No new session concept, no second session id
+  // — getSessionId's own `if (!sessionId)` guard (module-scope, not
+  // component state) is what prevents a duplicate session_started, so
+  // this is safe to call on every RootLayout mount without any extra
+  // guard here, including under React StrictMode's double-invoke in dev.
+  useEffect(() => {
+    ensureSessionStarted();
+  }, []);
 
   // Root-cause note (2026-08-23): this used to be `useRootNavigationState()`.
   // That hook is broken specifically when called in the ROOT layout —
@@ -239,13 +256,106 @@ function RootLayout() {
   // onboarding was ever completed), and this redirect would otherwise
   // stomp over the deep-linked route before reset-password.tsx even gets
   // to read its recovery tokens from the URL.
+  //
+  // Phase 10 P0 — same exemption for /answer/<id> and /player/<id>: the
+  // return path a shared card's deep link opens (lib/share.ts's
+  // answerDeepLink/profileDeepLink). A recipient who doesn't have EFRED
+  // yet installs it, taps the link (or the OS re-delivers it after
+  // install), and this is their very first cold start — never onboarded.
+  // Without this exemption they'd be bounced straight to /onboarding
+  // before ever seeing the content the link pointed at, which is exactly
+  // the failure mode already fixed for /reset-password above.
   useEffect(() => {
     if (!ready || !navReady || didRedirect.current) return;
     didRedirect.current = true;
-    if (needsOnboarding && pathname !== "/reset-password") {
+    const isDeepLinkedContentRoute = pathname.startsWith("/answer/") || pathname.startsWith("/player/");
+    if (needsOnboarding && pathname !== "/reset-password" && !isDeepLinkedContentRoute) {
       router.replace("/onboarding");
     }
   }, [ready, navReady]);
+
+  // ── Phase 11 — notification-tap routing ──────────────────────────
+  // Single centralized handler for both ways a tap can reach this app:
+  // already running (addNotificationResponseReceivedListener) and cold
+  // start (getLastNotificationResponseAsync, the response that actually
+  // launched the process). Declared after the onboarding-redirect effect
+  // above so its navigation call — when it does fire — runs after that
+  // one in the same commit, not racing it.
+  //
+  // Payload shapes are exactly what the existing producers actually
+  // send, not invented:
+  //  - supabase/functions/notify-engagement/index.ts (follow/comment/
+  //    reaction/profile_question_answer pushes) sets data as either
+  //    { type: "engagement_follow", follower_id } or
+  //    { type: "engagement_comment" | "engagement_reaction"
+  //        | "engagement_profile_question_answer", answer_id }.
+  //  - lib/notifications.ts's standing 19:00 reminder and
+  //    app/(tabs)/index.tsx's CliffhangerCard midnight reminder are both
+  //    local notifications scheduled with NO `data` field at all — there
+  //    is no "daily_reminder" type to match in reality. Both already
+  //    mean "go look at today's question," which is exactly what the
+  //    fallback branch below opens, so the one default correctly covers
+  //    "daily reminder" and "anything unrecognized" at once without
+  //    fabricating a field neither producer sends.
+  //  - Route targets (/player/<id>, /answer/<id>) mirror the exact same
+  //    mapping app/notifications.tsx's own in-app tap handler already
+  //    uses for the same two cases (there: notifications.sql's
+  //    actor_user_id/answer_id columns; here: the push payload's own
+  //    field names) — not a new convention.
+  const routeForNotificationData = (data: Record<string, unknown> | undefined) => {
+    if (data?.type === "engagement_follow" && typeof data.follower_id === "string") {
+      router.push(`/player/${data.follower_id}`);
+      return;
+    }
+    if (
+      (data?.type === "engagement_comment" ||
+        data?.type === "engagement_reaction" ||
+        // Profile Daily Question (profile_daily_question.sql /
+        // supabase/functions/notify-engagement/index.ts) — explicit
+        // addition, not inferred from the presence of answer_id alone.
+        data?.type === "engagement_profile_question_answer") &&
+      typeof data.answer_id === "string"
+    ) {
+      router.push(`/answer/${data.answer_id}`);
+      return;
+    }
+    router.push("/(tabs)");
+  };
+
+  // Cold start: checked once (guarded by the ref, not the effect's own
+  // dependency array — this must wait for ready/navReady, which can
+  // change more than once before both are true, but
+  // getLastNotificationResponseAsync keeps returning the same response
+  // for the rest of the process lifetime, so acting on it more than once
+  // would double-navigate for a single tap).
+  const didHandleColdStartNotificationRef = useRef(false);
+  useEffect(() => {
+    if (!ready || !navReady || didHandleColdStartNotificationRef.current) return;
+    didHandleColdStartNotificationRef.current = true;
+    Notifications.getLastNotificationResponseAsync()
+      .then((response) => {
+        if (response) {
+          routeForNotificationData(response.notification.request.content.data as Record<string, unknown>);
+        }
+      })
+      .catch((err) => console.error("[notifications] getLastNotificationResponseAsync failed:", err));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ready, navReady]);
+
+  // Already-running tap. Separate effect with an empty dependency array
+  // (same shape as the recoveryLink Linking.addEventListener effect
+  // above) — registered exactly once per RootLayout mount and torn down
+  // on unmount, rather than re-subscribing on every render, which is
+  // what actually prevents duplicate listeners (and so duplicate
+  // navigation for one tap) rather than any additional guard inside the
+  // callback itself.
+  useEffect(() => {
+    const sub = Notifications.addNotificationResponseReceivedListener((response) => {
+      routeForNotificationData(response.notification.request.content.data as Record<string, unknown>);
+    });
+    return () => sub.remove();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   return (
     <SafeAreaProvider>

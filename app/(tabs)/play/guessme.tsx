@@ -48,16 +48,17 @@ import * as Haptics from "expo-haptics";
 import * as Clipboard from "expo-clipboard";
 import { safeImpact, safeNotification } from "../../../lib/haptics";
 import { playSound } from "../../../lib/sound";
-import { Colors, Spacing, Typography, BorderRadius } from "../../../constants/design";
+import { Colors, Spacing, Typography, BorderRadius, PartyModeColors } from "../../../constants/design";
 import { useLangStore, useAuthStore, useRoomStore, type Room } from "../../../store";
 import { rooms as roomsApi, answers as answersApi, questions as questionsApi } from "../../../lib/supabase";
 import type { Enums } from "../../../lib/database.types";
 import { translations, LANGS, type Lang } from "../../../lib/i18n";
 import { flexRow } from "../../../lib/rtl";
 import { Avatar } from "../../../components/Avatar";
+import { GameHUD } from "../../../components/GameHUD";
 import { QuestionAttribution } from "../../../components/QuestionAttribution";
 import { ARENAS } from "../../../lib/arenas";
-import { showAlert } from "../../../lib/alert";
+import { showAlert, confirmAlert } from "../../../lib/alert";
 
 type Phase = "entry" | "lobby" | "answering" | "predicting" | "judging" | "reveal" | "ended";
 
@@ -77,8 +78,13 @@ type PredictionRow = {
 type RevealPrediction = { predictorId: string; username: string; avatarUrl: string | null; text: string; correct: boolean };
 type RevealInfo = { targetUserId: string | null; targetAnswerText: string; predictions: RevealPrediction[] };
 
-const GUESSME_COLOR = "#8B7FE8";
-const GUESSME_COLOR_DARK = "#5C4FC4";
+// P1.7 — reconciled to the central PartyModeColors entry (party.tsx's
+// entry-card identity for this mode) instead of its own divergent hex.
+// Text stays white throughout this file — safe here because
+// PartyModeColors.guessme.text is already white (see impostor.tsx's
+// IMPOSTOR_COLOR comment for the one mode where this wasn't safe).
+const GUESSME_COLOR = PartyModeColors.guessme.fill;
+const GUESSME_COLOR_DARK = PartyModeColors.guessme.shadow;
 const ANSWER_TIME = 45;
 const MIN_PLAYERS = 3;
 const MAX_PLAYERS = 8;
@@ -413,6 +419,23 @@ export default function GuessmeScreen() {
     setPredictions([]);
     setJudgeMarks({});
     setRevealInfo(null);
+  };
+
+  // P1.10 — see party.tsx's identical handleExitPress comment.
+  const handleExitPress = () => {
+    const currentRoom = useRoomStore.getState().room;
+    if (isHost && currentRoom) {
+      confirmAlert({
+        title: t.common.endRoomConfirmTitle,
+        message: t.common.endRoomConfirmMsg,
+        confirmLabel: t.common.endRoomConfirmYes,
+        cancelLabel: t.common.endRoomConfirmCancel,
+        destructive: true,
+        onConfirm: handleLeave,
+      });
+      return;
+    }
+    handleLeave();
   };
 
   const handleStartGame = async () => {
@@ -805,6 +828,26 @@ export default function GuessmeScreen() {
     [participants, revealInfo]
   );
 
+  // ── GameHUD props — pure display mapping over already-existing state.
+  // See components/GameHUD.tsx: never feed it anything this viewer isn't
+  // already safe to see. Non-targets never get hudTimerSeconds (matches
+  // the original body: the countdown was only ever rendered inside the
+  // isTarget branch) — this preserves that secrecy boundary exactly.
+  const hudPhaseLabel =
+    phase === "judging" ? t.guessme.judgingTitle :
+    phase === "reveal"  ? t.guessme.revealTitle :
+    undefined;
+  const hudRoundLabel =
+    (phase === "answering" || phase === "predicting") && room
+      ? t.guessme.roundLabel(room.round_number, room.total_rounds)
+      : undefined;
+  const hudRoundCompact =
+    (phase === "answering" || phase === "predicting") && room
+      ? `${room.round_number}/${room.total_rounds}`
+      : undefined;
+  const hudTimerSeconds = phase === "answering" && isTarget && !submitted ? timeLeft : undefined;
+  const hudPlayersLabel = phase === "lobby" ? `${participants.length}/${MAX_PLAYERS}` : undefined;
+
   return (
     <KeyboardAvoidingView style={styles.root} behavior={Platform.OS === "ios" ? "padding" : "height"}>
       <ScrollView
@@ -812,12 +855,19 @@ export default function GuessmeScreen() {
         showsVerticalScrollIndicator={false}
         keyboardShouldPersistTaps="handled"
       >
-        {/* ── Top bar ─────────────────────────────────────── */}
-        <View style={[styles.topBar, flexRow(isRtl)]}>
-          <Text style={styles.wordmark} numberOfLines={1}>
-            {phase === "entry" || !room ? t.guessme.entryTitle : `${t.guessme.entryTitle}  ·  ${room.code}`}
-          </Text>
-          <View style={styles.topRight}>
+        {/* ── HUD ─────────────────────────────────────────── */}
+        <GameHUD
+          isRtl={isRtl}
+          modeTitle={t.guessme.entryTitle}
+          roomCode={phase !== "entry" && room ? room.code : undefined}
+          phaseLabel={hudPhaseLabel}
+          roundLabel={hudRoundLabel}
+          roundCompact={hudRoundCompact}
+          timerSeconds={hudTimerSeconds}
+          playersLabel={hudPlayersLabel}
+          onExit={phase !== "entry" ? handleExitPress : undefined}
+          accentColor={GUESSME_COLOR}
+          accessory={
             <View style={styles.langPill}>
               {LANGS.map((l) => (
                 <TouchableOpacity key={l} onPress={() => switchLang(l)}
@@ -826,13 +876,8 @@ export default function GuessmeScreen() {
                 </TouchableOpacity>
               ))}
             </View>
-            {phase !== "entry" && (
-              <TouchableOpacity onPress={handleLeave} style={styles.leaveBtn}>
-                <Text style={styles.leaveTxt}>✕</Text>
-              </TouchableOpacity>
-            )}
-          </View>
-        </View>
+          }
+        />
 
         <Animated.View style={{ opacity: fadeAnim }}>
 
@@ -880,7 +925,8 @@ export default function GuessmeScreen() {
 
               <View style={[styles.joinRow, flexRow(isRtl)]}>
                 <TextInput
-                  style={[styles.codeInput, isRtl && styles.rtl]}
+                  // P1.10 — join code stays LTR regardless of app language.
+                  style={styles.codeInput}
                   placeholder={t.guessme.codePlaceholder}
                   placeholderTextColor={Colors.muted}
                   value={joinInput}
@@ -961,8 +1007,6 @@ export default function GuessmeScreen() {
           {/* ══════════════ ANSWERING ══════════════ */}
           {phase === "answering" && room && (
             <View style={styles.answerWrap}>
-              <Text style={[styles.roundLabel, isRtl && styles.rtl]}>{t.guessme.roundLabel(room.round_number, room.total_rounds)}</Text>
-
               {!currentQuestion || !guessmeRound ? (
                 <ActivityIndicator color={GUESSME_COLOR} style={{ marginVertical: Spacing.lg }} />
               ) : isTarget ? (
@@ -978,7 +1022,6 @@ export default function GuessmeScreen() {
 
                   {!submitted ? (
                     <>
-                      <Text style={[styles.timerTxt, { color: timeLeft <= 10 ? Colors.red : GUESSME_COLOR }]}>{timeLeft}s</Text>
                       <TextInput
                         style={[styles.answerInput, isRtl && styles.rtl]}
                         placeholder={t.guessme.placeholder}
@@ -1036,8 +1079,6 @@ export default function GuessmeScreen() {
           {/* ══════════════ PREDICTING ══════════════ */}
           {phase === "predicting" && room && (
             <View style={styles.answerWrap}>
-              <Text style={[styles.roundLabel, isRtl && styles.rtl]}>{t.guessme.roundLabel(room.round_number, room.total_rounds)}</Text>
-
               {isTarget ? (
                 <View style={styles.waitingCard}>
                   <ActivityIndicator color={GUESSME_COLOR} />
@@ -1108,7 +1149,6 @@ export default function GuessmeScreen() {
             <View style={styles.guessWrap}>
               {isTarget ? (
                 <>
-                  <Text style={[styles.roundLabel, isRtl && styles.rtl]}>{t.guessme.judgingTitle}</Text>
                   <Text style={[styles.accusingSubTxt, isRtl && styles.rtl]}>{t.guessme.judgingSub}</Text>
 
                   <View style={[styles.guessCard, styles.guessCardMine]}>
@@ -1174,8 +1214,6 @@ export default function GuessmeScreen() {
           {/* ══════════════ REVEAL ══════════════ */}
           {phase === "reveal" && room && (
             <View style={styles.guessWrap}>
-              <Text style={[styles.roundLabel, isRtl && styles.rtl]}>{t.guessme.revealTitle}</Text>
-
               {revealLoading || !revealComputed || !revealInfo ? (
                 <ActivityIndicator color={GUESSME_COLOR} style={{ marginTop: Spacing.lg }} />
               ) : (
@@ -1300,16 +1338,11 @@ const styles = StyleSheet.create({
   content: { padding: Spacing.lg, paddingBottom: Spacing.xxl },
   rtl: { textAlign: "right", writingDirection: "rtl" },
 
-  topBar: { justifyContent: "space-between", alignItems: "center", marginBottom: Spacing.md },
-  wordmark: { ...Typography.h2, color: Colors.text, flexShrink: 1 },
-  topRight: { flexDirection: "row", alignItems: "center", gap: Spacing.sm },
   langPill: { flexDirection: "row", backgroundColor: Colors.surface, borderRadius: BorderRadius.full, padding: 2 },
   langBtn: { paddingHorizontal: 10, paddingVertical: 4, borderRadius: BorderRadius.full },
   langBtnOn: { backgroundColor: GUESSME_COLOR },
   langTxt: { ...Typography.caption, color: Colors.muted, fontWeight: "700" },
   langTxtOn: { color: "#fff" },
-  leaveBtn: { width: 30, height: 30, borderRadius: 15, backgroundColor: Colors.surface, alignItems: "center", justifyContent: "center" },
-  leaveTxt: { color: Colors.sub, fontSize: 14, fontWeight: "700" },
 
   entryWrap: { alignItems: "center", paddingTop: Spacing.lg },
   entryEmoji: { fontSize: 48, marginBottom: Spacing.sm },
@@ -1375,15 +1408,13 @@ const styles = StyleSheet.create({
   forceAdvanceBtnTxt: { ...Typography.button, fontWeight: "700", color: Colors.amber },
 
   answerWrap: { alignItems: "center" },
-  roundLabel: { ...Typography.label, color: Colors.muted, textAlign: "center", marginBottom: Spacing.sm },
   yourTurnTxt: { ...Typography.caption, fontWeight: "700", textAlign: "center", marginBottom: Spacing.xs },
   questionTxt: { ...Typography.h1, color: Colors.text, textAlign: "center", marginBottom: Spacing.lg },
   predictTitleTxt: { ...Typography.h2, color: Colors.text, textAlign: "center" },
   predictSubTxt: { ...Typography.caption, color: Colors.sub, textAlign: "center", marginBottom: Spacing.md },
-  timerTxt: { fontSize: 22, fontWeight: "800", marginBottom: Spacing.md },
   answerInput: {
     width: "100%", minHeight: 90, backgroundColor: Colors.surface, borderRadius: BorderRadius.lg,
-    borderWidth: 1, borderColor: Colors.border, padding: Spacing.md, color: Colors.text,
+    borderWidth: 1.5, borderColor: Colors.accent + "40", padding: Spacing.md, color: Colors.text,
     textAlignVertical: "top", marginBottom: Spacing.md,
   },
   submitBtn: { borderRadius: BorderRadius.lg, paddingVertical: Spacing.md, paddingHorizontal: Spacing.xl, alignItems: "center", minWidth: 220 },

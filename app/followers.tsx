@@ -10,10 +10,12 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { Colors, Spacing, Typography, BorderRadius } from "../constants/design";
 import { social } from "../lib/supabase";
+import { trackEvent } from "../lib/analytics";
 import { useLangStore, useAuthStore } from "../store";
 import { translations } from "../lib/i18n";
 import { flexRow } from "../lib/rtl";
 import { Avatar } from "../components/Avatar";
+import { toggleFollow } from "../lib/follow";
 
 interface ListedUser {
   id: string;
@@ -65,27 +67,34 @@ export default function FollowersScreen() {
     return () => { cancelled = true; };
   }, [userId, listType, currentUser?.id]);
 
-  const handleToggleFollow = async (targetId: string) => {
+  // P1.10 — was calling social.followUser/unfollowUser directly: a guest
+  // (this screen needs no auth to view) could tap Follow, see the
+  // optimistic flip, then watch it silently revert when the RPC rejected
+  // (auth.uid() required server-side) — no sign-up nudge, unlike
+  // player/[id].tsx and search.tsx's identical action, both already routed
+  // through this same shared helper. Same source-label shape as before
+  // (`${listType}_list`), just produced by the helper's own follow_created
+  // call now instead of inline here.
+  const handleToggleFollow = (targetId: string) => {
     if (busyId) return;
-    const isFollowing = followingIds.has(targetId);
-    setBusyId(targetId);
-    setFollowingIds((prev) => {
-      const next = new Set(prev);
-      if (isFollowing) next.delete(targetId); else next.add(targetId);
-      return next;
+    toggleFollow({
+      userId: targetId,
+      currentlyFollowing: followingIds.has(targetId),
+      t,
+      source: `${listType}_list`,
+      onSignupPrompt: () => router.push("/(tabs)/profile"),
+      applyOptimistic: (next) => setFollowingIds((prev) => {
+        const s = new Set(prev);
+        if (next) s.add(targetId); else s.delete(targetId);
+        return s;
+      }),
+      rollback: (appliedNext) => setFollowingIds((prev) => {
+        const s = new Set(prev);
+        if (appliedNext) s.delete(targetId); else s.add(targetId);
+        return s;
+      }),
+      setBusy: (busy) => setBusyId(busy ? targetId : null),
     });
-    try {
-      if (isFollowing) await social.unfollowUser(targetId);
-      else await social.followUser(targetId);
-    } catch {
-      setFollowingIds((prev) => {
-        const next = new Set(prev);
-        if (isFollowing) next.add(targetId); else next.delete(targetId);
-        return next;
-      });
-    } finally {
-      setBusyId(null);
-    }
   };
 
   const title = listType === "followers" ? t.followList.followersTitle : t.followList.followingTitle;
@@ -124,7 +133,10 @@ export default function FollowersScreen() {
             return (
               <TouchableOpacity
                 style={[styles.row, flexRow(isRtl)]}
-                onPress={() => router.push(`/player/${item.id}`)}
+                onPress={() => {
+                  void trackEvent("profile_opened", { viewed_user_id: item.id, source: `${listType}_list` });
+                  router.push(`/player/${item.id}`);
+                }}
                 activeOpacity={0.7}
               >
                 <Avatar uri={item.avatar_url} label={item.display_name ?? item.username} size={40} />

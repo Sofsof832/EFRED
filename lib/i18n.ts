@@ -29,6 +29,15 @@ export interface Translations {
     // "answer first" hint (home.answerFirstHintTitle/Msg), reused wherever
     // else a dismissible ✕ needs one.
     dismiss: string;
+    // P1.10 — confirm dialog shown when the HOST taps GameHUD's exit
+    // button, since that ends the room for every other participant, not
+    // just this client (room-actions/index.ts's end_room). Shared across
+    // all five multiplayer game screens (party/couple/whosaidit/impostor/
+    // guessme) rather than duplicated per-screen namespace.
+    endRoomConfirmTitle: string;
+    endRoomConfirmMsg: string;
+    endRoomConfirmYes: string;
+    endRoomConfirmCancel: string;
   };
   tabs: {
     heute: string;
@@ -46,12 +55,20 @@ export interface Translations {
     card3Title: string;
     card3Subtitle: string;
     chooseLanguage: string;
+    // P1.8 — short line under chooseLanguage so the language picker reads
+    // as the onboarding's finale ("pick, then you're in") rather than a
+    // settings screen. No confirmation step added — selecting still
+    // navigates immediately, this is just framing.
+    chooseLanguageSubtitle: string;
   };
   home: {
     slogan: string;
     question: string;
     dailyProgress: (current: number, total: number) => string;
     nextQuestionBtn: string;
+    // Phase 10 P1 — end-of-day "go see the community Feed" row
+    // (FeedDiscoverCard, app/(tabs)/index.tsx). Authenticated only.
+    discoverFeedCta: string;
     placeholder: string;
     worldMood: string;
     allAnswers: string;
@@ -109,6 +126,11 @@ export interface Translations {
     // Primary button on the prompt above — "account", not "profile", to
     // match the copy's framing (what you get, not what's missing).
     createAccountCta: string;
+    // Phase 9 — shown when a signed-in player's answer fails to actually
+    // save (syncAnswerToBackend's real persistence catch, app/(tabs)/
+    // index.tsx). Generic on purpose: never repeats the raw backend
+    // error, same restraint as share.shareFailed below.
+    answerSaveFailedMsg: string;
     // "👀 See what others answered" — lets anyone, guest or signed-in,
     // peek at this question's real answers before writing their own (see
     // peekAnswers, app/(tabs)/index.tsx). Viewing is fully open.
@@ -152,6 +174,12 @@ export interface Translations {
     streakBrokenTitle: string;
     streakBrokenMsg: string;
     streakBrokenCta: string;
+    // Phase 12 — the positive counterpart to streakBroken*, shown as a
+    // brief toast (same shape as home.skippedToast, not a modal) when
+    // recordAnswerSubmitted() (store/index.ts) reports a genuinely
+    // extended streak (changed:true, days>=2) — see
+    // app/(tabs)/index.tsx's triggerStreakCelebration.
+    streakExtended: (n: number) => string;
     cliffhangerTitle: string;
     cliffhangerLockedHint: string;
     cliffhangerCountdownSuffix: string;
@@ -187,6 +215,10 @@ export interface Translations {
       group: { title: string; subtitle: string; badge: string };
       big: { title: string; subtitle: string; badge: string };
     };
+    // Section label (SectionHeaderLine, same pattern as home.discoverSectionTitle)
+    // above the quiet Whosaidit/Impostor/Guessme row on the entry screen —
+    // added for the "primary modes vs. more ways to play" hierarchy pass.
+    moreWaysToPlayTitle: string;
     pickCategoryTitle: string;
     backToModes: string;
     freePlayTitle: string;
@@ -341,6 +373,30 @@ export interface Translations {
     followBtn: string;
     followingBtn: string;
   };
+  // Profile Daily Question (profile_daily_question.sql,
+  // app/player/[id].tsx) — one public question per user per UTC day.
+  profileQuestion: {
+    sectionTitle: string;
+    askCta: string;
+    // "Klarer Empty State" title for the own-profile no-question-yet
+    // state (components/ProfileQuestionSection.tsx) — shown above askCta.
+    emptyTitle: string;
+    composerPlaceholder: string;
+    answerPlaceholder: string;
+    publishBtn: string;
+    // Short status-pill labels (Profile hierarchy pass) — replace
+    // closedMsg's long sentence as the primary "is this open" signal,
+    // per "kleine Statuslabels statt langer Erklärtexte". closedMsg
+    // itself is kept defined (no longer rendered) rather than removed —
+    // an unused translation costs nothing, deleting it risks nothing
+    // gained.
+    statusActive: string;
+    statusClosed: string;
+    closedMsg: string;
+    noAnswersYet: string;
+    publishFailedMsg: string;
+    answerFailedMsg: string;
+  };
   resetPassword: {
     title: string;
     subtitle: string;
@@ -357,8 +413,30 @@ export interface Translations {
     invalidLinkMsg: string;
   };
   feed: {
-    empty: string;
-    giftToast: string;
+    // Phase 4 — the For You / Following tab switcher and For You's own
+    // empty state.
+    forYouTab: string;
+    followingTab: string;
+    emptyForYouTitle: string;
+    emptyForYou: string;
+    // Phase 10 P0 — the previously-identical empty-list causes, now told
+    // apart (app/(tabs)/feed.tsx's renderEmptyState). guestCta reuses
+    // home.createAccountCta rather than a new key — same button copy as
+    // every other guest-gated action in the app.
+    guestTitle: string;
+    guestMsg: string;
+    noFollowsTitle: string;
+    noFollowsMsg: string;
+    discoverCta: string;
+    // P0.6 — small secondary link on the Following-empty state, switching
+    // to the already-existing For You tab (no new navigation/logic).
+    tryForYouCta: string;
+    errorTitle: string;
+    errorMsg: string;
+    retryCta: string;
+    // Phase 10 P1 — the "unanswered Daily Question" link above the list
+    // (app/(tabs)/feed.tsx's checkDailyStatus/renderHeader).
+    dailyQuestionCta: string;
   };
   companion: {
     eggHint: string;
@@ -376,6 +454,16 @@ export interface Translations {
     progressLabel: (count: number, threshold: number, nextStage: number) => string;
     maxStageLabel: string;
     loadingProgress: string;
+    // Companion UX pass — the one short sentence explaining the core
+    // mechanic ("other people shape your companion"), reused verbatim
+    // wherever a brief explainer is warranted (Profile's new prominent
+    // companion card, CompanionShowcase's grid). Deliberately one line,
+    // not a paragraph.
+    growthHint: string;
+    // Small badge on whichever companion is currently dominant
+    // (CompanionShowcase's grid) — makes "which one is active" explicit
+    // instead of relying on the border highlight alone.
+    currentBadge: string;
   };
   share: {
     shareBtn: string;
@@ -385,6 +473,11 @@ export interface Translations {
     winningAnswerLabel: string;
     levelBadge: (level: number) => string;
     hookLine: string;
+    // Phase 10 P0 — small label above the deep-link line printed on the
+    // shared card (ShareCard.tsx/DailySummaryShareCard.tsx's `shareLink`
+    // prop) — the return path back into EFRED. Not shown when shareLink
+    // is undefined (e.g. the answer hasn't synced to the backend yet).
+    linkHint: string;
     shareAllBtn: string;
     shareAllDialogTitle: string;
     shareAllSubhead: string;
@@ -533,9 +626,15 @@ export interface Translations {
     // title/subtitle/badge shape as cardTitle/cardSubtitle/badgeLabel
     // above, just one pair per sub-mode instead of one for the whole mode.
     newModeCardTitle: string;
+    // Emoji-free sibling of newModeCardTitle/deepModeCardTitle — same text,
+    // no leading emoji, for renderers that show the icon and label as
+    // separate elements (party.tsx's coupleSubRow pills) instead of parsing
+    // it back out of the emoji-prefixed string.
+    newModeLabel: string;
     newModeCardSubtitle: string;
     newModeBadgeLabel: string;
     deepModeCardTitle: string;
+    deepModeLabel: string;
     deepModeCardSubtitle: string;
     deepModeBadgeLabel: string;
     entryTitle: string;
@@ -1130,6 +1229,10 @@ export const translations: Record<Lang, Translations> = {
       nearMiss:    (n) => `Nur ${n} Stimme${n === 1 ? "" : "n"} gefehlt! 😤`,
       comboBadge:  (n) => `🔥 ${n}x COMBO`,
       dismiss: "Schließen",
+      endRoomConfirmTitle: "Raum verlassen?",
+      endRoomConfirmMsg: "Als Host beendest du damit den Raum für alle Mitspieler.",
+      endRoomConfirmYes: "Raum beenden",
+      endRoomConfirmCancel: "Abbrechen",
     },
     tabs: {
       heute:  "Heute",
@@ -1142,18 +1245,20 @@ export const translations: Record<Lang, Translations> = {
       skip:           "Überspringen",
       card1Title:     "Was wäre wenn?",
       card1Subtitle:  "Beantworte jeden Tag eine neue hypothetische Frage — ganz in deinem Stil.",
-      card2Title:     "Die Welt stimmt ab",
-      card2Subtitle:  "Stimme für die besten Antworten und sieh, wie andere denken.",
-      card3Title:     "Komm jeden Tag zurück",
-      card3Subtitle:  "Sammle XP, halte deinen Streak am Leben und schalte neue Level frei.",
+      card2Title:     "Was denken andere?",
+      card2Subtitle:  "Sieh die Antworten anderer und reagiere mit Emojis.",
+      card3Title:     "Dein Begleiter",
+      card3Subtitle:  "Andere Menschen formen deinen Begleiter durch ihre Reaktionen.",
       chooseLanguage: "Wähle deine Sprache",
+      chooseLanguageSubtitle: "Danach geht's direkt los.",
     },
     home: {
       slogan:        "Was denkt die Welt gerade?",
       question:      "Was wäre wenn du dein Lebensziel heute erreichst?",
       dailyProgress: (current, total) => `Frage ${current} von ${total}`,
       nextQuestionBtn: "Nächste Frage",
-      placeholder:   "Deine Antwort… (max. 80 Zeichen)",
+      discoverFeedCta: "Community-Feed entdecken",
+      placeholder:   "Deine Antwort… (max. 150 Zeichen)",
       worldMood:     "Weltstimmung heute",
       allAnswers:    "Alle Antworten",
       editAnswer:    "Antwort ändern",
@@ -1182,6 +1287,7 @@ export const translations: Record<Lang, Translations> = {
       typePerspective:  "Perspektive",
       answerRequiresAccountTitle: "Speichere deinen Fortschritt",
       answerRequiresAccountMsg:   "Speichere deine Antworten, sammle XP und Streak und lass deinen Begleiter wachsen. Erstelle ein Konto, um das freizuschalten — und sieh, wie alle anderen geantwortet haben.",
+      answerSaveFailedMsg: "Deine Antwort konnte nicht gespeichert werden. Bitte versuche es erneut.",
       createAccountCta: "Konto erstellen",
       peekAnswersBtn: "Antworten der Community ansehen",
       answerNowBtn: "Antworten",
@@ -1203,6 +1309,7 @@ export const translations: Record<Lang, Translations> = {
       streakBrokenTitle:       "Streak unterbrochen",
       streakBrokenMsg:         "Du hast mehr als einen Tag ausgesetzt — dein Streak wurde zurückgesetzt. Neue Runde, neuer Anfang!",
       streakBrokenCta:         "Weiter",
+      streakExtended:          (n) => `🔥 ${n} Tage in Folge!`,
       cliffhangerTitle:        "Morgen: Was wäre wenn…",
       cliffhangerLockedHint:   "Freigeschaltet um Mitternacht",
       cliffhangerCountdownSuffix: "bis zur neuen Frage",
@@ -1229,6 +1336,7 @@ export const translations: Record<Lang, Translations> = {
         group: { title: "Crew",     subtitle: "Kleine Gruppe · bis zu 8 Spieler", badge: "Team-Vibes" },
         big:   { title: "Big Party", subtitle: "Große Runde · bis zu 100 Spieler", badge: "Mega-Runde" },
       },
+      moreWaysToPlayTitle: "Weitere Spielarten",
       pickCategoryTitle: "Kategorie wählen",
       backToModes:       "Zurück",
       freePlayTitle:    "Freies Spiel",
@@ -1367,6 +1475,20 @@ export const translations: Record<Lang, Translations> = {
       followBtn:     "Folgen",
       followingBtn:  "Folgt ✓",
     },
+    profileQuestion: {
+      sectionTitle:        "Frage des Tages",
+      askCta:              "Stelle die heutige Frage",
+      emptyTitle:          "Frag heute deine Community",
+      composerPlaceholder: "Deine Frage… (max. 150 Zeichen)",
+      answerPlaceholder:   "Deine Antwort… (max. 150 Zeichen)",
+      publishBtn:          "Veröffentlichen",
+      statusActive:        "Heutige Frage",
+      statusClosed:        "Abgeschlossen",
+      closedMsg:           "Diese Frage ist geschlossen — es können keine neuen Antworten mehr abgegeben werden.",
+      noAnswersYet:        "Noch keine Antworten.",
+      publishFailedMsg:    "Frage konnte nicht veröffentlicht werden.",
+      answerFailedMsg:     "Antwort konnte nicht gespeichert werden.",
+    },
     resetPassword: {
       title:                    "Neues Passwort festlegen",
       subtitle:                 "Wähle ein neues Passwort für dein Konto.",
@@ -1383,8 +1505,20 @@ export const translations: Record<Lang, Translations> = {
       invalidLinkMsg:            "Dieser Link ist ungültig oder abgelaufen. Fordere einen neuen an.",
     },
     feed: {
-      empty:     "Folge anderen Spielern um ihren Feed zu sehen.",
-      giftToast: "Bald verfügbar",
+      forYouTab:   "Für dich",
+      followingTab:"Folgend",
+      emptyForYouTitle: "Noch nichts hier",
+      emptyForYou: "Noch keine Inhalte für dich. Schau später wieder vorbei!",
+      guestTitle:     "Dein Feed wartet auf dich",
+      guestMsg:       "Erstelle ein Konto, um Antworten von anderen zu sehen und zu folgen.",
+      noFollowsTitle: "Du folgst noch niemandem",
+      noFollowsMsg:   "Folge anderen Spielern, damit ihre Antworten hier erscheinen.",
+      discoverCta:    "Leute entdecken",
+      tryForYouCta:   "Für dich ausprobieren",
+      errorTitle:     "Feed konnte nicht geladen werden",
+      errorMsg:       "Etwas ist schiefgelaufen. Bitte versuche es erneut.",
+      retryCta:       "Erneut versuchen",
+      dailyQuestionCta: "Du hast eine unbeantwortete Tagesfrage",
     },
     companion: {
       eggHint:     "Antworte, um dein Wesen zu erwecken",
@@ -1401,9 +1535,19 @@ export const translations: Record<Lang, Translations> = {
       tileLabel:     "Begleiter",
       answersCount:  (n) => `${n} Antwort${n === 1 ? "" : "en"}`,
       locked:        "Gesperrt",
-      progressLabel: (count, threshold, nextStage) => `${count}/${threshold} Antworten bis Stufe ${nextStage}`,
+      // Fixed (Companion UX pass) — this counts RECEIVED REACTIONS on the
+      // player's answers (get_style_counts, supabase/sql/
+      // reaction_companion_migration.sql), never how many times they
+      // answered. Said "Antworten" (answers) before, which actively
+      // mislabeled the real mechanic — the whole point of this pass is
+      // "other people shape your companion," and the old copy implied
+      // the opposite (self-driven, by answering). No calculation changed,
+      // only the word.
+      progressLabel: (count, threshold, nextStage) => `${count}/${threshold} Reaktionen bis Stufe ${nextStage}`,
       maxStageLabel: "Maximale Stufe erreicht",
       loadingProgress: "Fortschritt wird geladen …",
+      growthHint:   "Dein Begleiter wächst durch die Reaktionen anderer auf deine Antworten.",
+      currentBadge: "Aktueller Begleiter",
     },
     share: {
       shareBtn:     "Teilen",
@@ -1413,6 +1557,7 @@ export const translations: Record<Lang, Translations> = {
       winningAnswerLabel: "Gewinner-Antwort",
       levelBadge:   (level) => `Level ${level}`,
       hookLine:     "Was hättest du geantwortet? 👀 efred.app",
+      linkHint:     "Öffnen in efred:",
       shareAllBtn:         "Alle teilen",
       shareAllDialogTitle: "Alle Antworten teilen",
       shareAllSubhead:     "Meine 3 Antworten von heute",
@@ -1423,17 +1568,17 @@ export const translations: Record<Lang, Translations> = {
       doneBtn: "Los geht's! 🚀",
       slideTitles: [
         "Tagesfragen",
-        "Reaktionen",
+        "Feed",
         "Dein Begleiter",
         "Party-Modi",
-        "Frage vorschlagen",
+        "Deine Profilfrage",
       ],
       slideBodies: [
         "Jeden Tag warten 3 neue Fragen auf dich. Einfach lesen und antworten — mehr braucht's nicht.",
-        "Andere Spieler reagieren mit Emojis auf deine Antworten. Diese Reaktionen bestimmen, wie sich dein Begleiter entwickelt.",
-        "Dein Begleiter wächst und verändert sich, je mehr du spielst und je mehr Reaktionen du bekommst.",
+        "Sieh im Feed, was andere geantwortet haben.",
+        "Dein Begleiter wächst mit dir — geformt von den Reaktionen anderer.",
         "Spiel mit Freunden: Crew, Zu zweit, Der Hochstapler, Wer hat das gesagt? und mehr.",
-        "Du hast eine gute Frage? Reiche sie ein — vielleicht spielt sie bald die ganze Community.",
+        "Stelle deine eigene Frage auf deinem Profil — andere antworten dir direkt.",
       ],
     },
     notifications: {
@@ -1531,9 +1676,11 @@ export const translations: Record<Lang, Translations> = {
       cardSubtitle:         "Fragen für euch beide",
       badgeLabel:           "Nur ihr zwei",
       newModeCardTitle:     "💫 Erstes Kapitel",
+      newModeLabel:         "Erstes Kapitel",
       newModeCardSubtitle:  "Leichte Fragen zum Kennenlernen",
       newModeBadgeLabel:    "Gerade verliebt",
       deepModeCardTitle:    "🔥 Tiefe Verbindung",
+      deepModeLabel:        "Tiefe Verbindung",
       deepModeCardSubtitle: "Ehrliche Fragen für eingespielte Paare",
       deepModeBadgeLabel:   "Seit Jahren zusammen",
       entryTitle:           "Zu zweit",
@@ -2076,6 +2223,10 @@ export const translations: Record<Lang, Translations> = {
       nearMiss:    (n) => `نقصك ${n} صوت فقط! 😤`,
       comboBadge:  (n) => `🔥 ${n}x كومبو`,
       dismiss: "إغلاق",
+      endRoomConfirmTitle: "تغادر الغرفة؟",
+      endRoomConfirmMsg: "بما إنك المضيف، هذا بينهي الغرفة على جميع اللاعبين.",
+      endRoomConfirmYes: "إنهاء الغرفة",
+      endRoomConfirmCancel: "إلغاء",
     },
     tabs: {
       heute:  "اليوم",
@@ -2088,18 +2239,20 @@ export const translations: Record<Lang, Translations> = {
       skip:           "تخطي",
       card1Title:     "ماذا لو؟",
       card1Subtitle:  "أجب عن سؤال افتراضي جديد كل يوم — بأسلوبك الخاص.",
-      card2Title:     "العالم يصوّت",
-      card2Subtitle:  "صوّت لأفضل الإجابات وشاهد كيف يفكر الآخرون.",
-      card3Title:     "عد كل يوم",
-      card3Subtitle:  "اجمع نقاط الخبرة، حافظ على تتابعك اليومي، وافتح مستويات جديدة.",
+      card2Title:     "بماذا يفكر الآخرون؟",
+      card2Subtitle:  "شاهد إجابات الآخرين وتفاعل معها بالإيموجي.",
+      card3Title:     "رفيقك",
+      card3Subtitle:  "الآخرون يشكّلون رفيقك من خلال تفاعلاتهم.",
       chooseLanguage: "اختر لغتك",
+      chooseLanguageSubtitle: "بعدها تدخل على طول.",
     },
     home: {
       slogan:        "ماذا يفكر العالم الآن؟",
       question:      "ماذا لو حققت هدف حياتك اليوم؟",
       dailyProgress: (current, total) => `السؤال ${current} من ${total}`,
       nextQuestionBtn: "السؤال التالي",
-      placeholder:   "إجابتك… (٨٠ حرفاً كحد أقصى)",
+      discoverFeedCta: "اكتشف موجز المجتمع",
+      placeholder:   "إجابتك… (١٥٠ حرفاً كحد أقصى)",
       worldMood:     "مزاج العالم اليوم",
       allAnswers:    "كل الإجابات",
       editAnswer:    "تعديل",
@@ -2128,6 +2281,7 @@ export const translations: Record<Lang, Translations> = {
       typePerspective:  "منظور",
       answerRequiresAccountTitle: "احفظ تقدمك",
       answerRequiresAccountMsg:   "احفظ إجاباتك، اجمع نقاط الخبرة وتتابعك، ونمِّ رفيقك. أنشئ حسابًا لفتح كل ذلك — وشاهد كيف أجاب الجميع.",
+      answerSaveFailedMsg: "تعذّر حفظ إجابتك. حاول مرة أخرى.",
       createAccountCta: "إنشاء حساب",
       peekAnswersBtn: "شاهد إجابات المجتمع",
       answerNowBtn: "أجب الآن",
@@ -2149,6 +2303,7 @@ export const translations: Record<Lang, Translations> = {
       streakBrokenTitle:       "انقطع التتابع",
       streakBrokenMsg:         "لقد غبت أكثر من يوم — تم إعادة ضبط تتابعك اليومي. جولة جديدة، بداية جديدة!",
       streakBrokenCta:         "متابعة",
+      streakExtended:          (n) => `🔥 ${n} أيام متتالية!`,
       cliffhangerTitle:        "غداً: ماذا لو…",
       cliffhangerLockedHint:   "يُفتح عند منتصف الليل",
       cliffhangerCountdownSuffix: "حتى السؤال الجديد",
@@ -2175,6 +2330,7 @@ export const translations: Record<Lang, Translations> = {
         group: { title: "٢-٨ لاعبين",  subtitle: "مجموعة صغيرة · حتى ٨ لاعبين", badge: "روح الفريق" },
         big:   { title: "بيغ بارتي",   subtitle: "جولة كبيرة · حتى ١٠٠ لاعب", badge: "جولة ضخمة" },
       },
+      moreWaysToPlayTitle: "طرق أخرى للعب",
       pickCategoryTitle: "اختر فئة",
       backToModes:       "رجوع",
       freePlayTitle:    "لعب حر",
@@ -2313,6 +2469,20 @@ export const translations: Record<Lang, Translations> = {
       followBtn:     "متابعة",
       followingBtn:  "متابَع ✓",
     },
+    profileQuestion: {
+      sectionTitle:        "سؤال اليوم",
+      askCta:              "اطرح سؤال اليوم",
+      emptyTitle:          "اسأل مجتمعك اليوم",
+      composerPlaceholder: "سؤالك… (١٥٠ حرفاً كحد أقصى)",
+      answerPlaceholder:   "إجابتك… (١٥٠ حرفاً كحد أقصى)",
+      publishBtn:          "نشر",
+      statusActive:        "سؤال اليوم",
+      statusClosed:        "مغلق",
+      closedMsg:           "هذا السؤال مغلق — لا يمكن إضافة إجابات جديدة.",
+      noAnswersYet:        "لا توجد إجابات بعد.",
+      publishFailedMsg:    "تعذّر نشر السؤال.",
+      answerFailedMsg:     "تعذّر حفظ الإجابة.",
+    },
     resetPassword: {
       title:                    "تعيين كلمة مرور جديدة",
       subtitle:                 "اختر كلمة مرور جديدة لحسابك.",
@@ -2329,8 +2499,20 @@ export const translations: Record<Lang, Translations> = {
       invalidLinkMsg:            "هذا الرابط غير صالح أو منتهي الصلاحية. اطلب رابطاً جديداً.",
     },
     feed: {
-      empty:     "تابع لاعبين آخرين لرؤية موجزهم.",
-      giftToast: "قريباً",
+      forYouTab:   "لك",
+      followingTab:"المتابَعون",
+      emptyForYouTitle: "لا شيء هنا بعد",
+      emptyForYou: "لا يوجد محتوى لك بعد. تحقّق مرة أخرى لاحقاً!",
+      guestTitle:     "موجزك بانتظارك",
+      guestMsg:       "أنشئ حسابًا لرؤية إجابات الآخرين ومتابعتهم.",
+      noFollowsTitle: "أنت لا تتابع أحدًا بعد",
+      noFollowsMsg:   "تابع لاعبين آخرين حتى تظهر إجاباتهم هنا.",
+      discoverCta:    "اكتشف أشخاصًا",
+      tryForYouCta:   "جرّب \"لك\"",
+      errorTitle:     "تعذّر تحميل الموجز",
+      errorMsg:       "حدث خطأ ما. حاول مرة أخرى.",
+      retryCta:       "أعد المحاولة",
+      dailyQuestionCta: "لديك سؤال يومي لم تجب عنه",
     },
     companion: {
       eggHint:     "أجب لتوقظ كائنك",
@@ -2347,9 +2529,11 @@ export const translations: Record<Lang, Translations> = {
       tileLabel:     "الرفقاء",
       answersCount:  (n) => `${n} إجابة`,
       locked:        "مقفل",
-      progressLabel: (count, threshold, nextStage) => `${count}/${threshold} إجابة حتى المستوى ${nextStage}`,
+      progressLabel: (count, threshold, nextStage) => `${count}/${threshold} تفاعل حتى المستوى ${nextStage}`,
       maxStageLabel: "تم الوصول لأقصى مستوى",
       loadingProgress: "جارٍ تحميل التقدم …",
+      growthHint:   "كائنك ينمو بفضل تفاعلات الآخرين مع إجاباتك.",
+      currentBadge: "الكائن الحالي",
     },
     share: {
       shareBtn:     "مشاركة",
@@ -2359,6 +2543,7 @@ export const translations: Record<Lang, Translations> = {
       winningAnswerLabel: "إجابة الفائز",
       levelBadge:   (level) => `المستوى ${level}`,
       hookLine:     "ماذا كنت ستجيب؟ 👀 efred.app",
+      linkHint:     "افتح في efred:",
       shareAllBtn:         "مشاركة الكل",
       shareAllDialogTitle: "مشاركة كل الإجابات",
       shareAllSubhead:     "إجاباتي الثلاث اليوم",
@@ -2366,21 +2551,21 @@ export const translations: Record<Lang, Translations> = {
     // Gulf dialect, per instruction.
     tutorial: {
       skipBtn: "تخطي",
-      nextBtn: "→ التالي",
+      nextBtn: "التالي",
       doneBtn: "يلا نلعب! 🚀",
       slideTitles: [
         "أسئلة اليوم",
-        "التفاعلات",
+        "الفيد",
         "رفيقك",
         "أوضاع الحفلة",
-        "اقترح سؤال",
+        "سؤال ملفك الشخصي",
       ],
       slideBodies: [
         "كل يوم فيه 3 أسئلة جديدة تنتظرك. بس اقرأ وجاوب — ما تحتاج أكثر من كذا.",
-        "اللاعبين الثانيين يتفاعلون على إجاباتك بالإيموجي. هالتفاعلات هي اللي تحدد كيف يتطور رفيقك.",
-        "رفيقك يكبر ويتغير كل ما لعبت أكثر وحصلت تفاعلات أكثر.",
+        "شوف بالفيد وش جاوب الثانيين.",
+        "رفيقك يكبر وياك — يتشكّل من تفاعلات الثانيين.",
         "العب مع أصحابك: طاقم، ثنائي، المحتال، مين قالها؟ وأكثر.",
-        "عندك سؤال حلو؟ رسله — يمكن يلعبه المجتمع كله.",
+        "اطرح سؤالك في ملفك الشخصي — والناس تجاوبك مباشرة.",
       ],
     },
     notifications: {
@@ -2478,9 +2663,11 @@ export const translations: Record<Lang, Translations> = {
       cardSubtitle:         "أسئلة ليكم الاتنين",
       badgeLabel:           "أنتما فقط",
       newModeCardTitle:     "💫 أول فصل",
+      newModeLabel:         "أول فصل",
       newModeCardSubtitle:  "أسئلة خفيفة عشان تتعرفوا على بعض",
       newModeBadgeLabel:    "لسه في بداية الحب",
       deepModeCardTitle:    "🔥 ارتباط عميق",
+      deepModeLabel:        "ارتباط عميق",
       deepModeCardSubtitle: "أسئلة صريحة للأزواج اللي عدّوا سنين مع بعض",
       deepModeBadgeLabel:   "مع بعض من سنين",
       entryTitle:           "مع بعض",
@@ -3027,6 +3214,10 @@ export const translations: Record<Lang, Translations> = {
       nearMiss:    (n) => `Missed by just ${n} vote${n === 1 ? "" : "s"}! 😤`,
       comboBadge:  (n) => `🔥 ${n}x COMBO`,
       dismiss: "Dismiss",
+      endRoomConfirmTitle: "Leave room?",
+      endRoomConfirmMsg: "As the host, this ends the room for every other player.",
+      endRoomConfirmYes: "End room",
+      endRoomConfirmCancel: "Cancel",
     },
     tabs: {
       heute:  "Today",
@@ -3039,18 +3230,20 @@ export const translations: Record<Lang, Translations> = {
       skip:           "Skip",
       card1Title:     "What if?",
       card1Subtitle:  "Answer a new hypothetical question every day — in your own style.",
-      card2Title:     "The world votes",
-      card2Subtitle:  "Vote for the best answers and see how the world thinks.",
-      card3Title:     "Come back every day",
-      card3Subtitle:  "Collect XP, keep your streak alive, and unlock new levels.",
+      card2Title:     "What do others think?",
+      card2Subtitle:  "See other people's answers and react with emoji.",
+      card3Title:     "Your Companion",
+      card3Subtitle:  "Other people shape your companion through their reactions.",
       chooseLanguage: "Choose your language",
+      chooseLanguageSubtitle: "Then you're straight in.",
     },
     home: {
       slogan:        "What does the world think?",
       question:      "What if you achieved your life goal today?",
       dailyProgress: (current, total) => `Question ${current} of ${total}`,
       nextQuestionBtn: "Next Question",
-      placeholder:   "Your answer… (max 80 characters)",
+      discoverFeedCta: "Discover the community feed",
+      placeholder:   "Your answer… (max 150 characters)",
       worldMood:     "World mood today",
       allAnswers:    "All answers",
       editAnswer:    "Edit",
@@ -3079,6 +3272,7 @@ export const translations: Record<Lang, Translations> = {
       typePerspective:  "Perspective",
       answerRequiresAccountTitle: "Save your progress",
       answerRequiresAccountMsg:   "Save your answers, earn XP and a streak, and grow your own companion. Create an account to unlock it — plus see how everyone else answered.",
+      answerSaveFailedMsg: "Your answer couldn't be saved. Please try again.",
       createAccountCta: "Create account",
       peekAnswersBtn: "See the community's answers",
       answerNowBtn: "Answer now",
@@ -3100,6 +3294,7 @@ export const translations: Record<Lang, Translations> = {
       streakBrokenTitle:       "Streak broken",
       streakBrokenMsg:         "You skipped more than a day — your streak was reset. New round, fresh start!",
       streakBrokenCta:         "Continue",
+      streakExtended:          (n) => `🔥 ${n}-day streak!`,
       cliffhangerTitle:        "Tomorrow: What if…",
       cliffhangerLockedHint:   "Unlocks at midnight",
       cliffhangerCountdownSuffix: "until the new question",
@@ -3126,6 +3321,7 @@ export const translations: Record<Lang, Translations> = {
         group: { title: "2-8 Players",  subtitle: "Small group · up to 8 players", badge: "Team Vibes" },
         big:   { title: "Big Party",    subtitle: "Large room · up to 100 players", badge: "Mega Round" },
       },
+      moreWaysToPlayTitle: "More ways to play",
       pickCategoryTitle: "Choose a category",
       backToModes:       "Back",
       freePlayTitle:    "Free Play",
@@ -3264,6 +3460,20 @@ export const translations: Record<Lang, Translations> = {
       followBtn:     "Follow",
       followingBtn:  "Following ✓",
     },
+    profileQuestion: {
+      sectionTitle:        "Question of the Day",
+      askCta:              "Ask today's question",
+      emptyTitle:          "Ask your community today",
+      composerPlaceholder: "Your question… (max 150 characters)",
+      answerPlaceholder:   "Your answer… (max 150 characters)",
+      publishBtn:          "Publish",
+      statusActive:        "Today's Question",
+      statusClosed:        "Closed",
+      closedMsg:           "This question is closed — no new answers can be submitted.",
+      noAnswersYet:        "No answers yet.",
+      publishFailedMsg:    "Couldn't publish the question.",
+      answerFailedMsg:     "Couldn't save the answer.",
+    },
     resetPassword: {
       title:                    "Set a New Password",
       subtitle:                 "Choose a new password for your account.",
@@ -3280,8 +3490,20 @@ export const translations: Record<Lang, Translations> = {
       invalidLinkMsg:            "This link is invalid or expired. Request a new one.",
     },
     feed: {
-      empty:     "Follow other players to see their feed.",
-      giftToast: "Coming soon",
+      forYouTab:   "For You",
+      followingTab:"Following",
+      emptyForYouTitle: "Nothing here yet",
+      emptyForYou: "Nothing for you yet. Check back soon!",
+      guestTitle:     "Your feed is waiting",
+      guestMsg:       "Create an account to see and follow other players' answers.",
+      noFollowsTitle: "You're not following anyone yet",
+      noFollowsMsg:   "Follow other players to see their answers here.",
+      discoverCta:    "Discover people",
+      tryForYouCta:   "Try For You",
+      errorTitle:     "Couldn't load feed",
+      errorMsg:       "Something went wrong. Please try again.",
+      retryCta:       "Retry",
+      dailyQuestionCta: "You have an unanswered Daily Question",
     },
     companion: {
       eggHint:     "Answer to awaken your companion",
@@ -3298,9 +3520,11 @@ export const translations: Record<Lang, Translations> = {
       tileLabel:     "Companions",
       answersCount:  (n) => `${n} answer${n === 1 ? "" : "s"}`,
       locked:        "Locked",
-      progressLabel: (count, threshold, nextStage) => `${count}/${threshold} answers to stage ${nextStage}`,
+      progressLabel: (count, threshold, nextStage) => `${count}/${threshold} reactions to stage ${nextStage}`,
       maxStageLabel: "Max stage reached",
       loadingProgress: "Loading progress …",
+      growthHint:   "Your companion grows through other people's reactions to your answers.",
+      currentBadge: "Current companion",
     },
     share: {
       shareBtn:     "Share",
@@ -3310,6 +3534,7 @@ export const translations: Record<Lang, Translations> = {
       winningAnswerLabel: "Winning answer",
       levelBadge:   (level) => `Level ${level}`,
       hookLine:     "What would you have answered? 👀 efred.app",
+      linkHint:     "Open in efred:",
       shareAllBtn:         "Share all",
       shareAllDialogTitle: "Share all answers",
       shareAllSubhead:     "My 3 answers today",
@@ -3320,17 +3545,17 @@ export const translations: Record<Lang, Translations> = {
       doneBtn: "Let's go! 🚀",
       slideTitles: [
         "Daily Questions",
-        "Reactions",
+        "Feed",
         "Your Companion",
         "Party Modes",
-        "Suggest a Question",
+        "Your Profile Question",
       ],
       slideBodies: [
         "Every day brings 3 new questions. Just read and answer — that's it.",
-        "Other players react to your answers with emoji. Those reactions shape how your companion develops.",
-        "Your companion grows and changes the more you play and the more reactions you receive.",
+        "See what other people answered, in your Feed.",
+        "Your companion grows with you — shaped by the reactions of others.",
         "Play with friends: Crew, Couples, The Impostor, Who Said It? and more.",
-        "Got a good question? Submit it — it might get played by the whole community.",
+        "Post your own question on your profile — others answer you directly.",
       ],
     },
     notifications: {
@@ -3428,9 +3653,11 @@ export const translations: Record<Lang, Translations> = {
       cardSubtitle:         "Questions for you both",
       badgeLabel:           "Just you two",
       newModeCardTitle:     "💫 First Chapter",
+      newModeLabel:         "First Chapter",
       newModeCardSubtitle:  "Light questions to get to know each other",
       newModeBadgeLabel:    "Just fell in love",
       deepModeCardTitle:    "🔥 Deep Connection",
+      deepModeLabel:        "Deep Connection",
       deepModeCardSubtitle: "Honest questions for couples with history",
       deepModeBadgeLabel:   "Together for years",
       entryTitle:           "Together",

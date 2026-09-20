@@ -480,7 +480,7 @@ export function WeeklyArchive({ lang }: WeeklyArchiveProps) {
                 onFocus={() => maybeShowSignupNudge(t, "answer", () => router.push("/(tabs)/profile"))}
                 placeholder={t.home.placeholder}
                 placeholderTextColor={Colors.muted}
-                maxLength={80}
+                maxLength={150}
                 multiline
               />
               <Text style={styles.xpHintTxt}>{t.weeklyArchive.xpHint(CATCH_UP_XP)}</Text>

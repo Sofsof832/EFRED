@@ -41,16 +41,17 @@ import * as Haptics from "expo-haptics";
 import * as Clipboard from "expo-clipboard";
 import { safeImpact, safeNotification } from "../../../lib/haptics";
 import { playSound } from "../../../lib/sound";
-import { Colors, Spacing, Typography, BorderRadius } from "../../../constants/design";
+import { Colors, Spacing, Typography, BorderRadius, PartyModeColors } from "../../../constants/design";
 import { useLangStore, useAuthStore, useRoomStore, type Room } from "../../../store";
 import { rooms as roomsApi, answers as answersApi, questions as questionsApi, serverNow } from "../../../lib/supabase";
 import type { Enums } from "../../../lib/database.types";
 import { translations, LANGS, type Lang } from "../../../lib/i18n";
 import { flexRow } from "../../../lib/rtl";
 import { Avatar } from "../../../components/Avatar";
+import { GameHUD } from "../../../components/GameHUD";
 import { QuestionAttribution } from "../../../components/QuestionAttribution";
 import { ARENAS } from "../../../lib/arenas";
-import { showAlert } from "../../../lib/alert";
+import { showAlert, confirmAlert } from "../../../lib/alert";
 
 type Phase = "entry" | "lobby" | "answering" | "accusing" | "reveal" | "ended";
 
@@ -73,7 +74,15 @@ type ImpostorVoteRow = {
 // flagging a guest as the impostor.
 type RevealInfo = { impostorUserId: string | null; variantAText: string; variantBText: string; votes: ImpostorVoteRow[] };
 
-const IMPOSTOR_COLOR = "#C4453F";
+// P1.7 — reconciled to the central PartyModeColors entry (party.tsx's
+// entry-card identity for this mode) instead of its own divergent hex, so
+// the mode's accent is the same color everywhere it appears. Text stays
+// white throughout this file (submitBtnTxt, langTxtOn, etc.) — safe here
+// because PartyModeColors.impostor.text is already white, unlike
+// whosaidit's teal (which pairs with dark text and isn't reconciled for
+// that reason — see whosaidit.tsx's WHOSAIDIT_COLOR comment).
+const IMPOSTOR_COLOR = PartyModeColors.impostor.fill;
+const IMPOSTOR_COLOR_DARK = PartyModeColors.impostor.shadow; // gradient's dark stop, same source as the fill above
 const VARIANT_A_COLOR = "#5DCAA5";
 const ANSWER_TIME = 45;
 const MIN_PLAYERS = 4;
@@ -390,6 +399,23 @@ export default function ImpostorScreen() {
     setSubmitted(false);
   };
 
+  // P1.10 — see party.tsx's identical handleExitPress comment.
+  const handleExitPress = () => {
+    const currentRoom = useRoomStore.getState().room;
+    if (isHost && currentRoom) {
+      confirmAlert({
+        title: t.common.endRoomConfirmTitle,
+        message: t.common.endRoomConfirmMsg,
+        confirmLabel: t.common.endRoomConfirmYes,
+        cancelLabel: t.common.endRoomConfirmCancel,
+        destructive: true,
+        onConfirm: handleLeave,
+      });
+      return;
+    }
+    handleLeave();
+  };
+
   const handleStartGame = async () => {
     if (!room || busy || participants.length < MIN_PLAYERS) return;
     setBusy(true);
@@ -684,6 +710,21 @@ export default function ImpostorScreen() {
     [roundAnswers, currentUser?.id]
   );
 
+  // ── GameHUD props — pure display mapping over already-existing state.
+  // See components/GameHUD.tsx: never feed it anything this viewer isn't
+  // already safe to see (no "your role" signal exists client-side for this
+  // mode pre-reveal, so none is ever passed here).
+  const hudPhaseLabel =
+    phase === "accusing" ? t.impostor.accusingTitle :
+    phase === "reveal"   ? t.impostor.revealTitle :
+    undefined;
+  const hudRoundLabel =
+    phase === "answering" && room ? t.impostor.roundLabel(room.round_number, room.total_rounds) : undefined;
+  const hudRoundCompact =
+    phase === "answering" && room ? `${room.round_number}/${room.total_rounds}` : undefined;
+  const hudTimerSeconds = phase === "answering" && !!myQuestion && !submitted ? timeLeft : undefined;
+  const hudPlayersLabel = phase === "lobby" ? `${participants.length}/${MAX_PLAYERS}` : undefined;
+
   return (
     <KeyboardAvoidingView style={styles.root} behavior={Platform.OS === "ios" ? "padding" : "height"}>
       <ScrollView
@@ -691,12 +732,19 @@ export default function ImpostorScreen() {
         showsVerticalScrollIndicator={false}
         keyboardShouldPersistTaps="handled"
       >
-        {/* ── Top bar ─────────────────────────────────────── */}
-        <View style={[styles.topBar, flexRow(isRtl)]}>
-          <Text style={styles.wordmark} numberOfLines={1}>
-            {phase === "entry" || !room ? t.impostor.entryTitle : `${t.impostor.entryTitle}  ·  ${room.code}`}
-          </Text>
-          <View style={styles.topRight}>
+        {/* ── HUD ─────────────────────────────────────────── */}
+        <GameHUD
+          isRtl={isRtl}
+          modeTitle={t.impostor.entryTitle}
+          roomCode={phase !== "entry" && room ? room.code : undefined}
+          phaseLabel={hudPhaseLabel}
+          roundLabel={hudRoundLabel}
+          roundCompact={hudRoundCompact}
+          timerSeconds={hudTimerSeconds}
+          playersLabel={hudPlayersLabel}
+          onExit={phase !== "entry" ? handleExitPress : undefined}
+          accentColor={IMPOSTOR_COLOR}
+          accessory={
             <View style={styles.langPill}>
               {LANGS.map((l) => (
                 <TouchableOpacity key={l} onPress={() => switchLang(l)}
@@ -705,13 +753,8 @@ export default function ImpostorScreen() {
                 </TouchableOpacity>
               ))}
             </View>
-            {phase !== "entry" && (
-              <TouchableOpacity onPress={handleLeave} style={styles.leaveBtn}>
-                <Text style={styles.leaveTxt}>✕</Text>
-              </TouchableOpacity>
-            )}
-          </View>
-        </View>
+          }
+        />
 
         <Animated.View style={{ opacity: fadeAnim }}>
 
@@ -759,7 +802,8 @@ export default function ImpostorScreen() {
 
               <View style={[styles.joinRow, flexRow(isRtl)]}>
                 <TextInput
-                  style={[styles.codeInput, isRtl && styles.rtl]}
+                  // P1.10 — join code stays LTR regardless of app language.
+                  style={styles.codeInput}
                   placeholder={t.impostor.codePlaceholder}
                   placeholderTextColor={Colors.muted}
                   value={joinInput}
@@ -783,7 +827,7 @@ export default function ImpostorScreen() {
           {phase === "lobby" && room && (
             <View>
               <LinearGradient
-                colors={[IMPOSTOR_COLOR, "#8C2E2A"]}
+                colors={[IMPOSTOR_COLOR, IMPOSTOR_COLOR_DARK]}
                 start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }}
                 style={styles.codeCard}
               >
@@ -820,7 +864,7 @@ export default function ImpostorScreen() {
                     activeOpacity={0.85}
                   >
                     <LinearGradient
-                      colors={[IMPOSTOR_COLOR, "#8C2E2A"]}
+                      colors={[IMPOSTOR_COLOR, IMPOSTOR_COLOR_DARK]}
                       start={{ x: 0, y: 0 }} end={{ x: 1, y: 0 }}
                       style={[styles.submitBtn, (busy || participants.length < MIN_PLAYERS) && styles.submitBtnOff]}
                     >
@@ -840,8 +884,6 @@ export default function ImpostorScreen() {
           {/* ══════════════ ANSWERING ══════════════ */}
           {phase === "answering" && room && (
             <View style={styles.answerWrap}>
-              <Text style={[styles.roundLabel, isRtl && styles.rtl]}>{t.impostor.roundLabel(room.round_number, room.total_rounds)}</Text>
-
               {!myQuestion ? (
                 questionLoadFailed ? (
                   <Text style={[styles.waitingTxt, isRtl && styles.rtl]}>{t.impostor.createFailedMsg}</Text>
@@ -860,7 +902,6 @@ export default function ImpostorScreen() {
 
                   {!submitted ? (
                     <>
-                      <Text style={[styles.timerTxt, { color: timeLeft <= 10 ? Colors.red : IMPOSTOR_COLOR }]}>{timeLeft}s</Text>
                       <TextInput
                         style={[styles.answerInput, isRtl && styles.rtl]}
                         placeholder={t.impostor.placeholder}
@@ -872,7 +913,7 @@ export default function ImpostorScreen() {
                       />
                       <TouchableOpacity onPress={submitAnswer} disabled={!input.trim() || busy} activeOpacity={0.85}>
                         <LinearGradient
-                          colors={[IMPOSTOR_COLOR, "#8C2E2A"]}
+                          colors={[IMPOSTOR_COLOR, IMPOSTOR_COLOR_DARK]}
                           start={{ x: 0, y: 0 }} end={{ x: 1, y: 0 }}
                           style={[styles.submitBtn, (!input.trim() || busy) && styles.submitBtnOff]}
                         >
@@ -901,7 +942,6 @@ export default function ImpostorScreen() {
           {/* ══════════════ ACCUSING ══════════════ */}
           {phase === "accusing" && room && (
             <View style={styles.guessWrap}>
-              <Text style={[styles.roundLabel, isRtl && styles.rtl]}>{t.impostor.accusingTitle}</Text>
               <Text style={[styles.accusingSubTxt, isRtl && styles.rtl]}>{t.impostor.accusingSub}</Text>
 
               {myOwnAnswer && (
@@ -934,7 +974,7 @@ export default function ImpostorScreen() {
               {!voteSubmitted ? (
                 <TouchableOpacity onPress={handleSubmitVote} disabled={!myVote || busy} activeOpacity={0.85}>
                   <LinearGradient
-                    colors={[IMPOSTOR_COLOR, "#8C2E2A"]}
+                    colors={[IMPOSTOR_COLOR, IMPOSTOR_COLOR_DARK]}
                     start={{ x: 0, y: 0 }} end={{ x: 1, y: 0 }}
                     style={[styles.submitBtn, (!myVote || busy) && styles.submitBtnOff]}
                   >
@@ -964,8 +1004,6 @@ export default function ImpostorScreen() {
           {/* ══════════════ REVEAL ══════════════ */}
           {phase === "reveal" && room && (
             <View style={styles.guessWrap}>
-              <Text style={[styles.roundLabel, isRtl && styles.rtl]}>{t.impostor.revealTitle}</Text>
-
               {revealLoading || !revealComputed ? (
                 <ActivityIndicator color={IMPOSTOR_COLOR} style={{ marginTop: Spacing.lg }} />
               ) : (
@@ -1076,7 +1114,7 @@ export default function ImpostorScreen() {
               {isHost ? (
                 <TouchableOpacity onPress={handleAdvanceRound} disabled={busy} activeOpacity={0.85}>
                   <LinearGradient
-                    colors={[IMPOSTOR_COLOR, "#8C2E2A"]}
+                    colors={[IMPOSTOR_COLOR, IMPOSTOR_COLOR_DARK]}
                     start={{ x: 0, y: 0 }} end={{ x: 1, y: 0 }}
                     style={styles.submitBtn}
                   >
@@ -1110,7 +1148,7 @@ export default function ImpostorScreen() {
 
               <TouchableOpacity onPress={handleLeave} activeOpacity={0.85}>
                 <LinearGradient
-                  colors={[IMPOSTOR_COLOR, "#8C2E2A"]}
+                  colors={[IMPOSTOR_COLOR, IMPOSTOR_COLOR_DARK]}
                   start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }}
                   style={styles.submitBtn}
                 >
@@ -1130,16 +1168,11 @@ const styles = StyleSheet.create({
   content: { padding: Spacing.lg, paddingBottom: Spacing.xxl },
   rtl: { textAlign: "right", writingDirection: "rtl" },
 
-  topBar: { justifyContent: "space-between", alignItems: "center", marginBottom: Spacing.md },
-  wordmark: { ...Typography.h2, color: Colors.text, flexShrink: 1 },
-  topRight: { flexDirection: "row", alignItems: "center", gap: Spacing.sm },
   langPill: { flexDirection: "row", backgroundColor: Colors.surface, borderRadius: BorderRadius.full, padding: 2 },
   langBtn: { paddingHorizontal: 10, paddingVertical: 4, borderRadius: BorderRadius.full },
   langBtnOn: { backgroundColor: IMPOSTOR_COLOR },
   langTxt: { ...Typography.caption, color: Colors.muted, fontWeight: "700" },
   langTxtOn: { color: "#fff" },
-  leaveBtn: { width: 30, height: 30, borderRadius: 15, backgroundColor: Colors.surface, alignItems: "center", justifyContent: "center" },
-  leaveTxt: { color: Colors.sub, fontSize: 14, fontWeight: "700" },
 
   entryWrap: { alignItems: "center", paddingTop: Spacing.lg },
   entryEmoji: { fontSize: 48, marginBottom: Spacing.sm },
@@ -1200,12 +1233,10 @@ const styles = StyleSheet.create({
   hostBtnTxt: { ...Typography.button, fontWeight: "700" },
 
   answerWrap: { alignItems: "center" },
-  roundLabel: { ...Typography.label, color: Colors.muted, textAlign: "center", marginBottom: Spacing.sm },
   questionTxt: { ...Typography.h1, color: Colors.text, textAlign: "center", marginBottom: Spacing.lg },
-  timerTxt: { fontSize: 22, fontWeight: "800", marginBottom: Spacing.md },
   answerInput: {
     width: "100%", minHeight: 90, backgroundColor: Colors.surface, borderRadius: BorderRadius.lg,
-    borderWidth: 1, borderColor: Colors.border, padding: Spacing.md, color: Colors.text,
+    borderWidth: 1.5, borderColor: Colors.accent + "40", padding: Spacing.md, color: Colors.text,
     textAlignVertical: "top", marginBottom: Spacing.md,
   },
   submitBtn: { borderRadius: BorderRadius.lg, paddingVertical: Spacing.md, paddingHorizontal: Spacing.xl, alignItems: "center", minWidth: 220 },

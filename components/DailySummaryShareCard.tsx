@@ -34,6 +34,11 @@ export interface DailySummaryShareCardProps {
   level: number;
   companion: CompanionDef | null;
   companionStage: CompanionStage;
+  // Phase 10 P0 — see ShareCard.tsx's same-named prop. This card has no
+  // single answer id (it's 3 Q&A pairs), so callers pass a profile deep
+  // link instead (lib/share.ts's profileDeepLink) — omitted when there's
+  // no signed-in user to link to.
+  shareLink?: string;
 }
 
 const STYLE_EMOJI: Record<StyleKey, string> = {
@@ -49,7 +54,7 @@ export const CARD_WIDTH = 360;
 export const CARD_HEIGHT = 780;
 
 export function DailySummaryShareCard({
-  lang, items, username, level, companion, companionStage,
+  lang, items, username, level, companion, companionStage, shareLink,
 }: DailySummaryShareCardProps) {
   const t = translations[lang];
   const isRtl = lang === "AR";
@@ -109,6 +114,12 @@ export function DailySummaryShareCard({
           </View>
           <Text style={styles.username}>@{username}</Text>
           <Text style={[styles.hookTxt, isRtl && styles.centerRtl]}>{t.share.hookLine}</Text>
+          {shareLink && (
+            <View style={styles.linkWrap}>
+              <Text style={styles.linkHint}>{t.share.linkHint}</Text>
+              <Text style={styles.linkTxt} numberOfLines={1}>{shareLink}</Text>
+            </View>
+          )}
         </View>
       </View>
     </View>
@@ -193,6 +204,9 @@ const styles = StyleSheet.create({
     color: Colors.text,
     textAlign: "center",
   },
+  linkWrap: { alignItems: "center", gap: 2, marginTop: 2 },
+  linkHint: { fontSize: 11, fontWeight: "600", color: Colors.muted },
+  linkTxt: { fontSize: 12, fontWeight: "700", color: Colors.sub },
 
   // See ShareCard.tsx's same-named style for the writingDirection-only
   // RTL centering rationale.

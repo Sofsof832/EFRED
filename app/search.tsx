@@ -7,6 +7,7 @@ import { social } from "../lib/supabase";
 import { useLangStore, useAuthStore } from "../store";
 import { translations } from "../lib/i18n";
 import { toggleFollow } from "../lib/follow";
+import { trackEvent } from "../lib/analytics";
 import { flexRow } from "../lib/rtl";
 import { Avatar } from "../components/Avatar";
 
@@ -66,6 +67,7 @@ export default function SearchScreen() {
       userId,
       currentlyFollowing: isFollowing,
       t,
+      source: "search",
       onSignupPrompt: () => router.push("/(tabs)/profile"),
       applyOptimistic: (next) => setFollowingIds((prev) => {
         const s = new Set(prev);
@@ -123,7 +125,10 @@ export default function SearchScreen() {
             return (
               <TouchableOpacity
                 style={[styles.row, flexRow(isRtl)]}
-                onPress={() => router.push(`/player/${item.id}`)}
+                onPress={() => {
+                  void trackEvent("profile_opened", { viewed_user_id: item.id, source: "search" });
+                  router.push(`/player/${item.id}`);
+                }}
                 activeOpacity={0.7}
               >
                 <Avatar uri={item.avatar_url} label={item.display_name ?? item.username} size={40} />

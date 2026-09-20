@@ -1,0 +1,71 @@
+-- security_fix_progression_columns.sql — C-1 from the Avatar/Companion
+-- audit: lock down direct client writes to server-authoritative
+-- progression columns on public.users.
+--
+-- Problem found: "users_update_own" (database/schema.sql) is
+--   for update using (auth.uid() = id)
+-- with no `with check` and no column restriction. RLS's `using` clause
+-- only restricts WHICH ROW a client may touch, not which columns or
+-- values — so any authenticated client can already reach this table
+-- directly via PostgREST (`supabase.from("users").update(...)`) and set
+-- ANY column on their own row, including xp, level, streak_days,
+-- streak_last, total_answers, total_wins, win_streak — every one of
+-- which is meant to be written only by SECURITY DEFINER RPCs
+-- (award_xp_event, record_answer_stats, reset_win_streak, etc. — see
+-- supabase/sql/award_xp_event_consolidated.sql, record_answer_stats_rpc.sql,
+-- combo_system.sql). streak_last is included in the lockdown even though
+-- the audit's own bullet list didn't name it explicitly — it's the same
+-- class of bug (a client could set a future streak_last to fake streak
+-- continuation) and leaving it out would make this an incomplete fix.
+--
+-- Fix — column-level GRANT, not RLS. RLS policies control ROW
+-- visibility/writability; they cannot express "this row, but only these
+-- columns" with a plain boolean expression referencing the old row's
+-- values (that would require an unreliable self-referencing subquery
+-- inside WITH CHECK). Postgres's own column-level privilege system is
+-- the correct, minimal tool for exactly this: revoke the existing
+-- blanket table-level UPDATE grant from `authenticated`, then re-grant
+-- UPDATE on only the columns a client legitimately writes directly today
+-- (confirmed by a repo-wide search of every `.from("users").update(...)`
+-- call in app code — exactly two: lib/supabase.ts's uploadAvatar sets
+-- avatar_url, setNotifyOnEngagement sets notify_on_engagement).
+--
+-- This does NOT affect:
+--   - update_profile() (supabase/sql/profile_bio.sql) — SECURITY DEFINER,
+--     runs as the function owner, not as `authenticated`; column grants
+--     on `authenticated` are irrelevant inside it. bio/username edits
+--     keep working through that RPC exactly as before.
+--   - award_xp_event, record_answer_stats, reset_win_streak, and every
+--     other progression-writing function — all SECURITY DEFINER, same
+--     reasoning.
+--   - supabase/functions/room-actions/index.ts's win_streak reset — uses
+--     the service_role key (SUPABASE_SERVICE_ROLE_KEY), which bypasses
+--     RLS and holds its own broad grants independent of `authenticated`.
+--
+-- Not touched here: users_update_own's row-level `using` clause itself
+-- (auth.uid() = id) — that part was already correct; only the missing
+-- column boundary was the bug.
+--
+-- Idempotent: REVOKE/GRANT are both no-ops if already applied. Safe to
+-- run against a fresh, partially-applied, or already-fixed database.
+-- Run this in the Supabase dashboard's SQL editor.
+
+revoke update on public.users from authenticated;
+
+grant update (avatar_url, notify_on_engagement) on public.users to authenticated;
+
+-- Verification — run after applying:
+-- 1. As a signed-in (non-service-role) client, attempt:
+--      supabase.from('users').update({ xp: 999999 }).eq('id', <own id>)
+--    Expect a 42501 "permission denied for table users" (or "for column
+--    xp") error — not a silent success. Repeat for level, streak_days,
+--    streak_last, total_answers, total_wins, win_streak.
+-- 2. Same client, attempt:
+--      supabase.from('users').update({ avatar_url: '...' }).eq('id', <own id>)
+--    and the notify_on_engagement toggle in app/(tabs)/profile.tsx.
+--    Both must still succeed.
+-- 3. update_profile RPC (bio/username edit in Profile settings) must
+--    still succeed unchanged.
+-- 4. award_xp_event / record_answer_stats / reset_win_streak (all
+--    SECURITY DEFINER) must still be able to update xp/level/streak
+--    columns — call any one of them and confirm the row actually changes.

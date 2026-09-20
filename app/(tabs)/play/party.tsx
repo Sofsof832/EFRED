@@ -15,12 +15,13 @@ import {
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
+import { Ionicons } from "@expo/vector-icons";
 import { LinearGradient } from "expo-linear-gradient";
 import * as Haptics from "expo-haptics";
 import * as Clipboard from "expo-clipboard";
 import { safeImpact, safeNotification } from "../../../lib/haptics";
 import { playSound } from "../../../lib/sound";
-import { Colors, Spacing, Typography, BorderRadius, PartyModeColors, CategoryColors } from "../../../constants/design";
+import { Colors, Spacing, Typography, BorderRadius, PartyModeColors, CategoryColors, Shadow } from "../../../constants/design";
 import { useLangStore, useAuthStore, useRoomStore, useGameStore, useProgressStore, type Room, type Participant, type Answer } from "../../../store";
 import { ComboBadge } from "../../../components/ComboBadge";
 import { rooms as roomsApi, answers as answersApi, questions as questionsApi, social } from "../../../lib/supabase";
@@ -28,13 +29,15 @@ import type { Enums } from "../../../lib/database.types";
 import { translations, LANGS, type Lang } from "../../../lib/i18n";
 import { flexRow } from "../../../lib/rtl";
 import { Avatar } from "../../../components/Avatar";
+import { GameHUD } from "../../../components/GameHUD";
 import { QuestionAttribution } from "../../../components/QuestionAttribution";
 import { ARENAS } from "../../../lib/arenas";
 import { useOwnCompanion } from "../../../lib/useOwnCompanion";
 import ViewShot from "react-native-view-shot";
 import { ShareCard } from "../../../components/ShareCard";
 import { captureAndShare } from "../../../lib/share";
-import { showAlert } from "../../../lib/alert";
+import { trackEvent } from "../../../lib/analytics";
+import { showAlert, confirmAlert } from "../../../lib/alert";
 import { ReportModal } from "../../../components/ReportModal";
 import { SectionHeaderLine } from "../../../components/SectionHeaderLine";
 import { TimeCapsuleCard } from "../../../components/TimeCapsuleCard";
@@ -823,8 +826,12 @@ export default function PartyScreen() {
       return next;
     });
     try {
-      if (isFollowing) await social.unfollowUser(userId);
-      else await social.followUser(userId);
+      if (isFollowing) {
+        await social.unfollowUser(userId);
+      } else {
+        await social.followUser(userId);
+        void trackEvent("follow_created", { followed_user_id: userId, source: "party_scoreboard" });
+      }
     } catch {
       setFollowingIds((prev) => {
         const next = new Set(prev);
@@ -842,7 +849,7 @@ export default function PartyScreen() {
   const handleShareWin = async () => {
     setShareBusy(true);
     try {
-      await captureAndShare(shareCardRef, t.share.dialogTitle);
+      await captureAndShare(shareCardRef, t.share.dialogTitle, undefined, { source: "party_win" });
     } catch (err) {
       console.error("[Party] share failed:", err);
       showAlert("", t.share.shareFailed);
@@ -1351,6 +1358,28 @@ export default function PartyScreen() {
     progressAnim.setValue(1);
   };
 
+  // P1.10 — GameHUD's exit "✕" had no confirmation at all, native to every
+  // screen that renders it: a mis-tap (it sits 30x30 right next to the lang
+  // pill) instantly ran handleLeave, which for the host means
+  // roomsApi.endRoom — the room is gone for every other participant with
+  // no undo. Only the host is gated; a non-host leaving only affects their
+  // own client, same as before.
+  const handleExitPress = () => {
+    const currentRoom = useRoomStore.getState().room;
+    if (isHost && currentRoom) {
+      confirmAlert({
+        title: t.common.endRoomConfirmTitle,
+        message: t.common.endRoomConfirmMsg,
+        confirmLabel: t.common.endRoomConfirmYes,
+        cancelLabel: t.common.endRoomConfirmCancel,
+        destructive: true,
+        onConfirm: handleLeave,
+      });
+      return;
+    }
+    handleLeave();
+  };
+
   const switchLang = (l: Lang) => {
     if (l === lang) return;
     Animated.sequence([
@@ -1362,7 +1391,6 @@ export default function PartyScreen() {
 
   const isRtl      = lang === "AR";
   const langKey    = lang.toLowerCase() as "de" | "ar" | "en";
-  const timerColor = timeLeft <= 10 ? Colors.red : Colors.accent;
   const sortedParticipants = [...participants].sort((a, b) => b.score - a.score);
   // Host's manual "end round" control — deliberately withheld until voting
   // is both reachable AND actually underway (phase 'voting' plus at least
@@ -1385,6 +1413,18 @@ export default function PartyScreen() {
   // into finale/done, same as myWin's roundResult does.
   const myLoserEntry = revealList.find((c) => c.isMine) ?? null;
 
+  // ── GameHUD props — pure display mapping over already-existing state.
+  // See components/GameHUD.tsx. Entry phase keeps its own topBar below
+  // (it carries feedTopBtn, which GameHUD's prop set has no slot for) —
+  // GameHUD covers lobby through scoreboard/ended only. Party never
+  // tracks/shows a round number anywhere today, so hudRoundLabel has no
+  // equivalent here (unlike the other four modes).
+  const hudPhaseLabel =
+    phase === "voting"     ? t.common.voteForBest :
+    phase === "scoreboard" ? (room?.phase === "ended" ? t.party.gameOverTitle : t.party.scoreboard) :
+    undefined;
+  const hudTimerSeconds = phase === "answering" ? timeLeft : undefined;
+
   return (
     <KeyboardAvoidingView style={styles.root} behavior={Platform.OS === "ios" ? "padding" : "height"}>
       <ComboBadge streak={winStreak} label={t.common.comboBadge(winStreak)} top={insets.top + 8} isRtl={isRtl} />
@@ -1393,27 +1433,55 @@ export default function PartyScreen() {
         showsVerticalScrollIndicator={false}
         keyboardShouldPersistTaps="handled"
       >
-        {/* ── Top bar ─────────────────────────────────────── */}
-        <View style={[styles.topBar, flexRow(isRtl)]}>
-          <Text style={styles.wordmark}>
-            {phase === "entry" || !room ? "Party" : `Party  ·  ${room.code}`}
-          </Text>
-          <View style={styles.topRight}>
-            <View style={styles.langPill}>
-              {LANGS.map((l) => (
-                <TouchableOpacity key={l} onPress={() => switchLang(l)}
-                  style={[styles.langBtn, lang === l && styles.langBtnOn]} activeOpacity={0.7}>
-                  <Text style={[styles.langTxt, lang === l && styles.langTxtOn]}>{l}</Text>
-                </TouchableOpacity>
-              ))}
-            </View>
-            {phase !== "entry" && (
-              <TouchableOpacity onPress={handleLeave} style={styles.leaveBtn}>
-                <Text style={styles.leaveTxt}>✕</Text>
+        {/* ── Top bar / HUD ───────────────────────────────── */}
+        {phase === "entry" ? (
+          <View style={[styles.topBar, flexRow(isRtl)]}>
+            <Text style={styles.wordmark}>Party</Text>
+            <View style={styles.topRight}>
+              {/* Feed's own bottom tab was removed (nav restructure —
+                  BOTTOM: Heute/Party/Profil, Feed reachable top-right
+                  instead). Entry phase only — once in an active room,
+                  navigating away mid-round isn't something to surface here. */}
+              <TouchableOpacity
+                style={styles.feedTopBtn}
+                onPress={() => router.push("/(tabs)/feed")}
+                activeOpacity={0.7}
+                accessibilityLabel={t.tabs.feed}
+              >
+                <Ionicons name="albums-outline" size={18} color={Colors.text} />
               </TouchableOpacity>
-            )}
+              <View style={styles.langPill}>
+                {LANGS.map((l) => (
+                  <TouchableOpacity key={l} onPress={() => switchLang(l)}
+                    style={[styles.langBtn, lang === l && styles.langBtnOn]} activeOpacity={0.7}>
+                    <Text style={[styles.langTxt, lang === l && styles.langTxtOn]}>{l}</Text>
+                  </TouchableOpacity>
+                ))}
+              </View>
+            </View>
           </View>
-        </View>
+        ) : (
+          <GameHUD
+            isRtl={isRtl}
+            modeTitle="Party"
+            roomCode={room?.code}
+            phaseLabel={hudPhaseLabel}
+            timerSeconds={hudTimerSeconds}
+            timerProgress={phase === "answering" ? progressAnim : undefined}
+            onExit={handleExitPress}
+            accentColor={Colors.accent}
+            accessory={
+              <View style={styles.langPill}>
+                {LANGS.map((l) => (
+                  <TouchableOpacity key={l} onPress={() => switchLang(l)}
+                    style={[styles.langBtn, lang === l && styles.langBtnOn]} activeOpacity={0.7}>
+                    <Text style={[styles.langTxt, lang === l && styles.langTxtOn]}>{l}</Text>
+                  </TouchableOpacity>
+                ))}
+              </View>
+            }
+          />
+        )}
 
         {canControlRound && (
           <TouchableOpacity style={styles.hostNextBtn} onPress={() => handleNextRound()} disabled={busy} activeOpacity={0.85}>
@@ -1474,213 +1542,220 @@ export default function PartyScreen() {
                   />
                 )}
 
-                {/* Step 1: room-size mode cards — 2-8er/Big Party each set
-                    selectedRoomMode and advance to the category/arena
-                    picker below (step 2, handleCreate(arenaId) actually
-                    creates the room from there); both require login (see
-                    handleSelectRoomMode) — there used to be a 3rd, "duel"
-                    (2er), creatable without an account, removed as
-                    redundant with 2-8er. The two Couple sub-mode cards
-                    ("Erstes Kapitel"/"Tiefe Verbindung") below are each a
-                    straight navigation to couple.tsx (own ?coupleMode=
-                    param) — couple.tsx owns its whole room-creation flow
-                    independently, these are just two more cards alongside
-                    the room-size ones.
-                    2-column grid — flexRow(isRtl) on the grid container
-                    mirrors column order in RTL the same way every other
-                    multi-column row in this screen does (see modeGrid
-                    below). Each card gets its own dedicated entryModeCard*
-                    styles (distinct from step 2's shared modeCard* styles
-                    below) so restyling this step never touches the
-                    category picker. */}
-                <View style={[styles.modeGrid, flexRow(isRtl)]}>
-                  {PARTY_ROOM_MODES.map((m) => {
-                    const copy = t.party.roomModes[m.id];
-                    const hue = PartyModeColors[m.id];
-                    return (
-                      <TouchableOpacity
-                        key={m.id}
-                        onPress={() => handleSelectRoomMode(m)}
-                        activeOpacity={0.85}
-                        disabled={busy}
-                        style={styles.modeCardWrap}
-                      >
-                        <View style={[styles.entryModeCardShadow, { backgroundColor: hue.shadow }]}>
-                          <View style={[styles.entryModeCard, { backgroundColor: hue.fill }]}>
-                            <Text
-                              style={[styles.entryModeCardEmojiBg, isRtl ? { left: -10 } : { right: -10 }]}
-                              numberOfLines={1}
-                            >
-                              {m.icon}
-                            </Text>
-                            <View>
-                              <Text style={styles.entryModeCardEmoji}>{m.icon}</Text>
-                              <Text style={[styles.entryModeCardTitle, { color: hue.text }, isRtl && styles.rtl]} numberOfLines={1}>{copy.title}</Text>
-                              <Text style={[styles.entryModeCardSub, { color: hue.text }, isRtl && styles.rtl]} numberOfLines={2}>{copy.subtitle}</Text>
-                            </View>
-                            <View style={[styles.entryModeCardBadge, { alignSelf: isRtl ? "flex-end" : "flex-start" }]}>
-                              <Text style={[styles.entryModeCardBadgeTxt, { color: hue.text }]}>{copy.badge}</Text>
-                            </View>
+                {/* ════════════════════════════════════════════════
+                    Redesign (this pass) — was a flat 2-column grid of 7
+                    equal-weight cards (room-size ×2, Couple sub-modes ×2,
+                    Whosaidit/Impostor/Guessme ×3), which read as "7 games,
+                    pick one" instead of making the primary path obvious.
+                    Restructured into 4 sections per the brief:
+                      1. PRIMARY MODES — Crew, Couple (now ONE card,
+                         Erstes Kapitel/Tiefe Verbindung as an inline
+                         sub-choice, not two separate cards), Big Party —
+                         each full-width (primaryCardWrap, not the 47.5%
+                         modeCardWrap step 2's arena grid still uses).
+                      2. MORE WAYS TO PLAY — Whosaidit/Impostor/Guessme,
+                         demoted to small quiet tinted tiles (secondaryMode*
+                         styles) instead of full-saturated entryModeCard
+                         fills, under their own SectionHeaderLine.
+                      3. JOIN BY CODE — unchanged content/logic, just now
+                         sits after section 2 instead of interleaved with
+                         the old 7-card grid.
+                      4. DISCOVER — Zeitkapsel/Reisen, unchanged.
+                    Every onPress/handler/guard below is byte-for-byte the
+                    same call as before (handleSelectRoomMode(m),
+                    router.push to couple/whosaidit/impostor/guessme with
+                    the same params, handleJoin) — only layout/style
+                    changed. modeGrid/modeCardWrap/entryModeCard* themselves
+                    are untouched (step 2's arena picker still uses them
+                    unmodified) — this section uses new, additive styles
+                    instead (primaryCardWrap, coupleSubRow/Btn,
+                    secondaryModeRow/Tile). */}
+
+                {/* ── SECTION 1: PRIMARY MODES ── */}
+                {PARTY_ROOM_MODES.filter((m) => m.id === "group").map((m) => {
+                  const copy = t.party.roomModes[m.id];
+                  const hue = PartyModeColors[m.id];
+                  return (
+                    <TouchableOpacity
+                      key={m.id}
+                      onPress={() => handleSelectRoomMode(m)}
+                      activeOpacity={0.85}
+                      disabled={busy}
+                      style={styles.primaryCardWrap}
+                    >
+                      <View style={[styles.entryModeCardShadow, { backgroundColor: hue.shadow }]}>
+                        {/* Crew = the strongest visual presence in this
+                            section (brief: "Hauptkarte") — same card
+                            styles as Couple/Big Party below, just a taller
+                            minHeight so it reads as the hero of the three,
+                            not a 4th style variant to maintain. */}
+                        <View style={[styles.entryModeCard, styles.heroPrimaryCard, { backgroundColor: hue.fill }]}>
+                          <Text
+                            style={[styles.entryModeCardEmojiBg, isRtl ? { left: -10 } : { right: -10 }]}
+                            numberOfLines={1}
+                          >
+                            {m.icon}
+                          </Text>
+                          <View>
+                            <Text style={styles.entryModeCardEmoji}>{m.icon}</Text>
+                            <Text style={[styles.entryModeCardTitle, styles.primaryCardTitle, { color: hue.text }, isRtl && styles.rtl]} numberOfLines={1}>{copy.title}</Text>
+                            <Text style={[styles.entryModeCardSub, { color: hue.text }, isRtl && styles.rtl]} numberOfLines={2}>{copy.subtitle}</Text>
+                          </View>
+                          <View style={[styles.entryModeCardBadge, { alignSelf: isRtl ? "flex-end" : "flex-start" }]}>
+                            <Text style={[styles.entryModeCardBadgeTxt, { color: hue.text }]}>{copy.badge}</Text>
                           </View>
                         </View>
-                      </TouchableOpacity>
-                    );
-                  })}
+                      </View>
+                    </TouchableOpacity>
+                  );
+                })}
 
-                  {/* Couple mode — two sub-mode cards side by side in
-                      place of the old single "Zu zweit" card, each a
-                      straight navigation to app/(tabs)/play/couple.tsx with
-                      its own ?coupleMode= param (see lib/couple.ts's
-                      CoupleMode/coupleModeCreatePayload). Both use the
-                      shared half-width modeCardWrap (like group/big above)
-                      so the pair fills a row exactly the same way. */}
-                  <TouchableOpacity
-                    onPress={() => router.push({ pathname: "/(tabs)/play/couple", params: { coupleMode: "new" } })}
-                    activeOpacity={0.85}
-                    style={styles.modeCardWrap}
-                  >
-                    <View style={[styles.entryModeCardShadow, { backgroundColor: PartyModeColors.coupleNew.shadow }]}>
-                      <View style={[styles.entryModeCard, { backgroundColor: PartyModeColors.coupleNew.fill }]}>
-                        <Text
-                          style={[styles.entryModeCardEmojiBg, isRtl ? { left: -10 } : { right: -10 }]}
-                          numberOfLines={1}
+                {/* Couple — ONE card (brief: "eine gemeinsame Couple-
+                    Karte"), not two side-by-side mode cards anymore.
+                    Erstes Kapitel/Tiefe Verbindung become a subtle inline
+                    sub-choice (coupleSubRow) inside it — each pill still
+                    navigates to exactly the same
+                    app/(tabs)/play/couple.tsx route with the same
+                    ?coupleMode= param as before, nothing else about that
+                    navigation changed. Outer card has no onPress of its
+                    own (there's no single "Couple" destination — the two
+                    pills are the actual CTAs), and no badge pill (would be
+                    redundant with the two visible sub-choices — "keine
+                    redundanten Labels"). t.couple.cardTitle/cardSubtitle
+                    are the pre-existing generic "Zu zweit" copy — already
+                    reused verbatim inside couple.tsx's own header, so this
+                    isn't new copy, just no longer only used there. */}
+                <View style={styles.primaryCardWrap}>
+                  <View style={[styles.entryModeCardShadow, { backgroundColor: PartyModeColors.coupleNew.shadow }]}>
+                    <View style={[styles.entryModeCard, { backgroundColor: PartyModeColors.coupleNew.fill }]}>
+                      <Text
+                        style={[styles.entryModeCardEmojiBg, isRtl ? { left: -10 } : { right: -10 }]}
+                        numberOfLines={1}
+                      >
+                        {COUPLE_NEW_EMOJI}
+                      </Text>
+                      <View>
+                        <Text style={[styles.entryModeCardTitle, styles.primaryCardTitle, { color: PartyModeColors.coupleNew.text }, isRtl && styles.rtl]} numberOfLines={1}>{t.couple.cardTitle}</Text>
+                        <Text style={[styles.entryModeCardSub, { color: PartyModeColors.coupleNew.text }, isRtl && styles.rtl]} numberOfLines={2}>{t.couple.cardSubtitle}</Text>
+                      </View>
+                      <View style={[styles.coupleSubRow, flexRow(isRtl)]}>
+                        <TouchableOpacity
+                          onPress={() => router.push({ pathname: "/(tabs)/play/couple", params: { coupleMode: "new" } })}
+                          activeOpacity={0.85}
+                          style={[styles.coupleSubBtn, { backgroundColor: PartyModeColors.coupleNew.fill + "40", borderColor: PartyModeColors.coupleNew.text + "55" }]}
                         >
-                          {COUPLE_NEW_EMOJI}
-                        </Text>
-                        <View>
-                          <Text style={[styles.entryModeCardTitle, { color: PartyModeColors.coupleNew.text }, isRtl && styles.rtl]} numberOfLines={1}>{t.couple.newModeCardTitle}</Text>
-                          <Text style={[styles.entryModeCardSub, { color: PartyModeColors.coupleNew.text }, isRtl && styles.rtl]} numberOfLines={2}>{t.couple.newModeCardSubtitle}</Text>
-                        </View>
-                        <View style={[styles.entryModeCardBadge, { alignSelf: isRtl ? "flex-end" : "flex-start" }]}>
-                          <Text style={[styles.entryModeCardBadgeTxt, { color: PartyModeColors.coupleNew.text }]}>{t.couple.newModeBadgeLabel}</Text>
-                        </View>
+                          <Text style={[styles.coupleSubBtnTxt, { color: PartyModeColors.coupleNew.text }]} numberOfLines={1}>
+                            {COUPLE_NEW_EMOJI} {t.couple.newModeLabel}
+                          </Text>
+                        </TouchableOpacity>
+                        <TouchableOpacity
+                          onPress={() => router.push({ pathname: "/(tabs)/play/couple", params: { coupleMode: "deep" } })}
+                          activeOpacity={0.85}
+                          style={[styles.coupleSubBtn, { backgroundColor: PartyModeColors.coupleDeep.fill + "40", borderColor: PartyModeColors.coupleNew.text + "55" }]}
+                        >
+                          <Text style={[styles.coupleSubBtnTxt, { color: PartyModeColors.coupleNew.text }]} numberOfLines={1}>
+                            {COUPLE_DEEP_EMOJI} {t.couple.deepModeLabel}
+                          </Text>
+                        </TouchableOpacity>
                       </View>
                     </View>
-                  </TouchableOpacity>
+                  </View>
+                </View>
 
-                  <TouchableOpacity
-                    onPress={() => router.push({ pathname: "/(tabs)/play/couple", params: { coupleMode: "deep" } })}
-                    activeOpacity={0.85}
-                    style={styles.modeCardWrap}
-                  >
-                    <View style={[styles.entryModeCardShadow, { backgroundColor: PartyModeColors.coupleDeep.shadow }]}>
-                      <View style={[styles.entryModeCard, { backgroundColor: PartyModeColors.coupleDeep.fill }]}>
-                        <Text
-                          style={[styles.entryModeCardEmojiBg, isRtl ? { left: -10 } : { right: -10 }]}
-                          numberOfLines={1}
-                        >
-                          {COUPLE_DEEP_EMOJI}
-                        </Text>
-                        <View>
-                          <Text style={[styles.entryModeCardTitle, { color: PartyModeColors.coupleDeep.text }, isRtl && styles.rtl]} numberOfLines={1}>{t.couple.deepModeCardTitle}</Text>
-                          <Text style={[styles.entryModeCardSub, { color: PartyModeColors.coupleDeep.text }, isRtl && styles.rtl]} numberOfLines={2}>{t.couple.deepModeCardSubtitle}</Text>
-                        </View>
-                        <View style={[styles.entryModeCardBadge, { alignSelf: isRtl ? "flex-end" : "flex-start" }]}>
-                          <Text style={[styles.entryModeCardBadgeTxt, { color: PartyModeColors.coupleDeep.text }]}>{t.couple.deepModeBadgeLabel}</Text>
+                {PARTY_ROOM_MODES.filter((m) => m.id === "big").map((m) => {
+                  const copy = t.party.roomModes[m.id];
+                  const hue = PartyModeColors[m.id];
+                  return (
+                    <TouchableOpacity
+                      key={m.id}
+                      onPress={() => handleSelectRoomMode(m)}
+                      activeOpacity={0.85}
+                      disabled={busy}
+                      style={styles.primaryCardWrap}
+                    >
+                      <View style={[styles.entryModeCardShadow, { backgroundColor: hue.shadow }]}>
+                        <View style={[styles.entryModeCard, { backgroundColor: hue.fill }]}>
+                          <Text
+                            style={[styles.entryModeCardEmojiBg, isRtl ? { left: -10 } : { right: -10 }]}
+                            numberOfLines={1}
+                          >
+                            {m.icon}
+                          </Text>
+                          <View>
+                            <Text style={styles.entryModeCardEmoji}>{m.icon}</Text>
+                            <Text style={[styles.entryModeCardTitle, styles.primaryCardTitle, { color: hue.text }, isRtl && styles.rtl]} numberOfLines={1}>{copy.title}</Text>
+                            <Text style={[styles.entryModeCardSub, { color: hue.text }, isRtl && styles.rtl]} numberOfLines={2}>{copy.subtitle}</Text>
+                          </View>
+                          <View style={[styles.entryModeCardBadge, { alignSelf: isRtl ? "flex-end" : "flex-start" }]}>
+                            <Text style={[styles.entryModeCardBadgeTxt, { color: hue.text }]}>{copy.badge}</Text>
+                          </View>
                         </View>
                       </View>
-                    </View>
-                  </TouchableOpacity>
+                    </TouchableOpacity>
+                  );
+                })}
 
-                  {/* "Wer hat das gesagt?" — 5th card, same
-                      straight-navigation pattern as Couple just above
-                      (t.whosaidit.cardTitle already carries its own leading
-                      emoji, same reasoning as Couple's cardTitle). */}
+                {/* ── SECTION 2: MORE WAYS TO PLAY — Whosaidit/Impostor/
+                    Guessme, deliberately small and quiet (secondaryMode*
+                    styles: neutral surface background, colored border/
+                    text as an accent only, no full saturated fill, no
+                    badge pill, no subtitle) so they read as clearly
+                    secondary to Section 1 above, per "Party/Game-Farben
+                    nur als Akzent, nicht als komplette laute Flächen". ── */}
+                <View style={styles.moreWaysHeader}>
+                  <SectionHeaderLine emoji="🎲" label={t.party.moreWaysToPlayTitle} isRtl={isRtl} />
+                </View>
+                <View style={[styles.secondaryModeRow, flexRow(isRtl)]}>
                   <TouchableOpacity
                     onPress={() => router.push("/(tabs)/play/whosaidit")}
                     activeOpacity={0.85}
-                    style={styles.modeCardWrap}
+                    style={[styles.secondaryModeTile, { borderColor: PartyModeColors.whosaidit.fill + "55" }]}
                   >
-                    <View style={[styles.entryModeCardShadow, { backgroundColor: PartyModeColors.whosaidit.shadow }]}>
-                      <View style={[styles.entryModeCard, { backgroundColor: PartyModeColors.whosaidit.fill }]}>
-                        <Text
-                          style={[styles.entryModeCardEmojiBg, isRtl ? { left: -10 } : { right: -10 }]}
-                          numberOfLines={1}
-                        >
-                          {WHOSAIDIT_EMOJI}
-                        </Text>
-                        <View>
-                          <Text style={[styles.entryModeCardTitle, { color: PartyModeColors.whosaidit.text }, isRtl && styles.rtl]} numberOfLines={1}>{t.whosaidit.cardTitle}</Text>
-                          <Text style={[styles.entryModeCardSub, { color: PartyModeColors.whosaidit.text }, isRtl && styles.rtl]} numberOfLines={2}>{t.whosaidit.cardSubtitle}</Text>
-                        </View>
-                        <View style={[styles.entryModeCardBadge, { alignSelf: isRtl ? "flex-end" : "flex-start" }]}>
-                          <Text style={[styles.entryModeCardBadgeTxt, { color: PartyModeColors.whosaidit.text }]}>{t.whosaidit.badgeLabel}</Text>
-                        </View>
-                      </View>
-                    </View>
+                    <Text style={styles.secondaryModeEmoji}>{WHOSAIDIT_EMOJI}</Text>
+                    <Text style={[styles.secondaryModeTxt, { color: PartyModeColors.whosaidit.fill }]} numberOfLines={1}>
+                      {t.whosaidit.entryTitle}
+                    </Text>
                   </TouchableOpacity>
-
-                  {/* "Der Hochstapler" — 6th card, same straight-navigation
-                      pattern as Couple/whosaidit above (t.impostor.cardTitle
-                      already carries its own leading emoji, same reasoning). */}
                   <TouchableOpacity
                     onPress={() => router.push("/(tabs)/play/impostor")}
                     activeOpacity={0.85}
-                    style={styles.modeCardWrap}
+                    style={[styles.secondaryModeTile, { borderColor: PartyModeColors.impostor.fill + "55" }]}
                   >
-                    <View style={[styles.entryModeCardShadow, { backgroundColor: PartyModeColors.impostor.shadow }]}>
-                      <View style={[styles.entryModeCard, { backgroundColor: PartyModeColors.impostor.fill }]}>
-                        <Text
-                          style={[styles.entryModeCardEmojiBg, isRtl ? { left: -10 } : { right: -10 }]}
-                          numberOfLines={1}
-                        >
-                          {IMPOSTOR_EMOJI}
-                        </Text>
-                        <View>
-                          <Text style={[styles.entryModeCardTitle, { color: PartyModeColors.impostor.text }, isRtl && styles.rtl]} numberOfLines={1}>{t.impostor.cardTitle}</Text>
-                          <Text style={[styles.entryModeCardSub, { color: PartyModeColors.impostor.text }, isRtl && styles.rtl]} numberOfLines={2}>{t.impostor.cardSubtitle}</Text>
-                        </View>
-                        <View style={[styles.entryModeCardBadge, { alignSelf: isRtl ? "flex-end" : "flex-start" }]}>
-                          <Text style={[styles.entryModeCardBadgeTxt, { color: PartyModeColors.impostor.text }]}>{t.impostor.badgeLabel}</Text>
-                        </View>
-                      </View>
-                    </View>
+                    <Text style={styles.secondaryModeEmoji}>{IMPOSTOR_EMOJI}</Text>
+                    <Text style={[styles.secondaryModeTxt, { color: PartyModeColors.impostor.fill }]} numberOfLines={1}>
+                      {t.impostor.entryTitle}
+                    </Text>
                   </TouchableOpacity>
-
-                  {/* "Errate meine Antwort" — 7th card, same straight-
-                      navigation pattern as whosaidit/impostor above
-                      (t.guessme.cardTitle already carries its own leading
-                      emoji, same reasoning). */}
                   <TouchableOpacity
                     onPress={() => router.push("/(tabs)/play/guessme")}
                     activeOpacity={0.85}
-                    style={styles.modeCardWrap}
+                    style={[styles.secondaryModeTile, { borderColor: PartyModeColors.guessme.fill + "55" }]}
                   >
-                    <View style={[styles.entryModeCardShadow, { backgroundColor: PartyModeColors.guessme.shadow }]}>
-                      <View style={[styles.entryModeCard, { backgroundColor: PartyModeColors.guessme.fill }]}>
-                        <Text
-                          style={[styles.entryModeCardEmojiBg, isRtl ? { left: -10 } : { right: -10 }]}
-                          numberOfLines={1}
-                        >
-                          {GUESSME_EMOJI}
-                        </Text>
-                        <View>
-                          <Text style={[styles.entryModeCardTitle, { color: PartyModeColors.guessme.text }, isRtl && styles.rtl]} numberOfLines={1}>{t.guessme.cardTitle}</Text>
-                          <Text style={[styles.entryModeCardSub, { color: PartyModeColors.guessme.text }, isRtl && styles.rtl]} numberOfLines={2}>{t.guessme.cardSubtitle}</Text>
-                        </View>
-                        <View style={[styles.entryModeCardBadge, { alignSelf: isRtl ? "flex-end" : "flex-start" }]}>
-                          <Text style={[styles.entryModeCardBadgeTxt, { color: PartyModeColors.guessme.text }]}>{t.guessme.badgeLabel}</Text>
-                        </View>
-                      </View>
-                    </View>
+                    <Text style={styles.secondaryModeEmoji}>{GUESSME_EMOJI}</Text>
+                    <Text style={[styles.secondaryModeTxt, { color: PartyModeColors.guessme.fill }]} numberOfLines={1}>
+                      {t.guessme.entryTitle}
+                    </Text>
                   </TouchableOpacity>
                 </View>
 
-                {/* Divider */}
+                {/* ── SECTION 3: JOIN BY CODE — unchanged content/logic,
+                    still easy to find (own divider + dashed card), just no
+                    longer interleaved with the mode cards above. ── */}
                 <View style={[styles.dividerRow, flexRow(isRtl)]}>
                   <View style={styles.dividerLine} />
                   <Text style={styles.dividerTxt}>{t.party.orJoin}</Text>
                   <View style={styles.dividerLine} />
                 </View>
 
-                {/* Join by code — dashed-border card, separated from the
-                    mode grid above by the divider. Nickname field for this
-                    (if logged out) lives above the mode grid. */}
                 <View style={styles.inviteCard}>
                   <Text style={[styles.inviteLabel, isRtl && styles.rtl]}>{t.party.inviteLabel}</Text>
                   <View style={[styles.joinRow, flexRow(isRtl)]}>
                     <TextInput
-                      style={[styles.codeInput, isRtl && styles.rtl]}
+                      // P1.10 — a join code is always LTR/uppercase-alnum
+                      // regardless of app language; flipping writingDirection
+                      // to rtl here (as isRtl && styles.rtl did) reverses
+                      // caret/insertion order as the player types.
+                      style={styles.codeInput}
                       placeholder={t.party.codePlaceholder}
                       placeholderTextColor={Colors.muted}
                       value={joinInput}
@@ -1702,17 +1777,9 @@ export default function PartyScreen() {
                   </View>
                 </View>
 
-                {/* ── Solo-Abenteuer: Zeitkapsel / Reisen — moved here from
-                    the Heute screen (were its "Mehr entdecken" section,
-                    same label/tiles, just relocated). Below everything
-                    else in step 1 (mode grid + join card), separated by a
-                    thin plain divider since it's an unrelated, secondary
-                    section rather than another alternative to "join by
-                    code" above it (which is why this isn't the same
-                    dividerRow/"oder" treatment). TimeCapsuleCard/
-                    JourneyCard are fully self-contained tiles — gradient,
-                    border, flourish emoji, own modals — reused exactly as
-                    on Heute, nothing about them changed. */}
+                {/* ── SECTION 4: DISCOVER — Zeitkapsel/Reisen, unchanged
+                    (still the same TimeCapsuleCard/JourneyCard tiles,
+                    same discoverSectionTitle label). ── */}
                 <View style={[styles.dividerLine, styles.soloDivider]} />
                 <View style={styles.soloSection}>
                   <SectionHeaderLine emoji="🧭" label={t.home.discoverSectionTitle} isRtl={isRtl} />
@@ -1921,17 +1988,6 @@ export default function PartyScreen() {
 
           {phase === "answering" && (
             <View>
-              {/* Timer — local pacing only, not synced across players */}
-              <View style={[styles.timerRow, flexRow(isRtl)]}>
-                <View style={[styles.timerTrack, isRtl && { transform: [{ scaleX: -1 }] }]}>
-                  <Animated.View style={[styles.timerFill, {
-                    width: progressAnim.interpolate({ inputRange: [0, 1], outputRange: ["0%", "100%"] }),
-                    backgroundColor: timerColor,
-                  }]} />
-                </View>
-                <Text style={[styles.timerNum, { color: timerColor }]}>{timeLeft}s</Text>
-              </View>
-
               <View style={styles.inputWrap}>
                 <TextInput
                   style={[styles.input, isRtl && styles.rtl]}
@@ -1959,8 +2015,6 @@ export default function PartyScreen() {
           ════════════════════════════════════════════════ */}
           {phase === "voting" && (
             <View>
-              <Text style={[styles.sectionLabel, isRtl && styles.rtl]}>{t.common.voteForBest}</Text>
-
               {votingOrderAnswers.filter((a) => !hiddenAnswerIds.has(a.id)).map((a, idx) => {
                 const isOwn   = a.user_id === currentUser?.id || a.id === myAnswerId.current;
                 const isVoted = votedAnswerId === a.id;
@@ -2023,10 +2077,6 @@ export default function PartyScreen() {
           ════════════════════════════════════════════════ */}
           {phase === "scoreboard" && (
             <View>
-              <Text style={[styles.sectionLabel, isRtl && styles.rtl]}>
-                {room?.phase === "ended" ? t.party.gameOverTitle : t.party.scoreboard}
-              </Text>
-
               {/* ── Ranking reveal: losers, last place first ────── */}
               {revealStage === "ranking" && (
                 <View style={{ marginBottom: Spacing.lg, gap: Spacing.sm }}>
@@ -2241,14 +2291,20 @@ export default function PartyScreen() {
                     const isYou = p.user_id === currentUser?.id;
                     const name = p.username ?? p.guest_name ?? (p.user_id === null ? t.party.deletedUserLabel : "?");
                     return (
-                      <View key={p.id} style={[styles.scoreRow, isYou && styles.scoreRowYou, i === 0 && styles.scoreRowFirst]}>
+                      <View key={p.id} style={[styles.scoreRow, flexRow(isRtl), isYou && styles.scoreRowYou, i === 0 && styles.scoreRowFirst]}>
                         {i === 0 && <View style={styles.scoreRowGlow} />}
                         <Text style={styles.scoreMedal}>{medal}</Text>
                         <Avatar uri={p.avatar_url} label={name} size={30} />
                         <View style={styles.scoreBody}>
                           <View style={[styles.scoreNameRow, flexRow(isRtl)]}>
                             {p.user_id && !isYou ? (
-                              <TouchableOpacity onPress={() => router.push(`/player/${p.user_id}`)} activeOpacity={0.7}>
+                              <TouchableOpacity
+                                onPress={() => {
+                                  void trackEvent("profile_opened", { viewed_user_id: p.user_id, source: "party_scoreboard" });
+                                  router.push(`/player/${p.user_id}`);
+                                }}
+                                activeOpacity={0.7}
+                              >
                                 <Text style={[styles.scoreName, styles.scoreNameLink]}>{name}</Text>
                               </TouchableOpacity>
                             ) : (
@@ -2424,13 +2480,15 @@ const styles = StyleSheet.create({
   topBar:   { flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginBottom: Spacing.md },
   wordmark: { fontSize: 18, fontWeight: "800", color: Colors.text, letterSpacing: -0.3, flex: 1 },
   topRight: { flexDirection: "row", alignItems: "center", gap: Spacing.sm },
+  feedTopBtn: {
+    width: 32, height: 32, borderRadius: 16, backgroundColor: Colors.surface,
+    borderWidth: 1, borderColor: Colors.border, alignItems: "center", justifyContent: "center",
+  },
   langPill: { flexDirection: "row", backgroundColor: Colors.surface, borderRadius: BorderRadius.full, borderWidth: 1, borderColor: Colors.border, padding: 3, gap: 2 },
   langBtn:  { paddingHorizontal: 10, paddingVertical: 4, borderRadius: BorderRadius.full },
   langBtnOn:{ backgroundColor: Colors.accent },
   langTxt:  { ...Typography.label, color: Colors.muted, fontWeight: "700" },
   langTxtOn:{ color: "#fff" },
-  leaveBtn: { backgroundColor: Colors.surface, borderRadius: BorderRadius.full, width: 32, height: 32, justifyContent: "center", alignItems: "center", borderWidth: 1, borderColor: Colors.border },
-  leaveTxt: { ...Typography.label, color: Colors.muted, fontWeight: "700" },
 
   hostNextBtn: { alignSelf: "flex-end", flexDirection: "row", alignItems: "center", gap: 6, backgroundColor: Colors.accentDim, borderWidth: 1, borderColor: Colors.accent + "55", borderRadius: BorderRadius.full, paddingHorizontal: 14, paddingVertical: 8, marginBottom: Spacing.md },
   hostNextBtnTxt: { ...Typography.caption, fontWeight: "700", color: Colors.accent },
@@ -2484,6 +2542,49 @@ const styles = StyleSheet.create({
   entryModeCardSub:     { ...Typography.caption, opacity: 0.85, marginTop: 2 },
   entryModeCardBadge:   { backgroundColor: "rgba(0,0,0,0.15)", borderRadius: BorderRadius.full, paddingHorizontal: Spacing.sm, paddingVertical: 3, marginTop: Spacing.xs },
   entryModeCardBadgeTxt: { ...Typography.label, fontWeight: "800" },
+
+  // ── Redesign (this pass) — SECTION 1: PRIMARY MODES. Full-width
+  // instead of modeCardWrap's 47.5% (step 2's arena grid keeps using
+  // modeCardWrap unmodified) — Crew/Couple/Big Party each get a whole
+  // row, reading as "own big card" per the brief rather than one of a
+  // pair. Reuses entryModeCardShadow/entryModeCard for the actual card
+  // chrome (same hard-bottom-shadow treatment), just not width-capped.
+  primaryCardWrap:  { width: "100%", marginBottom: Spacing.sm },
+  // Crew only — same entryModeCard base, slightly taller so it reads as
+  // the "stärkste visuelle Präsenz" of the three without needing a
+  // separate card style to maintain.
+  heroPrimaryCard:  { minHeight: 180 },
+  // Slightly larger than the shared entryModeCardTitle (h3) now that
+  // these cards are full-width and have the room for it.
+  primaryCardTitle: { fontSize: 19, fontWeight: "800" },
+
+  // Couple's two sub-modes, now pills inside the one unified card instead
+  // of two separate cards — quieter than a full entryModeCard fill (per
+  // "Farben nur als Akzent"), each still tinted with its own
+  // PartyModeColors hue (coupleNew/coupleDeep) so the two choices stay
+  // visually distinct from each other.
+  coupleSubRow: { gap: Spacing.sm, marginTop: Spacing.sm },
+  coupleSubBtn: { flex: 1, borderRadius: BorderRadius.full, borderWidth: 1, paddingVertical: 9, alignItems: "center", justifyContent: "center" },
+  coupleSubBtnTxt: { ...Typography.caption, fontWeight: "700" },
+
+  // ── SECTION 2: MORE WAYS TO PLAY — small, quiet tiles (neutral
+  // surface fill, colored border/text as an accent only — never a full
+  // saturated hue fill like Section 1's cards) so Whosaidit/Impostor/
+  // Guessme read as clearly secondary. No subtitle, no badge — title only
+  // ("keine redundanten Labels" at this compact scale).
+  moreWaysHeader: { marginTop: Spacing.sm },
+  secondaryModeRow: { gap: Spacing.sm, marginBottom: Spacing.lg },
+  secondaryModeTile: {
+    flex: 1,
+    backgroundColor: Colors.surface,
+    borderRadius: BorderRadius.lg,
+    borderWidth: 1,
+    paddingVertical: Spacing.sm,
+    alignItems: "center",
+    gap: 4,
+  },
+  secondaryModeEmoji: { fontSize: 20 },
+  secondaryModeTxt: { ...Typography.label, fontWeight: "700", textAlign: "center" },
 
   dividerRow:  { flexDirection: "row", alignItems: "center", gap: Spacing.sm, marginBottom: Spacing.lg },
   dividerLine: { flex: 1, height: 1, backgroundColor: Colors.border },
@@ -2546,7 +2647,7 @@ const styles = StyleSheet.create({
   playerChipYou:  { borderColor: Colors.accent, backgroundColor: Colors.accentDim },
   playerName:     { ...Typography.body, color: Colors.text, fontWeight: "600" },
   hostBadge:      { fontSize: 14 },
-  startBtn:       { backgroundColor: Colors.accent, borderRadius: BorderRadius.lg, paddingVertical: 16, alignItems: "center", marginBottom: Spacing.sm, shadowColor: Colors.accent, shadowOffset: { width: 0, height: 8 }, shadowOpacity: 0.4, shadowRadius: 16, elevation: 8 },
+  startBtn:       { backgroundColor: Colors.accent, borderRadius: BorderRadius.lg, paddingVertical: 16, alignItems: "center", marginBottom: Spacing.sm, ...Shadow.md },
   startBtnTxt:    { ...Typography.button, color: "#fff", fontSize: 17 },
   hint:           { ...Typography.caption, color: Colors.muted, textAlign: "center" },
 
@@ -2568,15 +2669,10 @@ const styles = StyleSheet.create({
   qLabel:       { ...Typography.label, color: Colors.accent, textTransform: "uppercase", letterSpacing: 1.5, marginBottom: Spacing.sm, marginTop: 2 },
   qText:        { fontSize: 20, fontWeight: "700", color: Colors.text, lineHeight: 28 },
 
-  timerRow:   { flexDirection: "row", alignItems: "center", gap: Spacing.sm, marginBottom: Spacing.md },
-  timerTrack: { flex: 1, height: 10, backgroundColor: Colors.border, borderRadius: BorderRadius.full, overflow: "hidden" },
-  timerFill:  { height: "100%", borderRadius: BorderRadius.full },
-  timerNum:   { fontSize: 16, fontWeight: "900", minWidth: 36, textAlign: "right" },
-
-  inputWrap:    { backgroundColor: Colors.surface, borderRadius: BorderRadius.lg, borderWidth: 1, borderColor: Colors.border, padding: Spacing.md, marginBottom: Spacing.sm },
+  inputWrap:    { backgroundColor: Colors.surface, borderRadius: BorderRadius.lg, borderWidth: 1.5, borderColor: Colors.accent + "40", padding: Spacing.md, marginBottom: Spacing.sm },
   input:        { ...Typography.body, color: Colors.text, minHeight: 80, textAlignVertical: "top" },
   charCount:    { ...Typography.caption, color: Colors.muted, textAlign: "right", marginTop: 6 },
-  submitBtn:    { backgroundColor: Colors.accent, borderRadius: BorderRadius.lg, paddingVertical: 15, alignItems: "center", marginBottom: Spacing.lg, shadowColor: Colors.accent, shadowOffset: { width: 0, height: 6 }, shadowOpacity: 0.35, shadowRadius: 14, elevation: 6 },
+  submitBtn:    { backgroundColor: Colors.accent, borderRadius: BorderRadius.lg, paddingVertical: 15, alignItems: "center", marginBottom: Spacing.lg, ...Shadow.md },
   submitBtnOff: { opacity: 0.35, shadowOpacity: 0 },
   submitTxt:    { ...Typography.button, color: "#fff", fontSize: 16 },
 
@@ -2693,7 +2789,7 @@ const styles = StyleSheet.create({
   scoreFill:     { height: "100%", borderRadius: BorderRadius.full },
   scorePoints:   { ...Typography.caption, fontWeight: "700", minWidth: 50, textAlign: "right" },
   scoreActions:  { marginTop: Spacing.xl, borderTopWidth: 1, borderTopColor: Colors.border, paddingTop: Spacing.lg, gap: Spacing.sm },
-  newRoundBtn:   { backgroundColor: Colors.accent, borderRadius: BorderRadius.lg, paddingVertical: 16, alignItems: "center", shadowColor: Colors.accent, shadowOffset: { width: 0, height: 8 }, shadowOpacity: 0.4, shadowRadius: 16, elevation: 8 },
+  newRoundBtn:   { backgroundColor: Colors.accent, borderRadius: BorderRadius.lg, paddingVertical: 16, alignItems: "center", ...Shadow.md },
   newRoundTxt:   { ...Typography.button, color: "#fff", fontSize: 17 },
   leaveRoomBtn:  { backgroundColor: Colors.surface, borderRadius: BorderRadius.lg, paddingVertical: 14, alignItems: "center", borderWidth: 1, borderColor: Colors.border },
   leaveRoomTxt:  { ...Typography.button, color: Colors.muted },

@@ -149,6 +149,12 @@ export function ReactionBar({ answerId, isRtl, isOwn }: ReactionBarProps) {
             style={[styles.pill, isReacted && styles.pillOn]}
             onPress={() => handleTap(emoji)}
             activeOpacity={0.7}
+            // P1.10 — pills are ~26-28px tall with only a 6px gap between
+            // them; a larger hitSlop would make adjacent pills' hit zones
+            // overlap, so this only closes the vertical shortfall and adds
+            // just enough horizontally that neighboring zones meet without
+            // overlapping (gap:6 below, hitSlop 3+3).
+            hitSlop={{ top: 6, bottom: 6, left: 3, right: 3 }}
           >
             <Animated.Text style={[styles.emoji, { transform: [{ scale: scaleAnims[emoji] }] }]}>
               {emoji}

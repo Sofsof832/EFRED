@@ -68,6 +68,27 @@
 --    explicitly below, same as security_fix_xp_votes.sql dropped the
 --    award_xp(uuid, integer) it replaced.
 --
+-- 3. C-2 from the Avatar/Companion audit (2026-09-19): 'answer' had
+--    exactly the same class of gap the 'vote' fix above already closed —
+--    it took no answer identifier and credited +10 XP unconditionally,
+--    independent of whether the corresponding `answers` row was ever
+--    actually persisted. app/(tabs)/index.tsx's syncXPToBackend and
+--    syncAnswerToBackend fired as two independent, unawaited calls; if
+--    the answers insert failed (network/server error — already handled
+--    and alerted client-side), award_xp_event('answer') still ran and
+--    still paid out, since it never checked for a matching row. Same fix
+--    shape as 'vote': p_answer_id is now required for 'answer' too and
+--    must match a real public.answers row owned by this caller. Client
+--    ordering change (app/(tabs)/index.tsx): syncXPToBackend is no longer
+--    called independently — it's now invoked from inside
+--    syncAnswerToBackend, only after the answers insert has actually
+--    succeeded and returned a real row id, and that id is what's passed
+--    as p_answer_id. As with 'vote', this ordering is a courtesy that
+--    avoids a pointless round trip, not what makes this safe — the
+--    server-side existence check below is what actually closes the gap;
+--    a client that skipped the ordering and called award_xp_event('answer')
+--    with a fabricated or missing id is rejected regardless.
+--
 -- Run this in the Supabase dashboard's SQL editor. Idempotent.
 
 drop function if exists public.award_xp_event(text);
@@ -105,6 +126,16 @@ begin
     end;
     p_xp := round(100 * combo_multiplier);
   elsif event_type = 'answer' then
+    -- Same shape as the 'vote' check below: a real, persisted answers
+    -- row — owned by this exact caller — must already exist. Closes the
+    -- gap where 'answer' XP could be claimed with no answer ever saved
+    -- (see header comment, item 3).
+    if p_answer_id is null or not exists (
+      select 1 from public.answers
+      where id = p_answer_id and user_id = p_user_id
+    ) then
+      raise exception 'No matching persisted answer found for this user';
+    end if;
     p_xp := 10;
   elsif event_type = 'vote' then
     -- The one new check this file adds: a real vote row, cast by this
@@ -158,3 +189,9 @@ grant execute on function public.award_xp_event(text, uuid) to authenticated;
 -- 4. A 'win' call after 2-3 consecutive round wins should still apply the
 --    1.5x/2x multiplier and update win_streak (confirms combo logic
 --    survived the consolidation).
+-- 5. Calling award_xp_event('answer') with no p_answer_id, or a
+--    p_answer_id that doesn't exist or belongs to a different user,
+--    should raise 'No matching persisted answer found for this user' —
+--    not silently award XP.
+-- 6. A real answer (a public.answers row owned by the caller) should
+--    still award 10 XP and log to xp_events.

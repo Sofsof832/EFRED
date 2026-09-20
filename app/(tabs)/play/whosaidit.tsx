@@ -49,13 +49,26 @@ import type { Enums } from "../../../lib/database.types";
 import { translations, LANGS, type Lang } from "../../../lib/i18n";
 import { flexRow } from "../../../lib/rtl";
 import { Avatar } from "../../../components/Avatar";
+import { GameHUD } from "../../../components/GameHUD";
 import { QuestionAttribution } from "../../../components/QuestionAttribution";
 import { ARENAS } from "../../../lib/arenas";
-import { showAlert } from "../../../lib/alert";
+import { showAlert, confirmAlert } from "../../../lib/alert";
 
 type Phase = "entry" | "lobby" | "answering" | "guessing" | "reveal" | "ended";
 type Style = "funny" | "honest" | "brave" | "empathy";
 
+// P1.7 — deliberately NOT reconciled to PartyModeColors.whosaidit (=
+// Colors.teal, "#3DD9C0"), unlike impostor.tsx/guessme.tsx's equivalent
+// constants. PartyModeColors.whosaidit.text is TextOnTeal (dark), because
+// Colors.teal is a light fill — but every gradient button in this file
+// (submitBtnTxt, langTxtOn, joinBtnTxt, codeCard*) assumes white text
+// across BOTH stops of a two-stop gradient. Colors.teal is too light for
+// white text at the gradient's start; TextOnTeal is too dark to read
+// against the gradient's own dark stop at the end — there's no single
+// text color that reads well at both ends, so repointing the fill here
+// would regress contrast on every primary button in this file. Fixing
+// that properly means redesigning this file's button treatment, which is
+// out of scope for a token-reconciliation pass — left as its own color.
 const WHOSAIDIT_COLOR = "#5DCAA5";
 const ANSWER_TIME = 45;
 const MIN_PLAYERS = 3;
@@ -429,6 +442,23 @@ export default function WhoSaidItScreen() {
     setSubmitted(false);
   };
 
+  // P1.10 — see party.tsx's identical handleExitPress comment.
+  const handleExitPress = () => {
+    const currentRoom = useRoomStore.getState().room;
+    if (isHost && currentRoom) {
+      confirmAlert({
+        title: t.common.endRoomConfirmTitle,
+        message: t.common.endRoomConfirmMsg,
+        confirmLabel: t.common.endRoomConfirmYes,
+        cancelLabel: t.common.endRoomConfirmCancel,
+        destructive: true,
+        onConfirm: handleLeave,
+      });
+      return;
+    }
+    handleLeave();
+  };
+
   const handleStartGame = async () => {
     if (!room || busy || participants.length < MIN_PLAYERS) return;
     setBusy(true);
@@ -661,6 +691,23 @@ export default function WhoSaidItScreen() {
     [participants]
   );
 
+  // ── GameHUD props — pure display mapping over already-existing state,
+  // computed here once instead of duplicated across the phase branches
+  // below. See components/GameHUD.tsx: never feed it anything this
+  // viewer isn't already safe to see.
+  const hudPhaseLabel =
+    phase === "guessing" ? t.whosaidit.guessingTitle :
+    phase === "reveal"   ? t.whosaidit.revealTitle :
+    undefined;
+  const hudRoundLabel =
+    phase === "answering" && room ? t.whosaidit.roundLabel(room.round_number, room.total_rounds) : undefined;
+  const hudRoundCompact =
+    phase === "answering" && room ? `${room.round_number}/${room.total_rounds}` : undefined;
+  const hudTimerSeconds = phase === "answering" && !submitted ? timeLeft : undefined;
+  const hudPlayersLabel = phase === "lobby" ? `${participants.length}/${MAX_PLAYERS}` : undefined;
+  const hudStatusLabel =
+    phase === "guessing" && !guessesSubmitted ? t.whosaidit.progressLabel(assignedCount, guessableIds.length) : undefined;
+
   return (
     <KeyboardAvoidingView style={styles.root} behavior={Platform.OS === "ios" ? "padding" : "height"}>
       <ScrollView
@@ -668,12 +715,20 @@ export default function WhoSaidItScreen() {
         showsVerticalScrollIndicator={false}
         keyboardShouldPersistTaps="handled"
       >
-        {/* ── Top bar ─────────────────────────────────────── */}
-        <View style={[styles.topBar, flexRow(isRtl)]}>
-          <Text style={styles.wordmark} numberOfLines={1}>
-            {phase === "entry" || !room ? t.whosaidit.entryTitle : `${t.whosaidit.entryTitle}  ·  ${room.code}`}
-          </Text>
-          <View style={styles.topRight}>
+        {/* ── HUD ─────────────────────────────────────────── */}
+        <GameHUD
+          isRtl={isRtl}
+          modeTitle={t.whosaidit.entryTitle}
+          roomCode={phase !== "entry" && room ? room.code : undefined}
+          phaseLabel={hudPhaseLabel}
+          roundLabel={hudRoundLabel}
+          roundCompact={hudRoundCompact}
+          timerSeconds={hudTimerSeconds}
+          playersLabel={hudPlayersLabel}
+          statusLabel={hudStatusLabel}
+          onExit={phase !== "entry" ? handleExitPress : undefined}
+          accentColor={WHOSAIDIT_COLOR}
+          accessory={
             <View style={styles.langPill}>
               {LANGS.map((l) => (
                 <TouchableOpacity key={l} onPress={() => switchLang(l)}
@@ -682,13 +737,8 @@ export default function WhoSaidItScreen() {
                 </TouchableOpacity>
               ))}
             </View>
-            {phase !== "entry" && (
-              <TouchableOpacity onPress={handleLeave} style={styles.leaveBtn}>
-                <Text style={styles.leaveTxt}>✕</Text>
-              </TouchableOpacity>
-            )}
-          </View>
-        </View>
+          }
+        />
 
         <Animated.View style={{ opacity: fadeAnim }}>
 
@@ -736,7 +786,8 @@ export default function WhoSaidItScreen() {
 
               <View style={[styles.joinRow, flexRow(isRtl)]}>
                 <TextInput
-                  style={[styles.codeInput, isRtl && styles.rtl]}
+                  // P1.10 — join code stays LTR regardless of app language.
+                  style={styles.codeInput}
                   placeholder={t.whosaidit.codePlaceholder}
                   placeholderTextColor={Colors.muted}
                   value={joinInput}
@@ -817,7 +868,6 @@ export default function WhoSaidItScreen() {
           {/* ══════════════ ANSWERING ══════════════ */}
           {phase === "answering" && room && (
             <View style={styles.answerWrap}>
-              <Text style={[styles.roundLabel, isRtl && styles.rtl]}>{t.whosaidit.roundLabel(room.round_number, room.total_rounds)}</Text>
               <Text style={[styles.questionTxt, isRtl && styles.rtl]}>{questionText}</Text>
               <QuestionAttribution
                 lang={lang}
@@ -828,7 +878,6 @@ export default function WhoSaidItScreen() {
 
               {!submitted ? (
                 <>
-                  <Text style={[styles.timerTxt, { color: timeLeft <= 10 ? Colors.red : WHOSAIDIT_COLOR }]}>{timeLeft}s</Text>
                   <TextInput
                     style={[styles.answerInput, isRtl && styles.rtl]}
                     placeholder={t.whosaidit.placeholder}
@@ -867,11 +916,6 @@ export default function WhoSaidItScreen() {
           {/* ══════════════ GUESSING ══════════════ */}
           {phase === "guessing" && room && (
             <View style={styles.guessWrap}>
-              <Text style={[styles.roundLabel, isRtl && styles.rtl]}>{t.whosaidit.guessingTitle}</Text>
-              {!guessesSubmitted && (
-                <Text style={[styles.progressTxt, isRtl && styles.rtl]}>{t.whosaidit.progressLabel(assignedCount, guessableIds.length)}</Text>
-              )}
-
               {guessOrder.map((answerId) => {
                 const a = answers.find((x) => x.id === answerId);
                 if (!a) return null;
@@ -939,8 +983,6 @@ export default function WhoSaidItScreen() {
           {/* ══════════════ REVEAL ══════════════ */}
           {phase === "reveal" && room && (
             <View style={styles.guessWrap}>
-              <Text style={[styles.roundLabel, isRtl && styles.rtl]}>{t.whosaidit.revealTitle}</Text>
-
               {revealLoading ? (
                 <ActivityIndicator color={WHOSAIDIT_COLOR} style={{ marginTop: Spacing.lg }} />
               ) : (
@@ -1061,16 +1103,11 @@ const styles = StyleSheet.create({
   content: { padding: Spacing.lg, paddingBottom: Spacing.xxl },
   rtl: { textAlign: "right", writingDirection: "rtl" },
 
-  topBar: { justifyContent: "space-between", alignItems: "center", marginBottom: Spacing.md },
-  wordmark: { ...Typography.h2, color: Colors.text, flexShrink: 1 },
-  topRight: { flexDirection: "row", alignItems: "center", gap: Spacing.sm },
   langPill: { flexDirection: "row", backgroundColor: Colors.surface, borderRadius: BorderRadius.full, padding: 2 },
   langBtn: { paddingHorizontal: 10, paddingVertical: 4, borderRadius: BorderRadius.full },
   langBtnOn: { backgroundColor: WHOSAIDIT_COLOR },
   langTxt: { ...Typography.caption, color: Colors.muted, fontWeight: "700" },
   langTxtOn: { color: "#fff" },
-  leaveBtn: { width: 30, height: 30, borderRadius: 15, backgroundColor: Colors.surface, alignItems: "center", justifyContent: "center" },
-  leaveTxt: { color: Colors.sub, fontSize: 14, fontWeight: "700" },
 
   entryWrap: { alignItems: "center", paddingTop: Spacing.lg },
   entryEmoji: { fontSize: 48, marginBottom: Spacing.sm },
@@ -1131,12 +1168,10 @@ const styles = StyleSheet.create({
   hostBtnTxt: { ...Typography.button, fontWeight: "700" },
 
   answerWrap: { alignItems: "center" },
-  roundLabel: { ...Typography.label, color: Colors.muted, textAlign: "center", marginBottom: Spacing.sm },
   questionTxt: { ...Typography.h1, color: Colors.text, textAlign: "center", marginBottom: Spacing.lg },
-  timerTxt: { fontSize: 22, fontWeight: "800", marginBottom: Spacing.md },
   answerInput: {
     width: "100%", minHeight: 90, backgroundColor: Colors.surface, borderRadius: BorderRadius.lg,
-    borderWidth: 1, borderColor: Colors.border, padding: Spacing.md, color: Colors.text,
+    borderWidth: 1.5, borderColor: Colors.accent + "40", padding: Spacing.md, color: Colors.text,
     textAlignVertical: "top", marginBottom: Spacing.md,
   },
   submitBtn: { borderRadius: BorderRadius.lg, paddingVertical: Spacing.md, paddingHorizontal: Spacing.xl, alignItems: "center", minWidth: 220 },
@@ -1144,7 +1179,6 @@ const styles = StyleSheet.create({
   submitBtnTxt: { ...Typography.button, color: "#fff" },
 
   guessWrap: { alignItems: "stretch" },
-  progressTxt: { ...Typography.body, color: WHOSAIDIT_COLOR, textAlign: "center", marginBottom: Spacing.md, fontWeight: "700" },
   guessCard: {
     backgroundColor: Colors.surface, borderRadius: BorderRadius.lg, borderWidth: 1, borderColor: Colors.border,
     padding: Spacing.md, marginBottom: Spacing.sm,

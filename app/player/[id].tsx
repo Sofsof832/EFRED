@@ -11,6 +11,7 @@ import { flexRow } from "../../lib/rtl";
 import { Avatar } from "../../components/Avatar";
 import { CommentSection } from "../../components/CommentSection";
 import { Companion, CompanionEgg } from "../../components/Companion";
+import { ProfileQuestionSection } from "../../components/ProfileQuestionSection";
 import { companionForStyle, stageForStyleCount, dominantStyleFromCounts } from "../../lib/companions";
 import { rankForLevel } from "../../lib/ranks";
 
@@ -80,6 +81,14 @@ export default function PlayerProfileScreen() {
   const [followingCount, setFollowingCount] = useState(0);
   const [isFollowingUser, setIsFollowingUser] = useState(false);
   const [followBusy, setFollowBusy] = useState(false);
+
+  // Profile Daily Question is now components/ProfileQuestionSection.tsx
+  // (Profile hierarchy pass) — self-contained/self-fetching, same as
+  // WeeklyArchive/CompanionShowcase elsewhere. refreshKey forces it to
+  // remount (and refetch) on pull-to-refresh, same trick this codebase
+  // already uses for SubmitQuestionPrompt/SubmitQuestionTile — it exposes
+  // no imperative refetch of its own.
+  const [refreshKey, setRefreshKey] = useState(0);
 
   const fetchProfileAndHistory = async (isCancelled: () => boolean = () => false, clearOnError = false) => {
     if (!id) return;
@@ -157,6 +166,7 @@ export default function PlayerProfileScreen() {
     setRefreshing(true);
     try {
       await Promise.all([fetchProfileAndHistory(), fetchFollowState()]);
+      setRefreshKey((k) => k + 1);
     } finally {
       setRefreshing(false);
     }
@@ -168,6 +178,7 @@ export default function PlayerProfileScreen() {
       userId: id,
       currentlyFollowing: isFollowingUser,
       t,
+      source: "player_profile",
       onSignupPrompt: () => router.push("/(tabs)/profile"),
       applyOptimistic: (next) => {
         setIsFollowingUser(next);
@@ -299,6 +310,14 @@ export default function PlayerProfileScreen() {
           </>
         )}
       </View>
+
+      {/* ── Today's Question (Profile hierarchy pass) — moved ahead of
+          Stats/Style-identity, right after identity+companion, per
+          "Identity > Companion > Today's Question > Social/Stats >
+          History". Same component/props on app/(tabs)/profile.tsx (own
+          profile) — see that file and components/ProfileQuestionSection.tsx
+          for the shared implementation. */}
+      <ProfileQuestionSection userId={id!} isOwnProfile={isOwnProfile} lang={lang} key={`pq-${refreshKey}`} />
 
       {/* ── Stats: level / streak / XP ──────────────────────── */}
       <View style={styles.statsGrid}>

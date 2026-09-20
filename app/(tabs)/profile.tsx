@@ -14,6 +14,7 @@ import {
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
+import { Ionicons } from "@expo/vector-icons";
 import * as ImagePicker from "expo-image-picker";
 import { ImageManipulator, SaveFormat } from "expo-image-manipulator";
 import { LinearGradient } from "expo-linear-gradient";
@@ -25,11 +26,14 @@ import { flexRow } from "../../lib/rtl";
 import { Avatar } from "../../components/Avatar";
 import { CompanionShowcase } from "../../components/CompanionShowcase";
 import { CompanionXPRing } from "../../components/CompanionXPRing";
+import { Companion, CompanionEgg, type CompanionHandle } from "../../components/Companion";
+import { ProfileQuestionSection } from "../../components/ProfileQuestionSection";
 import { BadgesShowcase } from "../../components/BadgesShowcase";
 import { SectionHeaderLine } from "../../components/SectionHeaderLine";
 import { rankForLevel } from "../../lib/ranks";
 import { xpForLevel } from "../../lib/leveling";
 import { useOwnCompanion } from "../../lib/useOwnCompanion";
+import { nextStyleCountThreshold, STYLE_COUNT_THRESHOLDS } from "../../lib/companions";
 import { showAlert } from "../../lib/alert";
 import { RESET_PASSWORD_REDIRECT_URL } from "../../lib/deepLinks";
 import { PRIVACY_POLICY_URL, TERMS_OF_SERVICE_URL } from "../../lib/legal";
@@ -100,6 +104,7 @@ export default function ProfileScreen() {
   const { lang, setLang } = useLangStore();
   const t = translations[lang];
   const isRtl = lang === "AR";
+  const langKey = lang.toLowerCase() as "de" | "ar" | "en";
   // Stats row (XP, Serie) derives from useProgressStore — synced from
   // users.xp/level/streak_days (see setFromDB in store/index.ts) — so it
   // can never disagree with the public profile's Supabase-backed numbers.
@@ -113,8 +118,11 @@ export default function ProfileScreen() {
 
   // Dominant companion + its own progression stage (independent of player
   // level — see lib/useOwnCompanion.ts), for the small ring next to the
-  // account avatar below.
-  const { companion, companionStage, refetch: refetchCompanion } = useOwnCompanion();
+  // account avatar below, AND for the new prominent companion card
+  // further down (Companion UX pass) — styleCounts is the same data
+  // CompanionShowcase/Heute's companion row already derive count/
+  // threshold from, just also read here now.
+  const { companion, companionStage, styleCounts, refetch: refetchCompanion } = useOwnCompanion();
   // Progress toward the NEXT level, not a flat xp % xpPerLevel — the curve
   // isn't uniform per level (see lib/leveling.ts's LEVEL_ANCHORS), so the
   // fraction has to be relative to this level's own start/end thresholds.
@@ -124,6 +132,43 @@ export default function ProfileScreen() {
     ? (totalScore - levelStartXp) / (levelEndXp - levelStartXp)
     : 0;
 
+  // Companion's OWN progress (received reactions in its style / next
+  // threshold) — a different axis than levelXpProgress above (player
+  // level vs. this one companion's stage). Same derivation as Heute's own
+  // companion row (app/(tabs)/index.tsx) and CompanionShowcase's
+  // getCompanionState — no new calculation, just read here too for the
+  // new prominent card below.
+  const companionCount = companion ? styleCounts[companion.style] ?? 0 : 0;
+  const companionNextThreshold = nextStyleCountThreshold(companionCount);
+  const companionBandStart = companionNextThreshold == null
+    ? 0
+    : STYLE_COUNT_THRESHOLDS[STYLE_COUNT_THRESHOLDS.indexOf(companionNextThreshold as typeof STYLE_COUNT_THRESHOLDS[number]) - 1] ?? 0;
+  const companionProgressFraction = companionNextThreshold == null
+    ? 1
+    : Math.max(0, Math.min(1, (companionCount - companionBandStart) / (companionNextThreshold - companionBandStart)));
+
+  // Companion UX pass — celebrates a genuine STAGE change (not a level-up:
+  // useProgressStore's existing pendingEvolution flag is level-based, a
+  // different signal — see its own comment in store/index.ts — and is
+  // left exactly as already consumed below, untouched). Purely a local,
+  // component-lifetime observation of companionStage's already-computed
+  // value; no companion/threshold calculation changed. Limitation: only
+  // fires for a stage-up noticed while this screen is mounted (e.g. after
+  // pull-to-refresh) — a stage that already advanced before Profile was
+  // ever opened this session plays no catch-up celebration, same
+  // trade-off this component already accepts elsewhere for one-shot
+  // signals it doesn't own the producer of.
+  const companionCardRef = useRef<CompanionHandle>(null);
+  const priorCompanionStageRef = useRef(companionStage);
+  useEffect(() => {
+    if (priorCompanionStageRef.current !== companionStage) {
+      if (companionStage > priorCompanionStageRef.current) {
+        companionCardRef.current?.triggerReaction("evolve");
+      }
+      priorCompanionStageRef.current = companionStage;
+    }
+  }, [companionStage]);
+
   const [phase,    setPhase]    = useState<Phase>("loading");
   const [mode,     setMode]     = useState<AuthMode>("login");
   const [profile,  setProfile]  = useState<UserProfile | null>(null);
@@ -131,6 +176,11 @@ export default function ProfileScreen() {
   const [followingCount, setFollowingCount] = useState(0);
   const [avatarUploading, setAvatarUploading] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
+  // Forces ProfileQuestionSection (self-fetching, no imperative refetch of
+  // its own — see that component's header comment) to remount and refetch
+  // on pull-to-refresh, same trick this codebase already uses for
+  // SubmitQuestionPrompt/SubmitQuestionTile.
+  const [refreshKey, setRefreshKey] = useState(0);
 
   // ── Bio: free-text field, max 150 chars (see supabase/sql/profile_bio.sql)
   // — bioDraft is the live input value, savedBioRef the last value actually
@@ -147,18 +197,32 @@ export default function ProfileScreen() {
   const [busy,           setBusy]           = useState(false);
   const [confirmedEmail, setConfirmedEmail] = useState("");
 
-  // Profile no longer has a standalone companion display to animate a
-  // reaction on (see components/CompanionShowcase.tsx for the collection
-  // view instead) — these one-shot flags are still consumed here (their
-  // designated consumer, per store/index.ts) so they don't linger, but no
-  // longer trigger a visible reaction.
+  // pendingEvolution is set on a player LEVEL increase (see its own
+  // comment in store/index.ts, and app/_layout.tsx) — a different signal
+  // than this companion's own stage (received reactions in its style),
+  // which the new companionCardRef-based effect above already celebrates
+  // correctly on its own terms. Wiring THIS flag to a companion animation
+  // would misattribute "you leveled up" as "your companion grew," which
+  // isn't necessarily true at the same moment — so it's still just
+  // consumed-and-cleared here, not left dangling for later, but
+  // deliberately not given a companion reaction.
   useEffect(() => {
     if (!pendingEvolution || phase !== "profile") return;
     setPendingEvolution(false);
   }, [pendingEvolution, phase, setPendingEvolution]);
 
+  // pendingWin — set the instant the player's own answer is revealed as a
+  // round's winner (Home/Solo/Party), for whenever Profile is next opened
+  // (see its own comment in store/index.ts). This companion reaction was
+  // orphaned when Profile's old standalone companion display was removed
+  // (the flag kept being consumed-and-cleared with no visible effect);
+  // restored now that companionCardRef exists again, using the same "win"
+  // tier already used for other in-app win moments (Companion.tsx) — a
+  // real round win, medium feedback, deliberately not the stronger
+  // "evolve" tier reserved for an actual companion stage change above.
   useEffect(() => {
     if (!pendingWin || phase !== "profile") return;
+    companionCardRef.current?.triggerReaction("win");
     setPendingWin(false);
   }, [pendingWin, phase, setPendingWin]);
 
@@ -307,6 +371,7 @@ export default function ProfileScreen() {
     setRefreshing(true);
     try {
       refetchCompanion();
+      setRefreshKey((k) => k + 1);
       await Promise.all([
         loadProfile(),
         fetchFollowCounts(profile.id),
@@ -738,20 +803,26 @@ export default function ProfileScreen() {
   const p = profile;
 
   return (
-    <ScrollView
-      style={styles.root}
-      contentContainerStyle={[styles.profileContent, { paddingTop: insets.top + 16 }]}
-      showsVerticalScrollIndicator={false}
-      refreshControl={
-        <RefreshControl
-          refreshing={refreshing}
-          onRefresh={handleRefresh}
-          tintColor={Colors.accent}
-          colors={[Colors.accent]}
-          progressBackgroundColor={Colors.surface}
-        />
-      }
-    >
+    // Plain wrapper, added only so the floating Feed button below (a
+    // fixed screen-corner overlay, not part of the scrollable content)
+    // has something to anchor position:"absolute" against — ScrollView
+    // itself can't host a non-scrolling child. Nothing about the existing
+    // ScrollView/content below changed.
+    <View style={styles.root}>
+      <ScrollView
+        style={styles.root}
+        contentContainerStyle={[styles.profileContent, { paddingTop: insets.top + 16 }]}
+        showsVerticalScrollIndicator={false}
+        refreshControl={
+          <RefreshControl
+            refreshing={refreshing}
+            onRefresh={handleRefresh}
+            tintColor={Colors.accent}
+            colors={[Colors.accent]}
+            progressBackgroundColor={Colors.surface}
+          />
+        }
+      >
       {/* ── Header: avatar, identity, rank, bio, follow counts ── */}
       <View style={styles.avatarSection}>
         <View style={[styles.avatarRow, flexRow(isRtl)]}>
@@ -827,6 +898,72 @@ export default function ProfileScreen() {
           )}
         </View>
       </View>
+
+      {/* ── Companion identity card (Companion UX pass) ──────────────────
+          Was previously represented on Profile only by the small
+          CompanionXPRing next to the avatar (a level-progress ring with a
+          companion portrait, not a companion-progress display — see that
+          component's own header comment) — the companion itself had no
+          prominent presence here at all, unlike the public player profile
+          (app/player/[id].tsx), which already shows it large. This card
+          brings Profile's own companion up to the same "part of your
+          identity" weight: portrait large, name + stage, one short line
+          explaining the mechanic, then this companion's OWN progress bar
+          (received reactions in its style / next threshold — a different
+          number than the XP ring's level progress). Tapping it opens the
+          same CompanionShowcase already wired to the Sammlung tile below —
+          two entry points to the same modal, not a second one. The
+          CompanionXPRing next to the avatar above is untouched — the
+          brief explicitly allows it to stay, just not be the only
+          representation. */}
+      <TouchableOpacity
+        style={styles.companionCard}
+        onPress={() => setShowcaseVisible(true)}
+        activeOpacity={0.85}
+      >
+        <View style={styles.companionCardPortrait}>
+          {companion ? (
+            <Companion ref={companionCardRef} type={companion.id} stage={companionStage} size={110} />
+          ) : (
+            <CompanionEgg size={110} />
+          )}
+        </View>
+        <Text style={[styles.companionCardName, isRtl && styles.centerRtl]}>
+          {companion
+            ? t.companion.stageLine(companion.stageNames[langKey][companionStage - 1], companionStage)
+            : t.companion.mysteryHint}
+        </Text>
+        <Text style={[styles.companionCardHint, isRtl && styles.centerRtl]}>{t.companion.growthHint}</Text>
+        {companion && (
+          companionNextThreshold != null ? (
+            <View style={styles.companionCardProgress}>
+              <View style={[styles.companionCardProgressTrack, isRtl && { transform: [{ scaleX: -1 }] }]}>
+                <View
+                  style={[
+                    styles.companionCardProgressFill,
+                    { width: `${Math.round(companionProgressFraction * 100)}%`, backgroundColor: companion.colors[1] },
+                  ]}
+                />
+              </View>
+              <Text style={[styles.companionCardProgressTxt, isRtl && styles.centerRtl]}>
+                {t.companion.progressLabel(companionCount, companionNextThreshold, companionStage + 1)}
+              </Text>
+            </View>
+          ) : (
+            <Text style={[styles.companionCardProgressTxt, styles.companionCardMaxTxt, isRtl && styles.centerRtl]}>{t.companion.maxStageLabel}</Text>
+          )
+        )}
+      </TouchableOpacity>
+
+      {/* ── Today's Question (Profile hierarchy pass) — Identity >
+          Companion > Today's Question > Social/Stats > History >
+          Collection. Same shared component as app/player/[id].tsx (public
+          profile) — see components/ProfileQuestionSection.tsx. isOwnProfile
+          is always true here: this IS the signed-in user's own profile, so
+          they get the composer/empty-state, never the answer-input (an
+          owner can't answer their own question — enforced server-side
+          regardless, this UI just never shows it). */}
+      <ProfileQuestionSection userId={p.id} isOwnProfile lang={lang} key={`pq-${refreshKey}`} />
 
       <View style={styles.divider} />
 
@@ -965,13 +1102,33 @@ export default function ProfileScreen() {
           <Text style={styles.settingsRowChevron}>{isRtl ? "‹" : "›"}</Text>
         </View>
       </TouchableOpacity>
-    </ScrollView>
+      </ScrollView>
+
+      {/* Feed no longer has its own bottom tab (nav restructure — BOTTOM:
+          Heute/Party/Profil, Feed reachable top-right on every primary
+          tab instead). Same shortcut as Heute/Party's topBar button,
+          just an absolute-positioned overlay here since this screen has
+          no existing header row to fold it into. */}
+      <TouchableOpacity
+        style={[styles.feedTopBtn, { top: insets.top + 16 }, isRtl ? { left: Spacing.md } : { right: Spacing.md }]}
+        onPress={() => router.push("/(tabs)/feed")}
+        activeOpacity={0.7}
+        accessibilityLabel={t.tabs.feed}
+      >
+        <Ionicons name="albums-outline" size={18} color={Colors.text} />
+      </TouchableOpacity>
+    </View>
   );
 }
 
 // ── Styles ─────────────────────────────────────────────────────
 const styles = StyleSheet.create({
   root:   { flex: 1, backgroundColor: Colors.bg },
+  feedTopBtn: {
+    position: "absolute", zIndex: 10,
+    width: 34, height: 34, borderRadius: 17, backgroundColor: Colors.surface,
+    borderWidth: 1, borderColor: Colors.border, alignItems: "center", justifyContent: "center",
+  },
   center: { flex: 1, backgroundColor: Colors.bg, justifyContent: "center", alignItems: "center" },
 
   authContent: { paddingHorizontal: Spacing.md, paddingBottom: 60, gap: Spacing.lg },
@@ -1018,6 +1175,11 @@ const styles = StyleSheet.create({
   backBtn:        { width: "100%", backgroundColor: Colors.accent, borderRadius: BorderRadius.lg, paddingVertical: 14, alignItems: "center", shadowColor: Colors.accent, shadowOffset: { width: 0, height: 4 }, shadowOpacity: 0.4, shadowRadius: 12, elevation: 6 },
   backTxt:        { ...Typography.button, color: "#fff", fontSize: 16 },
   rtl:            { textAlign: "right", writingDirection: "rtl" },
+  // For text centered regardless of language (companionCard* below) — RTL
+  // still needs writingDirection for correct Arabic shaping, but must NOT
+  // also flip textAlign to "right" the way `rtl` does, or a centered line
+  // shifts to the reading-direction edge instead of staying centered.
+  centerRtl:      { writingDirection: "rtl" },
 
   profileContent: { paddingHorizontal: Spacing.md, paddingBottom: 60, gap: Spacing.lg },
 
@@ -1061,6 +1223,33 @@ const styles = StyleSheet.create({
   bioSaveBtnTxt: { ...Typography.button, color: "#fff" },
 
   rankLine: { ...Typography.label, color: Colors.accent, fontWeight: "800", marginTop: 2 },
+
+  // Companion UX pass — the new prominent companion identity card between
+  // the avatar/name/bio block and the stats row. Purple-based (VISUAL
+  // RULE: "kein neues Farbsystem") with the companion's own accent color
+  // only on the small bits meant to carry its personality (progress fill,
+  // name-adjacent accents come from the Companion art itself, not new
+  // chrome) — the card shell stays neutral surface/border like every
+  // other card on this screen, so it supports the companion rather than
+  // competing with it.
+  companionCard: {
+    alignItems: "center",
+    backgroundColor: Colors.surface,
+    borderRadius: BorderRadius.xl,
+    borderWidth: 1,
+    borderColor: Colors.accent + "30",
+    paddingVertical: Spacing.lg,
+    paddingHorizontal: Spacing.lg,
+    gap: 4,
+  },
+  companionCardPortrait: { marginBottom: Spacing.xs },
+  companionCardName: { ...Typography.h3, color: Colors.text, fontWeight: "800", textAlign: "center" },
+  companionCardHint: { ...Typography.caption, color: Colors.muted, textAlign: "center", marginTop: 2, marginBottom: Spacing.sm, lineHeight: 17 },
+  companionCardProgress: { width: "80%", gap: 4 },
+  companionCardProgressTrack: { height: 5, borderRadius: 3, backgroundColor: Colors.surfaceHigh, overflow: "hidden", width: "100%" },
+  companionCardProgressFill: { height: "100%", borderRadius: 3 },
+  companionCardProgressTxt: { ...Typography.label, color: Colors.muted, textAlign: "center" },
+  companionCardMaxTxt: { marginTop: 4, fontWeight: "700", color: Colors.amber },
 
   divider: { height: 1, backgroundColor: Colors.border, marginVertical: Spacing.md },
 

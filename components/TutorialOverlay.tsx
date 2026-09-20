@@ -30,7 +30,10 @@ import { useAuthStore, useLangStore } from "../store";
 import { translations } from "../lib/i18n";
 
 const TUTORIAL_KEY = "tutorial_completed";
-const SLIDE_EMOJIS = ["☀️", "💬", "🌱", "🎉", "💡"];
+// P1.8 — slide topics: Daily Question, Feed, Companion, Party, Profile
+// question. Index 4's emoji follows that last slide's new topic (was
+// "suggest a question", now the profile-question feature).
+const SLIDE_EMOJIS = ["☀️", "💬", "🌱", "🎉", "👤"];
 const SLIDE_COLORS = [Colors.gold, Colors.teal, Colors.accent, Colors.amber, Colors.coral];
 
 const { width: SCREEN_W } = Dimensions.get("window");
@@ -70,6 +73,19 @@ export function TutorialOverlay() {
     const physical = order.indexOf(logical);
     scrollRef.current?.scrollTo({ x: physical * CARD_WIDTH, animated: true });
   };
+
+  // RTL mounts with the ScrollView already at physical x=0, which under the
+  // reversed `order` is logical slide N-1, not slide 0 — without this the
+  // first frame shows the last topic's title/body while the dots/buttons
+  // still say "slide 1." Snap to logical 0's real physical offset once the
+  // overlay actually becomes visible (no animation — this corrects the
+  // initial position, it isn't a user-facing transition).
+  useEffect(() => {
+    if (checked && !seen && user && isRtl) {
+      scrollRef.current?.scrollTo({ x: order.indexOf(0) * CARD_WIDTH, animated: false });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [checked, seen, user, isRtl]);
 
   const dismiss = () => {
     setSeen(true);
@@ -152,7 +168,12 @@ export function TutorialOverlay() {
                 <Text style={styles.backBtnTxt}>{isRtl ? "→" : "←"}</Text>
               </TouchableOpacity>
             ) : (
-              <TouchableOpacity onPress={dismiss} activeOpacity={0.7} style={styles.skipBtn}>
+              <TouchableOpacity
+                onPress={dismiss}
+                activeOpacity={0.7}
+                style={styles.skipBtn}
+                hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+              >
                 <Text style={styles.skipTxt}>{t.tutorial.skipBtn}</Text>
               </TouchableOpacity>
             )}

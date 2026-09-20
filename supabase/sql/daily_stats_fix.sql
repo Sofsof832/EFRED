@@ -52,6 +52,13 @@ returns trigger language plpgsql security definer
 set search_path = public, pg_temp
 as $$
 begin
+  -- Profile Daily Question (profile_daily_question.sql): a
+  -- profile-question answer also has room_id null (this trigger has no
+  -- room_id filter at all) but must not count toward World Pulse/daily
+  -- stats — those are specifically about the global Daily Question.
+  if new.is_profile_question then
+    return new;
+  end if;
   perform public.update_daily_stats(new.style::text);
   return new;
 end;

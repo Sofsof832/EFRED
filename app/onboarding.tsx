@@ -17,6 +17,7 @@ import { Colors, Spacing, Typography, BorderRadius } from "../constants/design";
 import { useLangStore } from "../store";
 import { translations, type Lang } from "../lib/i18n";
 import { flexRow } from "../lib/rtl";
+import { trackEvent } from "../lib/analytics";
 
 export const ONBOARDED_KEY = "efred_onboarded";
 
@@ -31,10 +32,15 @@ const LANGUAGE_PAGE = NUM_INTRO_CARDS; // 4th page
 const HERO_PAN_ZOOM = 1.5;
 const HERO_PAN_RANGE = SCREEN_WIDTH * (HERO_PAN_ZOOM - 1);
 
+// P1.8 — card 2/3 icons follow their reframed topics (card2: see other
+// people's answers/reactions; card3: the Companion, now matching
+// TutorialOverlay's own 🌱 for that same topic so the two flows read as
+// one product). Card 1 unchanged — its "answer a question" framing didn't
+// need to change.
 const INTRO_CARDS = [
   { icon: "🤔", titleKey: "card1Title", subtitleKey: "card1Subtitle" },
-  { icon: "🗳️", titleKey: "card2Title", subtitleKey: "card2Subtitle" },
-  { icon: "🔥", titleKey: "card3Title", subtitleKey: "card3Subtitle" },
+  { icon: "👀", titleKey: "card2Title", subtitleKey: "card2Subtitle" },
+  { icon: "🌱", titleKey: "card3Title", subtitleKey: "card3Subtitle" },
 ] as const;
 
 const LANGUAGE_OPTIONS: { code: Lang; label: string; tagline: string; flag: string }[] = [
@@ -54,6 +60,12 @@ export default function OnboardingScreen() {
   const scrollRef = useRef<ScrollView>(null);
   const cardAnim  = useRef(new Animated.Value(0)).current;
   const dotProgress = useRef(new Animated.Value(0)).current;
+  // Phase 6 P1 — guards only the analytics call below against a rapid
+  // double-tap on the language buttons firing selectLanguage twice
+  // before router.replace navigates away; AsyncStorage.setItem +
+  // router.replace are already idempotent on their own (unchanged,
+  // pre-existing behavior) and don't need this guard themselves.
+  const onboardingCompletedFiredRef = useRef(false);
 
   // Hero background: fades in once on mount, with a spring-driven zoom-settle
   // (starts slightly zoomed in, springs down to rest) for an "epic" reveal —
@@ -119,6 +131,18 @@ export default function OnboardingScreen() {
 
   const selectLanguage = async (code: Lang) => {
     setLang(code);
+    // The one server-visible signal that onboarding ever happened, for
+    // ANY device — including a guest who may never sign up, which is
+    // exactly why this is an analytics event rather than a users.* column:
+    // there is no users row to attach a timestamp to yet at this point
+    // (onboarding completes before/independent of any account existing —
+    // see app/_layout.tsx's guest-first redirect). user_id on the row
+    // will simply be null for a guest, non-null if already signed in,
+    // same as every other analytics event.
+    if (!onboardingCompletedFiredRef.current) {
+      onboardingCompletedFiredRef.current = true;
+      void trackEvent("onboarding_completed", { language: code });
+    }
     await AsyncStorage.setItem(ONBOARDED_KEY, "true");
     router.replace("/(tabs)");
   };
@@ -145,9 +169,10 @@ export default function OnboardingScreen() {
 
       {currentPage < LANGUAGE_PAGE && (
         <TouchableOpacity
-          style={[styles.skipBtn, { top: insets.top + 12 }]}
+          style={[styles.skipBtn, { top: insets.top + 12, [isRtl ? "left" : "right"]: Spacing.md }]}
           onPress={() => scrollToPage(LANGUAGE_PAGE)}
           activeOpacity={0.7}
+          hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
         >
           <Text style={styles.skipTxt}>{t.onboarding.skip}</Text>
         </TouchableOpacity>
@@ -185,6 +210,11 @@ export default function OnboardingScreen() {
         <View style={styles.page}>
           <Animated.View style={[styles.langContent, contentStyle, { paddingTop: insets.top + 40 }]}>
             <Text style={styles.langHeading}>{t.onboarding.chooseLanguage}</Text>
+            {/* P1.8 — frames this page as the onboarding's finale, not a
+                settings screen: picking a language still navigates
+                immediately (no added confirmation step), this line just
+                says so. */}
+            <Text style={styles.langSubheading}>{t.onboarding.chooseLanguageSubtitle}</Text>
             <View style={styles.langCards}>
               {LANGUAGE_OPTIONS.map((opt) => (
                 <TouchableOpacity
@@ -253,7 +283,6 @@ const styles = StyleSheet.create({
 
   skipBtn: {
     position: "absolute",
-    right: Spacing.md,
     zIndex: 10,
     paddingHorizontal: 14,
     paddingVertical: 8,
@@ -290,15 +319,22 @@ const styles = StyleSheet.create({
 
   langContent: { flex: 1, width: "100%", paddingHorizontal: Spacing.lg, gap: Spacing.xl },
   langHeading: { ...Typography.h1, color: Colors.text, textAlign: "center", marginBottom: Spacing.md },
+  // Negative margin pulls this back up against langHeading's own
+  // marginBottom — the two read as one heading+subheading unit, not two
+  // independently-spaced blocks.
+  langSubheading: { ...Typography.body, color: Colors.sub, textAlign: "center", marginTop: -Spacing.md },
   langCards: { gap: Spacing.md },
+  // Accent-tinted border (not the app's generic neutral Colors.border) —
+  // this is the onboarding's one decisive, final tap, so it should read
+  // as more than a plain settings-list row.
   langCard: {
     flexDirection: "row",
     alignItems: "center",
     gap: Spacing.md,
     backgroundColor: Colors.surface,
     borderRadius: BorderRadius.xl,
-    borderWidth: 1,
-    borderColor: Colors.border,
+    borderWidth: 1.5,
+    borderColor: Colors.accent + "40",
     paddingVertical: Spacing.lg,
     paddingHorizontal: Spacing.lg,
   },

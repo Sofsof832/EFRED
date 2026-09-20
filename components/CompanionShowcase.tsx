@@ -13,7 +13,7 @@
 // after signing back in even with a full answer history server-side.
 
 import React, { useEffect, useRef, useState } from "react";
-import { Modal, View, Text, TouchableOpacity, StyleSheet, Animated, Easing, Image, type ImageSourcePropType } from "react-native";
+import { Modal, View, Text, TouchableOpacity, StyleSheet, Animated, Easing, Image, ScrollView, type ImageSourcePropType } from "react-native";
 import { LinearGradient } from "expo-linear-gradient";
 import { Colors, Spacing, Typography, BorderRadius, type StyleKey } from "../constants/design";
 import { translations, type Lang } from "../lib/i18n";
@@ -203,7 +203,7 @@ export function CompanionShowcase({ visible, onClose, lang }: CompanionShowcaseP
                 </TouchableOpacity>
               </View>
 
-              <View style={styles.detailContent}>
+              <ScrollView style={styles.detailScroll} contentContainerStyle={styles.detailContent}>
                 <View style={styles.detailImageWrap}>
                   <Companion type={selected} stage={selectedState.stage} size={DETAIL_IMAGE_SIZE} />
                   {!selectedState.unlocked && (
@@ -233,6 +233,7 @@ export function CompanionShowcase({ visible, onClose, lang }: CompanionShowcaseP
                               width: `${Math.min(100, (selectedState.count / selectedState.nextThreshold) * 100)}%`,
                               backgroundColor: selectedState.def.colors[1],
                             },
+                            isRtl && { transform: [{ scaleX: -1 }] },
                           ]}
                         />
                       </View>
@@ -244,7 +245,7 @@ export function CompanionShowcase({ visible, onClose, lang }: CompanionShowcaseP
                     <Text style={[styles.progressTxt, styles.maxStageTxt]}>{t.companion.maxStageLabel}</Text>
                   )
                 )}
-              </View>
+              </ScrollView>
             </View>
           ) : (
             <>
@@ -268,6 +269,15 @@ export function CompanionShowcase({ visible, onClose, lang }: CompanionShowcaseP
               </View>
 
               <View style={styles.body}>
+                {/* Companion UX pass — the one thing this screen didn't
+                    already make clear: HOW a companion develops. "which is
+                    active," "which are unlocked," and "which are locked"
+                    were already legible from the border highlight/lock
+                    overlay/opacity below; this single line covers the
+                    mechanic itself, reusing the same short sentence as
+                    Profile's new companion card (growthHint) rather than
+                    inventing separate copy. */}
+                <Text style={[styles.growthHint, isRtl && styles.centerRtl]}>{t.companion.growthHint}</Text>
                 <View style={styles.grid}>
                   {ORDER.map((type) => {
                     const { def, count, unlocked, stage, nextThreshold, stageName } = getCompanionState(type);
@@ -295,6 +305,19 @@ export function CompanionShowcase({ visible, onClose, lang }: CompanionShowcaseP
                           )}
                         </View>
 
+                        {/* Explicit "which one is active" label — the
+                            colored border/shadow above already implies it,
+                            but a text badge makes it "sofort verständlich"
+                            (immediately clear) without requiring the
+                            player to notice a subtle border color. */}
+                        {isCurrent && (
+                          <View style={[styles.currentBadge, { backgroundColor: def.colors[1] + "26", borderColor: def.colors[1] }]}>
+                            <Text style={[styles.currentBadgeTxt, { color: def.colors[1] }, isRtl && styles.centerRtl]} numberOfLines={1}>
+                              {t.companion.currentBadge}
+                            </Text>
+                          </View>
+                        )}
+
                         <Text style={[styles.name, { color: def.colors[1] }, isRtl && styles.rtl]} numberOfLines={1}>
                           {def.names[langKey]}
                         </Text>
@@ -315,6 +338,7 @@ export function CompanionShowcase({ visible, onClose, lang }: CompanionShowcaseP
                                   style={[
                                     styles.progressFill,
                                     { width: `${Math.min(100, (count / nextThreshold) * 100)}%`, backgroundColor: def.colors[1] },
+                                    isRtl && { transform: [{ scaleX: -1 }] },
                                   ]}
                                 />
                               </View>
@@ -350,6 +374,11 @@ const DETAIL_IMAGE_SIZE = 160;
 
 const styles = StyleSheet.create({
   rtl: { textAlign: "right", writingDirection: "rtl" },
+  // For text centered regardless of language (growthHint below) — RTL
+  // still needs writingDirection for correct Arabic shaping, but must NOT
+  // also flip textAlign to "right" the way `rtl` does, or a centered line
+  // shifts to the reading-direction edge instead of staying centered.
+  centerRtl: { writingDirection: "rtl" },
 
   overlay: {
     flex: 1,
@@ -361,6 +390,14 @@ const styles = StyleSheet.create({
   sheet: {
     width: "100%",
     maxWidth: 420,
+    // P1.10 — nothing previously capped this: on a small screen (or with
+    // OS font-scaling up), the detail view's header + portrait + name +
+    // stage + full story text + progress bar could exceed the viewport
+    // with no way to reach the cut-off content (no ScrollView existed
+    // anywhere in this file). Capped here + both branches below now wrap
+    // their content in a ScrollView so overflow scrolls instead of
+    // clipping silently.
+    maxHeight: "85%",
     backgroundColor: Colors.bg,
     borderRadius: BorderRadius.xl,
     borderWidth: 1,
@@ -394,6 +431,8 @@ const styles = StyleSheet.create({
 
   body: { padding: Spacing.lg, paddingTop: Spacing.md },
 
+  growthHint: { ...Typography.caption, color: Colors.muted, textAlign: "center", marginBottom: Spacing.md, lineHeight: 17 },
+
   grid: { flexDirection: "row", flexWrap: "wrap", gap: Spacing.sm },
   card: {
     flexBasis: "47%",
@@ -423,6 +462,15 @@ const styles = StyleSheet.create({
     justifyContent: "center",
   },
   lockIcon: { fontSize: 28 },
+
+  currentBadge: {
+    borderRadius: BorderRadius.full,
+    borderWidth: 1,
+    paddingHorizontal: Spacing.sm,
+    paddingVertical: 2,
+    marginTop: Spacing.xs,
+  },
+  currentBadgeTxt: { ...Typography.label, fontWeight: "800" },
 
   name: { ...Typography.h3, fontWeight: "800", marginTop: Spacing.xs },
   stageName: { ...Typography.caption, color: Colors.muted, marginTop: 1 },
@@ -455,6 +503,13 @@ const styles = StyleSheet.create({
     width: HERO_CROP_SIZE,
     height: HERO_CROP_SIZE,
   },
+  // P1.10 — fixed cap on the ScrollView itself (not relying on flex-shrink
+  // propagation through sheet/detailBg, which isn't guaranteed to bound a
+  // ScrollView's height on its own): normal content (image + name + stage
+  // + story + progress bar) fits well under this, so nothing visibly
+  // changes in the common case; it only kicks in — and scrolls instead of
+  // silently clipping — once story length or OS font-scaling pushes past it.
+  detailScroll: { maxHeight: 460 },
   detailContent: {
     alignItems: "center",
     paddingHorizontal: Spacing.lg,
