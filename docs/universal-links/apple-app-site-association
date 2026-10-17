@@ -1,0 +1,13 @@
+{
+  "applinks": {
+    "details": [
+      {
+        "appIDs": ["9742822G96.app.efred.mobile"],
+        "components": [
+          { "/": "/answer/*", "comment": "Shared answer card -> app/answer/[id].tsx" },
+          { "/": "/player/*", "comment": "Shared profile -> app/player/[id].tsx" }
+        ]
+      }
+    ]
+  }
+}

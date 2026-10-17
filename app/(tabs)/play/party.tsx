@@ -15,33 +15,46 @@ import {
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
-import { Ionicons } from "@expo/vector-icons";
 import { LinearGradient } from "expo-linear-gradient";
 import * as Haptics from "expo-haptics";
 import * as Clipboard from "expo-clipboard";
 import { safeImpact, safeNotification } from "../../../lib/haptics";
 import { playSound } from "../../../lib/sound";
 import { Colors, Spacing, Typography, BorderRadius, PartyModeColors, CategoryColors, Shadow } from "../../../constants/design";
-import { useLangStore, useAuthStore, useRoomStore, useGameStore, useProgressStore, type Room, type Participant, type Answer } from "../../../store";
+import { useLangStore, useAuthStore, useRoomStore, useGameStore, useProgressStore, comboMultiplierForStreak, type Room, type Participant, type Answer } from "../../../store";
 import { ComboBadge } from "../../../components/ComboBadge";
-import { rooms as roomsApi, answers as answersApi, questions as questionsApi, social } from "../../../lib/supabase";
+import { rooms as roomsApi, answers as answersApi, questions as questionsApi, social, supabase } from "../../../lib/supabase";
+import { coalesce } from "../../../lib/coalesce";
+import { partyPerf, setPartyPerfCounters, PARTY_PERF_ENABLED, type PerfFlow } from "../../../lib/partyPerf";
 import type { Enums } from "../../../lib/database.types";
 import { translations, LANGS, type Lang } from "../../../lib/i18n";
 import { flexRow } from "../../../lib/rtl";
 import { Avatar } from "../../../components/Avatar";
 import { GameHUD } from "../../../components/GameHUD";
+import { PartyDailyHandoff } from "../../../components/PartyDailyHandoff";
+import { followUserTracked } from "../../../lib/follow";
+import { notePartyRoomPhase, trackPartyConnectionCreated } from "../../../lib/partyAnalytics";
 import { QuestionAttribution } from "../../../components/QuestionAttribution";
 import { ARENAS } from "../../../lib/arenas";
 import { useOwnCompanion } from "../../../lib/useOwnCompanion";
+import {
+  isOwnRoom, shouldEnterFirstRound, initialRoundAdvanceState, stepRoundAdvance,
+  isCurrentEpoch, canSubmitAnswer, startCountdown, isQuestionSkip, type RoundAdvanceState,
+} from "../../../lib/roomGuards";
+import { NotificationBell } from "../../../components/NotificationBell";
+import { ActionMenu, type ActionMenuItem } from "../../../components/ActionMenu";
+import { canBlockUser, confirmAndBlockUser } from "../../../lib/blocking";
 import ViewShot from "react-native-view-shot";
 import { ShareCard } from "../../../components/ShareCard";
 import { captureAndShare } from "../../../lib/share";
 import { trackEvent } from "../../../lib/analytics";
 import { showAlert, confirmAlert } from "../../../lib/alert";
+import { classifyUgcError, ugcErrorMessage } from "../../../lib/ugcErrors";
 import { ReportModal } from "../../../components/ReportModal";
 import { SectionHeaderLine } from "../../../components/SectionHeaderLine";
 import { TimeCapsuleCard } from "../../../components/TimeCapsuleCard";
 import { JourneyCard } from "../../../components/JourneyCard";
+import { alertIfUgcError } from "../../../lib/ugcAlert";
 
 // ── Types ──────────────────────────────────────────────────────
 type Phase = "entry" | "lobby" | "answering" | "voting" | "scoreboard";
@@ -58,6 +71,10 @@ interface RoundWinner {
   // already the value it renders with no badge.
   style: Style | null;
   isMine: boolean;
+  // XP actually credited for this win, combo bonus included — the finale's
+  // "+N XP" fly-up shows this instead of a hardcoded 100 (see
+  // xpForWinner in applyRoundEnd).
+  xp: number;
 }
 
 interface RoundResult {
@@ -154,11 +171,21 @@ const WAVE_CHAR_SLOTS = 20;
 // rather than closing over component props/state, since the realtime
 // subscription is created once per room-join, not once per render (a
 // closure captured then would go stale the moment room/answers change).
-async function refetchParticipants() {
+//
+// Coalesced (lib/coalesce.ts): every realtime answers/room_participants
+// event used to start its own refetch, unbounded and in parallel — one
+// burst of votes or close_round's writes queued many identical requests,
+// on Android behind OkHttp's 5-requests-per-host limit together with the
+// host's own close_round/advance_round call. Now at most one runs, plus
+// one trailing run that reads fresh state; an awaiting caller still only
+// resumes after a run that started after its call.
+async function fetchParticipantsNow() {
   const room = useRoomStore.getState().room;
   if (!room) return;
   try {
     const rows = await roomsApi.getParticipants(room.id);
+    // Left/switched rooms while in flight — never write another room's list.
+    if (useRoomStore.getState().room?.id !== room.id) return;
     useRoomStore.getState().setParticipants(
       (rows ?? []).map((r: any) => ({
         id: r.id,
@@ -176,11 +203,16 @@ async function refetchParticipants() {
   }
 }
 
-async function refetchAnswers() {
+async function fetchAnswersNow() {
   const room = useRoomStore.getState().room;
   if (!room?.question_id) return;
   try {
     const rows = await answersApi.getForQuestion(room.question_id, room.id);
+    // The room or its question moved on while this was in flight — this
+    // snapshot is for a question no longer on screen; the trailing run (or
+    // the round-advance logic) reads the current one.
+    const now = useRoomStore.getState().room;
+    if (now?.id !== room.id || now?.question_id !== room.question_id) return;
     useGameStore.getState().setAnswers(
       (rows ?? []).map((r: any) => ({
         id: r.id,
@@ -195,6 +227,23 @@ async function refetchAnswers() {
     );
   } catch {
     // Best-effort; the list just stays as it was.
+  }
+}
+
+const refetchParticipants = coalesce(fetchParticipantsNow);
+const refetchAnswers = coalesce(fetchAnswersNow);
+
+// lib/partyPerf.ts "update_received": the rooms UPDATE that ends a round
+// (round_number moves on, or the game ends) and the one that starts the next
+// (round_advanced_at changes). Labelled with the round that was closed /
+// the round being started, the same numbers the host's own marks use.
+function markRoomUpdateForPerf(prev: Room | null, next: Room | null | undefined) {
+  if (!prev || !next || prev.id !== next.id) return;
+  if (next.round_number !== prev.round_number || (next.phase === "ended" && prev.phase !== "ended")) {
+    partyPerf.mark("close_round", "update_received", prev.round_number);
+  }
+  if (next.round_advanced_at && next.round_advanced_at !== prev.round_advanced_at) {
+    partyPerf.mark("next_round", "update_received", next.round_number);
   }
 }
 
@@ -269,6 +318,30 @@ export default function PartyScreen() {
   // no wait for admin action (report_count >= 3 auto-hides server-side,
   // see supabase/sql/reports.sql, but that's independent of this).
   const [reportingId, setReportingId] = useState<string | null>(null);
+  const hideUserAnswers = (userId: string) => setHiddenAnswerIds((prev) => {
+    const next = new Set(prev);
+    useGameStore.getState().answers.forEach((x) => { if (x.user_id === userId) next.add(x.id); });
+    return next;
+  });
+  const answerMenuItems = (answerId: string): ActionMenuItem[] => {
+    const ans = useGameStore.getState().answers.find((x) => x.id === answerId);
+    return [
+      { key: "report", label: `🚩 ${t.safety.reportAction}`, onPress: () => setReportingId(answerId) },
+      ...(canBlockUser(currentUser?.id, ans?.user_id)
+        ? [{
+            key: "block",
+            label: `🚫 ${t.safety.blockUserBtn}`,
+            destructive: true,
+            onPress: () => confirmAndBlockUser({
+              userId: ans!.user_id!,
+              username: ans?.users?.username ?? null,
+              t,
+              onBlocked: hideUserAnswers,
+            }),
+          }]
+        : []),
+    ];
+  };
   const [hiddenAnswerIds, setHiddenAnswerIds] = useState<Set<string>>(new Set());
 
   const myAnswerId = useRef<string | null>(null);
@@ -279,18 +352,10 @@ export default function PartyScreen() {
   // advance effect further down; sharing it would make this depend on
   // effect declaration order for which value it sees mid-commit).
   const skipDetectRef = useRef<{ questionId: string | null; roundNumber: number } | null>(null);
-  // Mirrors room.round_advanced_at — set on join (enterRoom) and updated
-  // whenever the round-advance effect below reacts to a change, so a
-  // client that reconnects mid-scoreboard (or whose socket briefly
-  // dropped right when the host tapped "Continue") still catches up: this
-  // is a real DB column, delivered over the same `rooms` UPDATE realtime
-  // subscription round-end (round_number/phase) already relies on —
-  // unlike the ephemeral broadcast this replaced, a missed update here
-  // just means the NEXT `rooms` fetch (postgres_changes redelivers on
-  // reconnect) still carries the current value. undefined means "not yet
-  // initialized" (distinct from null, meaning "host hasn't advanced a
-  // round in this room yet") so the effect's first run never misfires.
-  const lastRoundAdvancedAtRef = useRef<string | null | undefined>(undefined);
+  // room.round_advanced_at tracking now lives in roundAdvanceRef (below,
+  // lib/roomGuards.ts stepRoundAdvance) — it's a real DB column delivered
+  // over the same `rooms` UPDATE subscription as round end, so a client that
+  // reconnects mid-scoreboard still catches up from the next room row.
   // close_round advances rooms.question_id to the *next* round's question
   // in the same write that advances round_number/phase, and the realtime
   // onRoomUpdate delivers both at once — so by the time a round-end is
@@ -301,6 +366,22 @@ export default function PartyScreen() {
   // new round visibly starts for this client (applyNewRound) — so it
   // stays correct for the whole scoreboard window in between.
   const activeQuestionIdRef = useRef<string | null>(null);
+  // ── Release-blocker guards (device test 2026-10-04, see lib/roomGuards.ts) ──
+  // The room THIS screen entered. Every game-mode tab stays mounted and all
+  // of them share useRoomStore.room — this screen must never act (effects,
+  // timers, submits, round end) on a room another mode's screen put there.
+  const ownRoomIdRef = useRef<string | null>(null);
+  // Bumped on every new round / room change; a slow applyRoundEnd whose
+  // epoch is no longer current discards its result instead of flipping a
+  // newer round back to the old scoreboard.
+  const roundEpochRef = useRef(0);
+  // Last question this client submitted for — at most one answer per
+  // question, and a later timeout never adds a "(no answer)" on top.
+  const submittedQuestionIdRef = useRef<string | null>(null);
+  // round_advanced_at bookkeeping: an advance that arrives before this
+  // client's scoreboard is kept pending instead of being lost.
+  const roundAdvanceRef = useRef<RoundAdvanceState>(initialRoundAdvanceState());
+  const isOwn = () => isOwnRoom(useRoomStore.getState().room?.id, ownRoomIdRef.current);
   // Set right after the host applies a round-end result directly from
   // close_round's response (see handleNextRound/applyRoundEnd) — tells the
   // round-change effect below to skip re-deriving (and re-animating) a
@@ -353,7 +434,11 @@ export default function PartyScreen() {
     [answers]
   );
 
-  const timerRef     = useRef<ReturnType<typeof setInterval> | null>(null);
+  // Stops the running countdown (lib/roomGuards.ts startCountdown).
+  const timerStopRef = useRef<(() => void) | null>(null);
+  // Deadline of the running round's countdown — lets a filter-rejected
+  // submit resume the SAME countdown instead of restarting a fresh one.
+  const lastDeadlineRef = useRef<number | null>(null);
   const progressAnim = useRef(new Animated.Value(1)).current;
   const fadeAnim      = useRef(new Animated.Value(1)).current;
   // Lobby background artwork fade-in — opacity only, native driver. Its
@@ -365,10 +450,45 @@ export default function PartyScreen() {
   // Unmount only — leaveRoom() (used for the explicit "Leave" action) also
   // clears room/participants state, which we don't want here: this just
   // prevents the realtime channel from leaking if the screen unmounts.
+  // ── Opt-in round-transition timing (lib/partyPerf.ts, EXPO_PUBLIC_PARTY_PERF=1).
+  // perfVisibleRef: which flow's "state_applied" is waiting for its first
+  // painted frame. Counters show whether anything piles up round by round:
+  // refetch calls vs. runs actually sent, realtime channels on the socket,
+  // pending reveal timeouts, a running countdown.
+  const perfVisibleRef = useRef<PerfFlow | null>(null);
+  useEffect(() => {
+    if (!PARTY_PERF_ENABLED) return;
+    setPartyPerfCounters(() => {
+      const a = refetchAnswers.stats();
+      const p = refetchParticipants.stats();
+      refetchAnswers.resetStats();
+      refetchParticipants.resetStats();
+      return {
+        answers_calls: a.calls,
+        answers_runs: a.runs,
+        participants_calls: p.calls,
+        participants_runs: p.runs,
+        channels: supabase.getChannels().length,
+        reveal_timeouts: revealTimeoutsRef.current.length,
+        countdown_running: timerStopRef.current ? 1 : 0,
+      };
+    });
+    return () => setPartyPerfCounters(null);
+  }, []);
+  useEffect(() => {
+    const flow = perfVisibleRef.current;
+    if (!flow) return;
+    if ((flow === "close_round" && phase !== "scoreboard") || (flow === "next_round" && phase !== "answering")) return;
+    perfVisibleRef.current = null;
+    const round = useRoomStore.getState().room?.round_number;
+    requestAnimationFrame(() => partyPerf.mark(flow, "visible", round));
+  }, [phase]);
+
   useEffect(() => () => {
     stopTimer();
     stopReveal();
-    useRoomStore.getState().channel?.unsubscribe();
+    // The shared store's channel may belong to another mode's room by now.
+    if (isOwn()) useRoomStore.getState().channel?.unsubscribe();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -386,6 +506,8 @@ export default function PartyScreen() {
   // ── Fetch the room's current question text whenever it changes ──
   useEffect(() => {
     let cancelled = false;
+    // Another mode's room in the shared store — not this screen's question.
+    if (room && !isOwnRoom(room.id, ownRoomIdRef.current)) return;
     if (!room?.question_id) { setQuestionText(t.party.question); setQuestionCredit(null); return; }
     (async () => {
       try {
@@ -428,13 +550,13 @@ export default function PartyScreen() {
   // room-actions/index.ts), so nobody in the room can be past "answering"
   // yet when this fires.
   useEffect(() => {
-    if (!room) return;
+    if (!room || !isOwnRoom(room.id, ownRoomIdRef.current)) return;
     const prev = skipDetectRef.current;
-    skipDetectRef.current = { questionId: room.question_id, roundNumber: room.round_number };
-    if (!prev) return;
-    const questionChanged = room.question_id !== prev.questionId;
-    const sameRound = room.round_number === prev.roundNumber;
-    if (!questionChanged || !sameRound) return;
+    const next = { questionId: room.question_id, roundNumber: room.round_number };
+    skipDetectRef.current = next;
+    // Only a real mid-round skip (see isQuestionSkip) — a new room entered
+    // at the same round number is not one.
+    if (!isQuestionSkip(prev, next, phase, room.phase)) return;
     stopTimer();
     setInput("");
     setPhase("answering");
@@ -446,10 +568,11 @@ export default function PartyScreen() {
 
   // ── Lobby -> playing, driven by the room row (host and joiners alike) ──
   useEffect(() => {
-    if (room?.phase === "playing" && phase === "lobby") {
+    if (shouldEnterFirstRound(room?.phase, phase, isOwnRoom(room?.id, ownRoomIdRef.current))) {
       setPhase("answering");
       startTimer();
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [room?.phase, phase]);
 
   // ── Resolves a round's outcome and shows it — the single place win/tie
@@ -469,6 +592,7 @@ export default function PartyScreen() {
   // only contains winner ids/votes, not the full room for the loser-rank
   // reveal.
   const applyRoundEnd = async (winnerIds: Set<string> | null, isTieOverride: boolean | null) => {
+    if (!isOwn()) return;
     stopTimer();
     const currentRoom = useRoomStore.getState().room;
     // The room this client is playing hasn't changed, but its question_id
@@ -477,10 +601,16 @@ export default function PartyScreen() {
     // this fetches the wrong round's answers entirely.
     const endedQuestionId = activeQuestionIdRef.current;
     if (!currentRoom || !endedQuestionId) return;
+    // A new round (or another room) may start while the fetch below is in
+    // flight — this round end must then never flip the screen back to the
+    // old scoreboard.
+    const epochAtStart = roundEpochRef.current;
+    const stillCurrent = () => isCurrentEpoch(epochAtStart, roundEpochRef.current) && isOwn();
 
     let ending: Answer[] = useGameStore.getState().answers;
     try {
       const rows = await answersApi.getForQuestion(endedQuestionId, currentRoom.id);
+      if (!stillCurrent()) return;
       ending = (rows ?? []).map((r: any) => ({
         id: r.id,
         user_id: r.user_id,
@@ -489,6 +619,7 @@ export default function PartyScreen() {
         style: r.style,
         vote_count: r.vote_count ?? 0,
         is_winner: r.is_winner ?? false,
+        xp_earned: r.xp_earned ?? undefined,
         users: r.users ?? undefined,
       }));
       setAnswers(ending);
@@ -499,6 +630,7 @@ export default function PartyScreen() {
       // without a fresh fetch; otherwise is_winner on the stale cache is
       // still a server-set flag, just possibly a round behind.
     }
+    if (!stillCurrent()) return;
 
     // Falls back to a fresh vote_count comparison only when literally
     // nothing is flagged yet (e.g. this client's refetch raced close_round's
@@ -525,6 +657,22 @@ export default function PartyScreen() {
       decidedWinnerIds: topAnswers.map((a) => a.id),
     });
 
+    // Display only — close_round (room-actions/index.ts) is what actually
+    // credits the XP, and writes the exact amount, combo bonus included,
+    // to answers.xp_earned alongside is_winner. Read that back instead of
+    // showing a flat 100. Fallback while it isn't there yet (this client's
+    // refetch raced close_round): the same curve computed locally — a tie
+    // is a flat 50, and a sole win only knows its combo for this device's
+    // own player (winStreak + 1: recordRoundResult hasn't run for this
+    // round yet, startReveal below does that).
+    const xpForWinner = (a: Answer): number => {
+      if (a.xp_earned) return a.xp_earned;
+      if (isTie) return 50;
+      return a.id === myAnswerId.current
+        ? Math.round(100 * comboMultiplierForStreak(useProgressStore.getState().winStreak + 1))
+        : 100;
+    };
+
     setRoundResult({
       isTie,
       winners: topAnswers.map((w) => ({
@@ -534,17 +682,23 @@ export default function PartyScreen() {
         votes: w.vote_count ?? 0,
         style: null,
         isMine: w.id === myAnswerId.current,
+        xp: xpForWinner(w),
       })),
     });
-    // A sole winner earns the full 100 XP; a tie splits it to 50 XP each
-    // (matches xpPerWinner in room-actions/index.ts close_round). Gated to
-    // anyWinnerFlagged so a client that raced close_round's own writes with
-    // its refetch doesn't credit a win before the server has actually
-    // flagged one.
-    if (anyWinnerFlagged && topAnswers.some((w) => w.id === myAnswerId.current)) {
-      updateLatestAnswer({ won: true, xpDelta: isTie ? 50 : 100 });
+    // A sole winner earns 100 XP x combo; a tie splits it to a flat 50 XP
+    // each (matches xpPerWinner in room-actions/index.ts close_round).
+    // Gated to anyWinnerFlagged so a client that raced close_round's own
+    // writes with its refetch doesn't credit a win before the server has
+    // actually flagged one.
+    const myWinningAnswer = topAnswers.find((w) => w.id === myAnswerId.current);
+    if (anyWinnerFlagged && myWinningAnswer) {
+      updateLatestAnswer({ won: true, xpDelta: xpForWinner(myWinningAnswer) });
     }
     refetchParticipants();
+    if (PARTY_PERF_ENABLED) {
+      partyPerf.mark("close_round", "state_applied", useRoomStore.getState().room?.round_number);
+      perfVisibleRef.current = "close_round";
+    }
     setPhase("scoreboard");
     startReveal(topAnswers, ending);
   };
@@ -553,7 +707,7 @@ export default function PartyScreen() {
   // regardless of whether they were still answering, still voting, or
   // already waiting.
   useEffect(() => {
-    if (!room) return;
+    if (!room || !isOwnRoom(room.id, ownRoomIdRef.current)) return;
     if (lastRoundNumberRef.current === null) {
       lastRoundNumberRef.current = room.round_number;
       return;
@@ -590,12 +744,32 @@ export default function PartyScreen() {
   // this: leaveRoom() (called synchronously inside handleLeave, before
   // endRoom's fire-and-forget request could possibly resolve) unsubscribes
   // the realtime channel before any echo of its own write could arrive.
+  // ── Another mode's screen took over the shared room store (or cleared
+  // it) while this screen was still in its own room: this game is over for
+  // this screen — reset locally only, never leave/end the other room.
   useEffect(() => {
-    if (room?.phase !== "closed") return;
+    if (!ownRoomIdRef.current || room?.id === ownRoomIdRef.current) return;
+    resetLocalRoomState();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [room?.id]);
+
+  useEffect(() => {
+    if (room?.phase !== "closed" || !isOwnRoom(room.id, ownRoomIdRef.current)) return;
     showAlert(t.party.roomClosedTitle, t.party.roomClosedMsg);
     handleLeave();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [room?.phase]);
+
+  // party_completed (lib/partyAnalytics.ts) — fires the moment THIS
+  // screen's own room reaches "ended" after having been seen live,
+  // independent of the results animation or the handoff card, so leaving
+  // early still counts. Idempotent per room id (memory + AsyncStorage).
+  const statsRoomId = room?.id;
+  const statsRoomPhase = room?.phase;
+  useEffect(() => {
+    if (!statsRoomId || !isOwnRoom(statsRoomId, ownRoomIdRef.current)) return;
+    notePartyRoomPhase("party", statsRoomId, statsRoomPhase);
+  }, [statsRoomPhase, statsRoomId]);
 
   // ── Non-host: leave the scoreboard once the host's "Continue" tap lands
   // — see room.round_advanced_at (Room type) and signalRoundAdvance above
@@ -603,23 +777,25 @@ export default function PartyScreen() {
   // already applied this locally the instant it tapped (handleNewRound),
   // so it's excluded here — reacting to its own write would just replay
   // applyNewRound needlessly (harmless, since that's idempotent, but
-  // pointless). Guarded to phase 'scoreboard' so a stray/duplicate update
+  // pointless). Applied only on the scoreboard so a stray/duplicate update
   // (e.g. two realtime deliveries of the same value after a reconnect)
   // can never yank a player who has already moved on back into
-  // applyNewRound's resets.
+  // applyNewRound's resets — but an advance that arrives BEFORE this
+  // client's scoreboard (applyRoundEnd still fetching) is kept pending and
+  // applied the moment the scoreboard is reached, instead of being lost
+  // (that stranded players on the old result). See stepRoundAdvance.
   useEffect(() => {
-    if (!room) return;
-    const value = room.round_advanced_at ?? null;
-    if (lastRoundAdvancedAtRef.current === undefined) {
-      lastRoundAdvancedAtRef.current = value;
-      return;
-    }
-    if (value === lastRoundAdvancedAtRef.current) return;
-    lastRoundAdvancedAtRef.current = value;
-    if (isHost || phase !== "scoreboard") return;
-    applyNewRound();
+    if (!room || !isOwnRoom(room.id, ownRoomIdRef.current)) return;
+    const { state, apply } = stepRoundAdvance(roundAdvanceRef.current, {
+      roundAdvancedAt: room.round_advanced_at,
+      roundNumber: room.round_number,
+      phase,
+      isHost,
+    });
+    roundAdvanceRef.current = state;
+    if (apply) applyNewRound();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [room?.round_advanced_at, phase, isHost]);
+  }, [room?.round_advanced_at, room?.round_number, phase, isHost]);
 
   // ── Host only: once every participant has voted, close the round
   // automatically instead of relying solely on a manual tap. Votes aren't
@@ -630,6 +806,9 @@ export default function PartyScreen() {
   // votes, not exposed for the whole round the way it used to be.
   useEffect(() => {
     if (!isHost || !room || phase !== "voting" || busy) return;
+    // isHost lives in the shared room store — another mode's room must
+    // never be closed from here.
+    if (!isOwnRoom(room.id, ownRoomIdRef.current)) return;
     if (participants.length <= 1) return;
     if (autoClosedRoundRef.current === room.round_number) return;
 
@@ -829,8 +1008,11 @@ export default function PartyScreen() {
       if (isFollowing) {
         await social.unfollowUser(userId);
       } else {
-        await social.followUser(userId);
-        void trackEvent("follow_created", { followed_user_id: userId, source: "party_scoreboard" });
+        // follow_created fires inside followUserTracked, only once the
+        // follow row exists; party_connection_created then fires at most
+        // once per (user, room) — see lib/partyAnalytics.ts.
+        await followUserTracked(userId, "party_scoreboard", { mode: "party", room_id: room?.id ?? null });
+        void trackPartyConnectionCreated("party", room?.id ?? null, userId, "scoreboard");
       }
     } catch {
       setFollowingIds((prev) => {
@@ -887,7 +1069,10 @@ export default function PartyScreen() {
   // Passing Date.now() + ANSWER_TIME*1000 directly sidesteps reading that
   // stale value.
   const startTimer = (deadline?: number) => {
-    if (timerRef.current) clearInterval(timerRef.current);
+    timerStopRef.current?.();
+    timerStopRef.current = null;
+    // Never run a countdown for a room this screen didn't enter.
+    if (!isOwn()) return;
     if (deadline === undefined) {
       const currentRoom = useRoomStore.getState().room;
       const anchorMs = currentRoom?.round_advanced_at
@@ -896,6 +1081,7 @@ export default function PartyScreen() {
       deadline = anchorMs + ANSWER_TIME * 1000;
     }
 
+    lastDeadlineRef.current = deadline;
     const msRemaining = Math.max(0, deadline - Date.now());
     progressAnim.stopAnimation();
     progressAnim.setValue(Math.min(1, msRemaining / (ANSWER_TIME * 1000)));
@@ -905,25 +1091,31 @@ export default function PartyScreen() {
       useNativeDriver: false,
     }).start();
 
+    // startCountdown (lib/roomGuards.ts): the interval handle exists before
+    // the first tick, and expiry fires exactly once — a deadline that has
+    // already passed used to fire handleTimeUp synchronously AND again on
+    // the first interval tick (two "(no answer)" rows).
     let lastRemaining = Infinity;
-    const tick = () => {
-      const remaining = Math.max(0, Math.ceil((deadline! - Date.now()) / 1000));
-      if (remaining !== lastRemaining) {
-        if (remaining <= 5 && remaining > 0) { safeImpact(Haptics.ImpactFeedbackStyle.Light); playSound("tick"); }
-        lastRemaining = remaining;
-      }
-      setTimeLeft(remaining);
-      if (remaining <= 0) {
-        if (timerRef.current) clearInterval(timerRef.current);
+    timerStopRef.current = startCountdown(
+      deadline,
+      (remaining) => {
+        if (remaining !== lastRemaining) {
+          if (remaining <= 5 && remaining > 0) { safeImpact(Haptics.ImpactFeedbackStyle.Light); playSound("tick"); }
+          lastRemaining = remaining;
+        }
+        setTimeLeft(remaining);
+      },
+      () => {
+        timerStopRef.current = null;
         handleTimeUp();
-      }
-    };
-    tick();
-    timerRef.current = setInterval(tick, 1000);
+      },
+      { now: Date.now, setInterval: (fn, ms) => setInterval(fn, ms), clearInterval: (h) => clearInterval(h as ReturnType<typeof setInterval>) },
+    );
   };
 
   const stopTimer = () => {
-    if (timerRef.current) clearInterval(timerRef.current);
+    timerStopRef.current?.();
+    timerStopRef.current = null;
     progressAnim.stopAnimation();
   };
 
@@ -933,10 +1125,19 @@ export default function PartyScreen() {
 
   // ── Room actions ───────────────────────────────────────────────
   const enterRoom = (roomRow: Room, host: boolean) => {
+    // Own the room before it lands in the shared store, so this screen's
+    // effects recognize it on the very first render with it.
+    ownRoomIdRef.current = roomRow.id;
+    roundEpochRef.current += 1;
+    submittedQuestionIdRef.current = null;
+    // Baseline is taken from the room row on the first effect run.
+    roundAdvanceRef.current = initialRoundAdvanceState();
+    // This room's own question is the skip-detection baseline — never the
+    // previous room's (that misread a new room as a "skipped question").
+    skipDetectRef.current = { questionId: roomRow.question_id ?? null, roundNumber: roomRow.round_number };
     setRoom(roomRow);
     setIsHost(host);
     lastRoundNumberRef.current = roomRow.round_number;
-    lastRoundAdvancedAtRef.current = roomRow.round_advanced_at ?? null;
     activeQuestionIdRef.current = roomRow.question_id ?? null;
     refetchParticipants();
 
@@ -946,6 +1147,7 @@ export default function PartyScreen() {
       onAnswerNew: refetchAnswers,
       onVoteUpdate: refetchAnswers,
       onRoomUpdate: (payload: any) => {
+        if (PARTY_PERF_ENABLED) markRoomUpdateForPerf(useRoomStore.getState().room, payload.new as Room);
         useRoomStore.getState().setRoom(payload.new as Room);
       },
     });
@@ -1016,6 +1218,7 @@ export default function PartyScreen() {
       console.log("[Party] room created", roomRow?.id, roomRow?.code);
       enterRoom(roomRow as Room, true);
     } catch (err) {
+      if (alertIfUgcError(err, t)) return;
       // roomsApi.create's error already carries the server's actual
       // response body (see lib/supabase.ts: `room-actions ${status}: ${body}`)
       // — logged in full here since this is exactly the kind of failure
@@ -1065,6 +1268,7 @@ export default function PartyScreen() {
       }
       enterRoom(roomRow as Room, roomRow.host_id === currentUser?.id);
     } catch (err) {
+      if (alertIfUgcError(err, t)) return;
       // "Room mode mismatch" (see join_room's expected_mode check) means
       // this code belongs to some other mode — the rejection itself never
       // says which one, so get_room_mode_by_code (supabase/sql/
@@ -1143,12 +1347,57 @@ export default function PartyScreen() {
   };
 
   const submitAnswer = async (timedOut = false) => {
+    // A timer or tap for a room this screen didn't enter — never write into it.
+    if (!isOwn()) { stopTimer(); return; }
+    const currentRoom = useRoomStore.getState().room;
+    const questionId = currentRoom?.question_id ?? null;
+    // At most one answer per question from this client: a timeout after the
+    // player's own submit (or a second timeout) sends nothing.
+    if (!canSubmitAnswer({
+      questionId,
+      submittedQuestionId: submittedQuestionIdRef.current,
+      timedOut,
+      alreadyAnsweredOnServer: false,
+    })) {
+      stopTimer();
+      // Already answered this question: don't leave the player stuck in
+      // "answering" with a dead button — move on to voting, same as after a
+      // normal submit. (No question at all: nothing to do, as before.)
+      if (questionId) {
+        setInput("");
+        await refetchAnswers();
+        if (isOwn()) setPhase("voting");
+      }
+      return;
+    }
+    // Claimed synchronously, before any await — a concurrent second call
+    // (tap + timeout in the same moment) is rejected by the check above.
+    submittedQuestionIdRef.current = questionId;
     if (!timedOut) { safeImpact(Haptics.ImpactFeedbackStyle.Medium); playSound("submit"); }
     stopTimer();
-    const currentRoom = useRoomStore.getState().room;
     const text = timedOut || !input.trim() ? t.common.noAnswer : input.trim();
 
-    if (currentRoom?.question_id) {
+    // The "(no answer)" fallback is only for a player who really didn't
+    // answer: if the server already has this user's answer for the question
+    // (e.g. an earlier submit whose response got lost), the timeout writes
+    // nothing. On a failed check, the fallback is still sent — never worse
+    // than before.
+    let skipInsert = false;
+    if (timedOut && currentRoom && questionId) {
+      try {
+        skipInsert = !canSubmitAnswer({
+          questionId,
+          submittedQuestionId: null,
+          timedOut,
+          alreadyAnsweredOnServer: await answersApi.hasOwnRoomAnswer(questionId, currentRoom.id),
+        });
+      } catch {
+        skipInsert = false;
+      }
+      if (!isOwn()) return;
+    }
+
+    if (currentRoom?.question_id && !skipInsert) {
       try {
         const real = await answersApi.submit({
           question_id: currentRoom.question_id,
@@ -1175,6 +1424,17 @@ export default function PartyScreen() {
         // what would make this player's answer never exist server-side
         // while their own client still moves on to voting as if it had.
         console.error("[Party] submitAnswer: answers.submit() FAILED", err);
+        const kind = classifyUgcError(err);
+        if (kind) showAlert("", ugcErrorMessage(err, t.safety) ?? "");
+        // Rejected by the content filter: nothing was saved — keep the
+        // player on this question with their text to edit, release the
+        // one-submit lock, and resume the round's original countdown.
+        // (A timeout never lands here: its "(no answer)" text passes.)
+        if (kind === "disallowed" && !timedOut && isOwn()) {
+          submittedQuestionIdRef.current = null;
+          if (lastDeadlineRef.current) startTimer(lastDeadlineRef.current);
+          return;
+        }
       }
     }
 
@@ -1195,7 +1455,12 @@ export default function PartyScreen() {
     setAnswers(answers.map((a) => (a.id === answerId ? { ...a, vote_count: a.vote_count + 1 } : a)));
     try {
       await answersApi.vote(answerId, currentRoom.id);
-    } catch {
+    } catch (err) {
+      if (alertIfUgcError(err, t)) {
+        setHasVoted(false);
+        void refetchAnswers();
+        return;
+      }
       // Best-effort; the next answers/vote realtime event reconciles this.
     }
   };
@@ -1204,8 +1469,10 @@ export default function PartyScreen() {
   const handleNextRound = async () => {
     if (!room || busy) return;
     setBusy(true);
+    partyPerf.mark("close_round", "action", room.round_number);
     try {
       const result = await roomsApi.closeRound(room.id, hostToken ?? undefined);
+      partyPerf.mark("close_round", "request_done", room.round_number);
       if (result.already_closed) {
         // Lost the server-side claim (room-actions/index.ts close_round's
         // atomic phase='scoring' guard) — someone/something else already
@@ -1250,6 +1517,9 @@ export default function PartyScreen() {
   // below calls this with no argument, since by the time it fires
   // room.round_advanced_at already IS the fresh value.
   const applyNewRound = (timerDeadline?: number) => {
+    if (!isOwn()) return;
+    // Any applyRoundEnd still in flight belongs to the previous round now.
+    roundEpochRef.current += 1;
     stopReveal();
     setRevealStage("done");
     resetRound();
@@ -1260,6 +1530,10 @@ export default function PartyScreen() {
     activeQuestionIdRef.current = useRoomStore.getState().room?.question_id ?? null;
     setRoundResult(null);
     setInput("");
+    if (PARTY_PERF_ENABLED) {
+      partyPerf.mark("next_round", "state_applied", useRoomStore.getState().room?.round_number);
+      perfVisibleRef.current = "next_round";
+    }
     setPhase("answering");
     startTimer(timerDeadline);
   };
@@ -1282,6 +1556,7 @@ export default function PartyScreen() {
     if (!currentRoom) return;
     try {
       await roomsApi.advanceRound(currentRoom.id, hostToken ?? undefined);
+      partyPerf.mark("next_round", "request_done", currentRoom.round_number);
     } catch (err) {
       console.error("[Party] advance_round signal failed, retrying:", err);
       try {
@@ -1300,6 +1575,7 @@ export default function PartyScreen() {
     // read the PREVIOUS round's stale room.round_advanced_at. Date.now()
     // here is what the server is about to stamp anyway (this client IS
     // the one causing that write), just without waiting on the round trip.
+    partyPerf.mark("next_round", "action", useRoomStore.getState().room?.round_number);
     applyNewRound(Date.now() + ANSWER_TIME * 1000);
     signalRoundAdvance();
   };
@@ -1339,23 +1615,53 @@ export default function PartyScreen() {
     // could arrive), and if the call fails the room is simply abandoned
     // silently, same as the old fully-local-only behavior — never worse.
     const currentRoom = useRoomStore.getState().room;
-    if (isHost && currentRoom) {
+    // Only this screen's own room is ended/left — if another mode's screen
+    // owns the room in the shared store by now, it must stay untouched.
+    const ownsStoreRoom = isOwn();
+    if (ownsStoreRoom && isHost && currentRoom) {
       roomsApi.endRoom(currentRoom.id, hostToken ?? undefined).catch(() => {});
     }
+    leaveRoomLocally();
+  };
+
+  // Everything handleLeave does EXCEPT ending the room for everyone — only
+  // this client unsubscribes and resets. Used by PartyDailyHandoff's Daily
+  // CTA, which must never close the room or cut other players off from
+  // the results, not even for the host. handleLeave's own behavior is
+  // unchanged (it calls endRoom first, then exactly this).
+  const leaveRoomLocally = () => {
+    // Shared stores (room/channel, game answers) are only cleared when they
+    // still hold this screen's room.
+    if (isOwn()) {
+      leaveRoom();
+      resetRound();
+    }
+    resetLocalRoomState();
+    setSelectedRoomMode(null);
+    setJoinInput("");
+    progressAnim.setValue(1);
+  };
+
+  // This screen's own, local-only game state back to the entry screen —
+  // never touches the shared room/game stores. Used by handleLeave, and on
+  // its own when another mode's screen has taken over the shared room store
+  // (effect below): this screen's game is over then, but the other game
+  // must keep running untouched.
+  const resetLocalRoomState = () => {
     stopTimer();
     stopReveal();
     setRevealStage("done");
-    leaveRoom();
-    resetRound();
+    ownRoomIdRef.current = null;
+    roundEpochRef.current += 1;
+    submittedQuestionIdRef.current = null;
+    roundAdvanceRef.current = initialRoundAdvanceState();
+    skipDetectRef.current = null;
     lastRoundNumberRef.current = null;
     autoClosedRoundRef.current = null;
     myAnswerId.current = null;
     setRoundResult(null);
     setPhase("entry");
-    setSelectedRoomMode(null);
-    setJoinInput("");
     setInput("");
-    progressAnim.setValue(1);
   };
 
   // P1.10 — GameHUD's exit "✕" had no confirmation at all, native to every
@@ -1438,18 +1744,19 @@ export default function PartyScreen() {
           <View style={[styles.topBar, flexRow(isRtl)]}>
             <Text style={styles.wordmark}>Party</Text>
             <View style={styles.topRight}>
-              {/* Feed's own bottom tab was removed (nav restructure —
-                  BOTTOM: Heute/Party/Profil, Feed reachable top-right
-                  instead). Entry phase only — once in an active room,
-                  navigating away mid-round isn't something to surface here. */}
-              <TouchableOpacity
-                style={styles.feedTopBtn}
-                onPress={() => router.push("/(tabs)/feed")}
-                activeOpacity={0.7}
-                accessibilityLabel={t.tabs.feed}
-              >
-                <Ionicons name="albums-outline" size={18} color={Colors.text} />
-              </TouchableOpacity>
+              {/* Global notification entry point (UX revision, 2026-09-23)
+                  — same slot the old "go to feed" shortcut used (Feed is a
+                  bottom tab again, so that shortcut is redundant now).
+                  KNOWN LIMITATION: entry phase only, same restriction that
+                  shortcut already had — once in an active room, this
+                  screen switches to components/GameHUD.tsx (shared with
+                  couple/whosaidit/impostor/guessme), whose fixed 3-slot
+                  layout (exit / title+code / one status chip) has no free
+                  corner for a bell without changing that shared component
+                  for four other game modes this task never asked about.
+                  So the bell is NOT visible for most of an active Party
+                  session — see this feature's report. */}
+              <NotificationBell lang={lang} compact />
               <View style={styles.langPill}>
                 {LANGS.map((l) => (
                   <TouchableOpacity key={l} onPress={() => switchLang(l)}
@@ -2052,14 +2359,13 @@ export default function PartyScreen() {
                       <Text style={styles.voteCountTxt}>❤️ {a.vote_count}</Text>
                       {isVoted && <Text style={styles.votedMark}>{t.common.yourPick}</Text>}
                       {!isOwn && (
-                        <TouchableOpacity
-                          onPress={() => setReportingId(a.id)}
-                          activeOpacity={0.7}
-                          accessibilityLabel={t.report.flagLabel}
-                          style={styles.reportBtn}
-                        >
-                          <Text style={styles.reportBtnTxt}>🚩</Text>
-                        </TouchableOpacity>
+                        <ActionMenu
+                          compact
+                          isRtl={isRtl}
+                          accessibilityLabel={t.safety.moreActionsLabel}
+                          cancelLabel={t.safety.cancelAction}
+                          items={answerMenuItems(a.id)}
+                        />
                       )}
                     </View>
                   </TouchableOpacity>
@@ -2114,14 +2420,13 @@ export default function PartyScreen() {
                           </View>
                           <Text style={styles.rankVotesTxt}>❤️ {r.votes}</Text>
                           {!r.isMine && (
-                            <TouchableOpacity
-                              onPress={() => setReportingId(r.answerId)}
-                              activeOpacity={0.7}
-                              accessibilityLabel={t.report.flagLabel}
-                              style={styles.reportBtn}
-                            >
-                              <Text style={styles.reportBtnTxt}>🚩</Text>
-                            </TouchableOpacity>
+                            <ActionMenu
+                              compact
+                              isRtl={isRtl}
+                              accessibilityLabel={t.safety.moreActionsLabel}
+                              cancelLabel={t.safety.cancelAction}
+                              items={answerMenuItems(r.answerId)}
+                            />
                           )}
                         </View>
                       </Animated.View>
@@ -2181,14 +2486,13 @@ export default function PartyScreen() {
                         <View style={[styles.winnerVotesRow, flexRow(isRtl)]}>
                           <Text style={styles.winnerVotes}>❤️ {w.votes}</Text>
                           {!w.isMine && (
-                            <TouchableOpacity
-                              onPress={() => setReportingId(w.answerId)}
-                              activeOpacity={0.7}
-                              accessibilityLabel={t.report.flagLabel}
-                              style={styles.reportBtn}
-                            >
-                              <Text style={styles.reportBtnTxt}>🚩</Text>
-                            </TouchableOpacity>
+                            <ActionMenu
+                              compact
+                              isRtl={isRtl}
+                              accessibilityLabel={t.safety.moreActionsLabel}
+                              cancelLabel={t.safety.cancelAction}
+                              items={answerMenuItems(w.answerId)}
+                            />
                           )}
                         </View>
                         {w.isMine && (
@@ -2213,7 +2517,7 @@ export default function PartyScreen() {
                               },
                             ]}
                           >
-                            +100 XP
+                            +{w.xp} XP
                           </Animated.Text>
                         )}
                       </View>
@@ -2349,6 +2653,21 @@ export default function PartyScreen() {
                     );
                   })}
 
+                  {/* Strategic realignment Block 1 — game over only (never
+                      between rounds): hand the party back to EFRED Daily.
+                      showFollow={false}: the rows above already have
+                      follow buttons. */}
+                  {room?.phase === "ended" && (
+                    <PartyDailyHandoff
+                      lang={lang}
+                      mode="party"
+                      roomId={room.id}
+                      players={[]}
+                      showFollow={false}
+                      onLeaveRoom={leaveRoomLocally}
+                    />
+                  )}
+
                   {/* Actions */}
                   <View style={styles.scoreActions}>
                     {room?.phase === "ended" ? (
@@ -2462,6 +2781,16 @@ export default function PartyScreen() {
         answerId={reportingId}
         onClose={() => setReportingId(null)}
         onReported={(answerId) => setHiddenAnswerIds((prev) => new Set(prev).add(answerId))}
+        // Block entry point in Party (App Store readiness): hides that
+        // user's answers in this room right away; refetchAnswers filters
+        // blocked users from then on (getBlockedIds).
+        authorUserId={answers.find((a) => a.id === reportingId)?.user_id ?? null}
+        authorUsername={answers.find((a) => a.id === reportingId)?.users?.username ?? null}
+        onBlocked={(userId) => setHiddenAnswerIds((prev) => {
+          const next = new Set(prev);
+          answers.forEach((a) => { if (a.user_id === userId) next.add(a.id); });
+          return next;
+        })}
       />
     </KeyboardAvoidingView>
   );
@@ -2480,10 +2809,6 @@ const styles = StyleSheet.create({
   topBar:   { flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginBottom: Spacing.md },
   wordmark: { fontSize: 18, fontWeight: "800", color: Colors.text, letterSpacing: -0.3, flex: 1 },
   topRight: { flexDirection: "row", alignItems: "center", gap: Spacing.sm },
-  feedTopBtn: {
-    width: 32, height: 32, borderRadius: 16, backgroundColor: Colors.surface,
-    borderWidth: 1, borderColor: Colors.border, alignItems: "center", justifyContent: "center",
-  },
   langPill: { flexDirection: "row", backgroundColor: Colors.surface, borderRadius: BorderRadius.full, borderWidth: 1, borderColor: Colors.border, padding: 3, gap: 2 },
   langBtn:  { paddingHorizontal: 10, paddingVertical: 4, borderRadius: BorderRadius.full },
   langBtnOn:{ backgroundColor: Colors.accent },

@@ -6,6 +6,7 @@ import { persist, createJSONStorage } from "zustand/middleware";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import type { RealtimeChannel } from "@supabase/supabase-js";
 import { levelForXP } from "../lib/leveling";
+import { removeKeysForQuestions } from "../lib/dailyAnswerGuard";
 
 // ── Types ─────────────────────────────────────────────────────
 
@@ -46,6 +47,9 @@ export interface Answer {
   style: string | null;
   vote_count: number;
   is_winner: boolean;
+  // Set by close_round (room-actions) on a Party winner: the XP actually
+  // credited, combo bonus included. Undefined until then / elsewhere.
+  xp_earned?: number;
   users?: { username: string; avatar_url: string | null; level: number };
 }
 
@@ -192,8 +196,11 @@ interface AuthState {
   // starting a second draft (e.g. abandoning this prompt and opening a
   // different catch-up question) silently replaces it, matching "you can
   // only be composing one held answer at a time."
-  pendingAnswerDraft: { questionId: string; text: string; style: string | null } | null;
-  setPendingAnswerDraft: (draft: { questionId: string; text: string; style: string | null } | null) => void;
+  // dailyDate: the publication the draft was written for (Heute: today's
+  // questions.daily_date, Weekly Archive: the archived day) — a question can
+  // be published again later. Absent on drafts saved by older app versions.
+  pendingAnswerDraft: { questionId: string; dailyDate?: string | null; text: string; style: string | null } | null;
+  setPendingAnswerDraft: (draft: { questionId: string; dailyDate?: string | null; text: string; style: string | null } | null) => void;
   // Gates the sell-focused "create an account" nudge (lib/signupNudge.ts)
   // to once per app session, across every trigger — answering, reacting,
   // commenting, following, reporting/blocking. Whichever a guest touches
@@ -213,6 +220,10 @@ interface AuthState {
   // Patches the most recently added entry once a round's vote outcome is
   // known — entries are saved at submit time, before that's decided.
   updateLatestAnswer: (patch: { xpDelta?: number; won?: boolean }) => void;
+  // Takes back the optimistic history entry of an answer the server then
+  // rejected as a duplicate (one answer per publication — app/(tabs)/
+  // index.tsx syncAnswerToBackend). Matched by the entry's own ISO date.
+  removeAnswerFromHistory: (date: string) => void;
   addAnsweredQuestionId: (questionId: string) => void;
   // Admin screen "clear answers" actions (app/(tabs)/admin/index.tsx) —
   // wipes this device's local answered-question cache only. Distinct from
@@ -223,9 +234,13 @@ interface AuthState {
   // Home would keep showing its stale "already answered" phase/dailyIndex
   // for today's questions even though answeredQuestionIds is now empty.
   clearAnsweredQuestionIds: () => void;
+  // answeredQuestionIds holds "<questionId>@<daily_date>" keys (one per
+  // publication answered on this device — lib/dailyAnswerGuard.ts
+  // publicationKey); older app versions stored bare question ids.
   // Admin screen "🔄 Neue Runde starten" (app/(tabs)/admin/index.tsx) —
   // narrower than clearAnsweredQuestionIds: removes only today's 3 daily
-  // question ids (after their DB answer rows are deleted too) instead of
+  // questions' entries, matched by question id in either format (after
+  // their DB answer rows are deleted too) instead of
   // wiping this device's entire answered-question cache, so other test
   // data (bonus-round answers, older daily questions) isn't disturbed.
   // Also flips pendingAnswersReset, same as clearAnsweredQuestionIds, so
@@ -283,6 +298,8 @@ export const useAuthStore = create<AuthState>()(
             ],
           };
         }),
+      removeAnswerFromHistory: (date) =>
+        set((state) => ({ answerHistory: state.answerHistory.filter((e) => e.date !== date) })),
       addAnsweredQuestionId: (questionId) =>
         set((state) =>
           state.answeredQuestionIds.includes(questionId)
@@ -292,7 +309,7 @@ export const useAuthStore = create<AuthState>()(
       clearAnsweredQuestionIds: () => set({ answeredQuestionIds: [], pendingAnswersReset: true }),
       removeAnsweredQuestionIds: (questionIds) =>
         set((state) => ({
-          answeredQuestionIds: state.answeredQuestionIds.filter((id) => !questionIds.includes(id)),
+          answeredQuestionIds: removeKeysForQuestions(state.answeredQuestionIds, questionIds),
           pendingAnswersReset: true,
         })),
       setPendingAnswersReset: (pendingAnswersReset) => set({ pendingAnswersReset }),
@@ -417,10 +434,11 @@ interface ProgressState {
   streakDays: number;
   streakLastDate: string | null;
   totalAnswers: number;
-  // Set by app/_layout.tsx when a fresh DB sync finds the level higher than
-  // this device's last-known (persisted) level — i.e. the player leveled up
-  // since their last session on this device. profile.tsx watches this to
-  // fire the companion's 'evolve' reaction, then clears it. Deliberately
+  // Set by setFromDB when a fresh DB sync finds the level higher than this
+  // device's last-known (persisted) level — i.e. the player leveled up
+  // somewhere this device didn't celebrate (Party win, daily win, reaction
+  // XP, another device). Heute (app/(tabs)/index.tsx) watches this to play
+  // its "Level N!" celebration, then clears it. Deliberately
   // left out of partialize below: it's a one-shot signal, not state to persist.
   pendingEvolution: boolean;
   // Set by Home/Solo/Party the instant the local player's own answer is
@@ -551,6 +569,18 @@ export const useProgressStore = create<ProgressState>()(
           totalAnswers,
           streakLastDate: streakLastDate !== undefined ? streakLastDate : state.streakLastDate,
           winStreak: winStreak !== undefined ? winStreak : state.winStreak,
+          // Any server sync that finds a higher level than this device
+          // knew is a level-up nobody celebrated yet (Party win, daily win,
+          // reaction XP, another device) — flagged here so every caller
+          // reports it the same way. Not from a pristine store (fresh
+          // install, or right after logout — resetAuth resets progress):
+          // that's just the first seed of an existing account, not a
+          // level-up. Heute's own addXP already raised state.level before
+          // its reconcile, so an answer's level-up isn't flagged twice.
+          pendingEvolution:
+            level > state.level && !(state.xp === 0 && state.level === 1)
+              ? true
+              : state.pendingEvolution,
         })),
 
       reset: () => set({ xp: 0, level: 1, streakDays: 0, streakLastDate: null, totalAnswers: 0, winStreak: 0, lastSkipDate: null }),

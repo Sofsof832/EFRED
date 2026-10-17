@@ -6,6 +6,27 @@ Scope: repo at `C:\Users\vw-10\efred` (React Native / Expo app, Supabase backend
 
 ---
 
+## UPDATE 2026-10-04 — App Store readiness (supersedes the sections named below)
+
+The sections below were written on 2026-08-18. These facts have changed since; where they conflict, **this section is current**.
+
+| Topic | Was (2026-08-18) | Now |
+|---|---|---|
+| Crash/diagnostics (§2.3 "Analytics / crash reporting") | None | **Sentry** (`@sentry/react-native` in the app, `deno.land/x/sentry` in the `room-actions` and `notify-engagement` Edge Functions). Data region **EU** (`ingest.de.sentry.io`). Collects crash/JS error reports, stack traces, device/OS model and version, app version/build, OTA update id/channel, the current screen route, navigation/warning/error breadcrumbs, 5 % sampled performance traces, and the **Supabase user id** (no email/username; `sendDefaultPii: false`; plain `console.log` breadcrumbs filtered out — `lib/sentry.ts`). **Disclosure needed** in the privacy policy (draft: `docs/legal/PRIVACY_POLICY_UPDATE.md`). Dashboard setting "Prevent Storing of IP Addresses" must be enabled manually. |
+| Anthropic (§2.3, §5.1) | Every answer sent to Anthropic via `moderate-answer` | **No data goes to Anthropic.** `moderate-answer` was never deployed (live check 2026-10-04) and the app no longer calls it (`lib/supabase.ts` `answers.submit`). Answer moderation is now the database word filter (below). Do **not** list Anthropic as a processor unless that function is deliberately deployed later. |
+| Answer moderation (§5.1) | AI moderation (in practice: none, function not deployed) | Server-side banned-words filter on **every** answer insert — `supabase/sql/answer_content_filter.sql`, same `check_comment_text` / `banned_words` list comments and Profile Questions use. Rejected text is never stored. |
+| Blocking (§5.3) | One-directional mute (content hidden) | Two-directional interaction block enforced server-side — no comments, reactions, follows, Profile-Question answers or notifications between the two, existing follows removed (`supabase/sql/block_enforcement.sql`). Entry points: comment menu, report dialog on answer cards (Feed, Heute, Party), player profile (block + unblock). Pushes also suppressed (`notify-engagement`). |
+| Abusive users | Content could only be hidden | Admin **suspension** (`supabase/sql/user_suspension.sql`): a suspended account can still read and delete itself, but cannot post, comment, react, follow or publish Profile Questions. Triggered from the admin report queue. |
+| Account deletion (§2.4) | (described an older function) | `delete-account` now calls `delete_user_account_data` (one transaction, idempotent) then `auth.admin.deleteUser`. Profile Questions are **anonymised** (owner + date nulled, deactivated) — other users' answers to them remain, consistent with answers/votes. Fixes a live failure: deletion used to fail for anyone who had published a Profile Question (`supabase/sql/account_deletion_profile_question_fix.sql`). |
+| Consent | Informative line under the signup button | Explicit checkbox at signup; `terms_version` (`lib/legal.ts` `TERMS_VERSION`) and `terms_accepted_at` stored in the auth user's metadata; `auth.users.created_at` is the server-side timestamp. **Accounts created before this build have no recorded explicit consent.** |
+| Support contact | Only inside the legal pages | In-app: Settings → "Support & contact" (`lib/legal.ts` `SUPPORT_EMAIL`). |
+| iOS purpose strings (§4.2) | Camera + microphone strings injected by `expo-image-picker` | Removed (`cameraPermission: false`, `microphonePermission: false`); only `NSPhotoLibraryUsageDescription` remains. |
+| Minimum age (§3) | — | Terms of Service state a minimum age of **17**. See `docs/APP_STORE_CONNECT_CHECKLIST.md` for the age-rating analysis. |
+
+The legal pages themselves are hosted outside this repository (`sofsof832.github.io/EFRED`); the proposed text changes are in `docs/legal/` and still have to be published.
+
+---
+
 ## 1. Third-Party Assets and Licences
 
 ### 1.1 Runtime dependencies (package.json)

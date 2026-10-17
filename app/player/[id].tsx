@@ -3,7 +3,9 @@ import { View, Text, ScrollView, TouchableOpacity, ActivityIndicator, StyleSheet
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { Colors, Spacing, Typography, BorderRadius, StyleColors, type StyleKey } from "../../constants/design";
-import { auth, answers as answersApi, social } from "../../lib/supabase";
+import { auth, answers as answersApi, social, users as usersApi } from "../../lib/supabase";
+import { ActionMenu } from "../../components/ActionMenu";
+import { confirmAndBlockUser, unblockUser } from "../../lib/blocking";
 import { useLangStore, useAuthStore } from "../../store";
 import { translations } from "../../lib/i18n";
 import { toggleFollow } from "../../lib/follow";
@@ -172,6 +174,42 @@ export default function PlayerProfileScreen() {
     }
   };
 
+  // ── Block / unblock (App Store readiness, Guideline 1.2) ──
+  // Server-side the block then stops every interaction both ways and the
+  // follow between the two (supabase/sql/block_enforcement.sql).
+  const [isBlockedUser, setIsBlockedUser] = useState(false);
+  const [blockBusy, setBlockBusy] = useState(false);
+  const currentUserId = currentUser?.id ?? null;
+  useEffect(() => {
+    let cancelled = false;
+    if (!id || !currentUserId || currentUserId === id) { setIsBlockedUser(false); return; }
+    usersApi.isBlocked(id).then((blocked) => { if (!cancelled) setIsBlockedUser(blocked); });
+    return () => { cancelled = true; };
+  }, [id, currentUserId]);
+
+  const handleToggleBlock = () => {
+    if (!id || !currentUser || blockBusy) return;
+    if (isBlockedUser) {
+      setBlockBusy(true);
+      unblockUser({ userId: id, t, onUnblocked: () => setIsBlockedUser(false) })
+        .finally(() => setBlockBusy(false));
+      return;
+    }
+    confirmAndBlockUser({
+      userId: id,
+      username: profile?.username ?? null,
+      t,
+      onBlocked: () => {
+        setIsBlockedUser(true);
+        // The block also ended any follow between the two (server-side).
+        if (isFollowingUser) {
+          setIsFollowingUser(false);
+          setFollowerCount((c) => Math.max(0, c - 1));
+        }
+      },
+    });
+  };
+
   const handleToggleFollow = () => {
     if (!id || followBusy) return;
     toggleFollow({
@@ -238,13 +276,28 @@ export default function PlayerProfileScreen() {
         />
       }
     >
-      <TouchableOpacity
-        style={[styles.backBtnInline, { alignSelf: isRtl ? "flex-end" : "flex-start" }]}
-        onPress={() => router.back()}
-        activeOpacity={0.7}
-      >
-        <Text style={styles.backIcon}>{isRtl ? "→" : "←"}</Text>
-      </TouchableOpacity>
+      <View style={[styles.headerRow, flexRow(isRtl)]}>
+        <TouchableOpacity
+          style={styles.backBtnInline}
+          onPress={() => router.back()}
+          activeOpacity={0.7}
+        >
+          <Text style={styles.backIcon}>{isRtl ? "→" : "←"}</Text>
+        </TouchableOpacity>
+        {/* ⋯ -> Block / Unblock (App Store Guideline 1.2) */}
+        {!isOwnProfile && !!currentUser && (
+          <ActionMenu
+            isRtl={isRtl}
+            accessibilityLabel={t.safety.moreActionsLabel}
+            cancelLabel={t.safety.cancelAction}
+            items={[
+              isBlockedUser
+                ? { key: "unblock", label: t.safety.unblockBtn, onPress: handleToggleBlock }
+                : { key: "block", label: `🚫 ${t.safety.blockUserBtn}`, destructive: true, onPress: handleToggleBlock },
+            ]}
+          />
+        )}
+      </View>
 
       {/* ── Avatar + identity ─────────────────────────────── */}
       <View style={styles.avatarSection}>
@@ -291,6 +344,10 @@ export default function PlayerProfileScreen() {
               </Text>
             )}
           </TouchableOpacity>
+        )}
+
+        {isBlockedUser && (
+          <Text style={[styles.blockedNote, isRtl && styles.rtl]}>🚫 {t.safety.blockedToastNamed(`@${profile.username}`)}</Text>
         )}
       </View>
 
@@ -443,6 +500,8 @@ const styles = StyleSheet.create({
   followCounts: { ...Typography.body, color: Colors.sub, fontWeight: "600" },
   followCountsDot: { ...Typography.body, color: Colors.muted },
 
+  headerRow: { alignItems: "center", justifyContent: "space-between" },
+  blockedNote: { ...Typography.caption, color: Colors.muted, marginTop: Spacing.xs },
   followBtn: {
     marginTop: Spacing.xs,
     minWidth: 150,

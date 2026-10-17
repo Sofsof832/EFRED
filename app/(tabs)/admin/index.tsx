@@ -25,6 +25,7 @@ import { Companion, CompanionEgg } from "../../../components/Companion";
 import { companionForStyle, stageForStyleCount } from "../../../lib/companions";
 import { ARENAS } from "../../../lib/arenas";
 import { showAlert, confirmAlert } from "../../../lib/alert";
+import { AdminSuspensionsPanel } from "../../../components/AdminSuspensionsPanel";
 import { SectionHeaderLine } from "../../../components/SectionHeaderLine";
 
 type Section = "stats" | "questions" | "users" | "self" | "reports";
@@ -582,6 +583,31 @@ export default function AdminScreen() {
     } finally {
       setReviewingReportId(null);
     }
+  };
+
+  // Suspend the author of a reported answer (supabase/sql/user_suspension.sql)
+  // — the RPC resolves the author from the report, no user id in the UI.
+  // Content removal stays a separate decision ("Entfernen" above).
+  const handleSuspendAuthor = (reportId: string) => {
+    if (reviewingReportId) return;
+    confirmAlert({
+      title: t.safety.adminSuspendConfirmTitle,
+      message: t.safety.adminSuspendConfirmMsg,
+      confirmLabel: t.safety.adminSuspendBtn,
+      cancelLabel: t.common.endRoomConfirmCancel,
+      destructive: true,
+      onConfirm: async () => {
+        setReviewingReportId(reportId);
+        try {
+          const suspended = await admin.suspendReportAuthor(reportId);
+          showAlert("", suspended ? t.safety.adminSuspendedToast : t.safety.adminSuspendNotPossibleMsg);
+        } catch {
+          showAlert("", t.safety.adminSuspendFailedMsg);
+        } finally {
+          setReviewingReportId(null);
+        }
+      },
+    });
   };
 
   const langKey = lang.toLowerCase() as "de" | "ar" | "en";
@@ -1967,6 +1993,9 @@ export default function AdminScreen() {
                 </TouchableOpacity>
               </View>
             )}
+
+            {/* Suspend / unsuspend users (App Store Guideline 1.2) */}
+            <AdminSuspensionsPanel t={t} isRtl={isRtl} currentUserId={currentUser?.id ?? null} />
           </View>
         )}
 
@@ -2064,6 +2093,14 @@ export default function AdminScreen() {
                           : <Text style={styles.rejectBtnTxt}>{t.admin.reportsRemoveBtn}</Text>}
                       </TouchableOpacity>
                     </View>
+                    <TouchableOpacity
+                      onPress={() => handleSuspendAuthor(r.id)}
+                      activeOpacity={0.85}
+                      disabled={busy}
+                      style={{ alignSelf: "center", minHeight: 44, justifyContent: "center", paddingHorizontal: Spacing.md }}
+                    >
+                      <Text style={styles.rejectBtnTxt}>🚫 {t.safety.adminSuspendBtn}</Text>
+                    </TouchableOpacity>
                   </View>
                 );
               })

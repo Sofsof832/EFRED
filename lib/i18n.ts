@@ -1,5 +1,3 @@
-import type { CompanionType } from "./companions";
-
 export type Lang = "DE" | "AR" | "EN";
 export const LANGS: Lang[] = ["EN", "DE", "AR"];
 
@@ -43,8 +41,69 @@ export interface Translations {
     heute: string;
     feed: string;
     party: string;
+    community: string;
     profil: string;
     admin: string;
+  };
+  // New bottom tab (QA fix, 2026-09-22) — reuses profileQuestion (the
+  // "Frag die Community" flow) as its central CTA for signed-in players;
+  // this section only holds the guest-only card's copy (guestTitle reuses
+  // profileQuestion.emptyTitle's exact wording at the call site rather
+  // than duplicating it here — only guestSubtitle is new). See
+  // app/(tabs)/community.tsx.
+  community: {
+    guestSubtitle: string;
+    // "Bühne" pass (UX, 2026-09-23) — the small eyebrow label + one-line
+    // emotional tagline on the dominant hero at the top of the screen.
+    // Everything else on that hero (the question itself, the answer CTA,
+    // participant activity) already comes from components/
+    // ProfileQuestionSection.tsx unchanged — these two strings are the
+    // only new copy this pass needed.
+    stageEyebrow: string;
+    stageTagline: string;
+  };
+  // App Store readiness (2026-10-04) — UGC safety, support, consent.
+  // Server error -> message mapping lives in lib/ugcErrors.ts.
+  safety: {
+    disallowedContentMsg: string;
+    interactionBlockedMsg: string;
+    accountSuspendedMsg: string;
+    blockUserBtn: string;
+    unblockBtn: string;
+    unblockedToast: string;
+    unblockFailedMsg: string;
+    supportRowLabel: string;
+    supportFallbackTitle: string;
+    supportFallbackMsg: (email: string) => string;
+    consentBefore: string;
+    consentAfter: string;
+    consentRequiredMsg: string;
+    adminSuspendBtn: string;
+    adminSuspendConfirmTitle: string;
+    adminSuspendConfirmMsg: string;
+    adminSuspendedToast: string;
+    adminSuspendNotPossibleMsg: string;
+    adminSuspendFailedMsg: string;
+    // ⋯ action menu (answer cards, player profile)
+    moreActionsLabel: string;
+    reportAction: string;
+    cancelAction: string;
+    // Block confirmation — names who is blocked and what it means
+    blockConfirmTitle: (name: string) => string;
+    blockConfirmMsg: string;
+    blockedToastNamed: (name: string) => string;
+    blockFailedMsg: string;
+    someUser: string;
+    // Admin: suspended users panel
+    adminSuspensionsTitle: string;
+    adminSearchPlaceholder: string;
+    adminSearchNoResults: string;
+    adminNoSuspensions: string;
+    adminSuspendUserBtn: string;
+    adminUnsuspendBtn: string;
+    adminUserSuspendedToast: (name: string) => string;
+    adminUserUnsuspendedToast: (name: string) => string;
+    adminLoadFailedMsg: string;
   };
   onboarding: {
     skip: string;
@@ -75,8 +134,6 @@ export interface Translations {
     editAnswer: string;
     profileMsg: string;
     profileCta: string;
-    liveBannerMsg: string;
-    liveBannerCta: string;
     liveBadge: string;
     worldPulseTeaser: (count: string) => string;
     dailyNotConfiguredMsg: string;
@@ -152,6 +209,28 @@ export interface Translations {
     // Near-miss badge on results, reaction-count phrasing — Phase 2's
     // replacement for common.nearMiss (same reservation as above).
     nearMissReactions: (n: number) => string;
+    // Block 2B — per question_type placeholder + optional sentence starters
+    // for the Heute input (lib/answerStarters.ts). Keyed by
+    // questions.question_type; a missing type falls back to `placeholder`.
+    answerPrompts: Record<string, { placeholder: string; starters: string[] }>;
+    starterChipA11y: (starter: string) => string;
+    // Soft limit: the time is over, nothing was sent, the draft stays
+    // editable and is only sent by an explicit tap. Takes the seconds so the
+    // copy always matches ANSWER_TIME (lib/dailyTimer.ts).
+    timeUpDraftKept: (seconds: number) => string;
+    timeUpEmpty: (seconds: number) => string;
+    // One daily answer per account (lib/dailyAnswerGuard.ts): shown instead
+    // of a success moment when this account already answered the question.
+    alreadyAnsweredMsg: string;
+    // Block 2B — results: the player's own answer card + reaction wording.
+    yourAnswerTitle: string;
+    ownNoReactionsYet: string;
+    resultsSortedHint: string;
+    worldMoodHint: string;
+    // Block 2B — secondary zone (Antwort/Kommentar des Tages, Wochenarchiv)
+    // collapse toggle.
+    moreCommunityShow: string;
+    moreCommunityHide: string;
   };
   // Same sell-not-block nudge as home.answerRequiresAccountTitle/Msg
   // (lib/signupNudge.ts, t.home.createAccountCta as the button, once per
@@ -171,6 +250,11 @@ export interface Translations {
   progress: {
     xpGained: (n: number) => string;
     levelUp: (n: number) => string;
+    // Prefix on Profile's level badge (CompanionXPRing) — marks that ring
+    // as player level, not companion progress.
+    levelShort: string;
+    // Profile, under the rank line — XP left to the next level.
+    xpToNextLevel: (xp: number, nextLevel: number) => string;
     streakBrokenTitle: string;
     streakBrokenMsg: string;
     streakBrokenCta: string;
@@ -345,6 +429,13 @@ export interface Translations {
     totalScore: string;
     historyTitle: string;
     historyEmpty: string;
+    // UX pass, 2026-09-23 — profile.tsx's history section collapsed from
+    // a full inline list to a compact summary card (historyCount, plus an
+    // optional 1-answer preview reusing historyTitle/historyEmpty as
+    // before) that opens app/my-answers.tsx (historyAllTitle) for the
+    // full paginated list.
+    historyCount: (n: number) => string;
+    historyAllTitle: string;
     wonBadge: string;
     avatarUploadFailedMsg: string;
     deleteAccountBtn: string;
@@ -396,6 +487,14 @@ export interface Translations {
     noAnswersYet: string;
     publishFailedMsg: string;
     answerFailedMsg: string;
+    // Own-profile layout (ProfileQuestionSection): "+ new question" CTA on
+    // top, "your question today" below, an older closed question only as
+    // read-only history underneath — never in place of today's slot.
+    newQuestionBtn: string;
+    todayTitle: string;
+    todayEmpty: string;
+    lastQuestionTitle: string;
+    nextQuestionHint: string;
   };
   resetPassword: {
     title: string;
@@ -442,7 +541,13 @@ export interface Translations {
     eggHint: string;
     mysteryHint: string;
     stageLine: (name: string, stage: number) => string;
-    reactions: Record<CompanionType, string>;
+    // Brief toast after the player's own Daily Question answer. Must never
+    // imply the answer itself grew the companion — only other people's
+    // reactions to it do (get_style_counts counts received reactions).
+    answerToast: (name: string) => string;
+    // Which reaction emoji feeds which companion — CompanionShowcase's
+    // detail view (grid shows the emoji itself next to each companion).
+    fedBy: (emoji: string, name: string) => string;
     showcaseBtn: string;
     showcaseTitle: string;
     // Plain (no emoji) short label for the SAMMLUNG tile row on
@@ -464,6 +569,43 @@ export interface Translations {
     // (CompanionShowcase's grid) — makes "which one is active" explicit
     // instead of relying on the border highlight alone.
     currentBadge: string;
+    // components/CompanionEvolutionOverlay.tsx (QA pass, 2026-09-22) — the
+    // big-reveal headline for a real companion swap (Fall B). A same-
+    // companion stage-up (Fall A) reuses the existing companionCardRef
+    // triggerReaction("evolve") animation on app/(tabs)/profile.tsx's own
+    // companion card with no separate text — that card's name/stage label
+    // is already live-derived, so it reads the new stage the instant it
+    // changes. The exact "Dein Begleiter hat sich verändert" framing this
+    // task's spec asked for, parameterized by the new companion's name.
+    evolvedNewCompanion: (name: string) => string;
+    // Strategic realignment Block 1 — the "still forming" state for a
+    // player with no received reactions yet (useOwnCompanion returns
+    // companion === null). Purely copy: no companion logic depends on it.
+    stillFormingTitle: string;
+    // Post-answer toast variant for that state (app/(tabs)/index.tsx) —
+    // previously a brand-new player got no companion message at all,
+    // because the toast only rendered once a companion existed.
+    stillFormingToast: string;
+  };
+  // Strategic realignment Block 1 — components/SocialPayoffCard.tsx, shown
+  // in Heute's results phase right after answering while the player's
+  // companion is still forming or right after the first answer.
+  socialPayoff: {
+    liveTitle: string;
+    body: string;
+    // The four reaction emojis are rendered separately; this is the line
+    // under them ("each reaction shapes your companion").
+    reactionLegend: string;
+    seeAnswerCta: string;
+    exploreFeedCta: string;
+  };
+  // Strategic realignment Block 1 — components/PartyDailyHandoff.tsx, the
+  // game-over card in all five room modes.
+  partyHandoff: {
+    title: string;
+    body: string;
+    dailyCta: string;
+    connectTitle: string;
   };
   share: {
     shareBtn: string;
@@ -515,6 +657,18 @@ export interface Translations {
     followText: (name: string) => string;
     commentText: (name: string) => string;
     reactionText: (name: string) => string;
+    // New (QA pass, 2026-09-22): commentReactionText/evolutionText are new
+    // types (supabase/sql/engagement_notifications_v2.sql).
+    // profileQuestionAnswerText fixes a pre-existing gap — that type was
+    // already live on the DB (profile_daily_question.sql) but had no
+    // client-side text, so it silently fell through to reactionText.
+    commentReactionText: (name: string) => string;
+    profileQuestionAnswerText: (name: string) => string;
+    evolutionText: string;
+    // content_removed_notifications.sql / profile_question_published_notify.sql
+    answerRemovedText: string;
+    commentRemovedText: string;
+    profileQuestionPublishedText: (name: string) => string;
     justNowLabel: string;
     minutesAgoLabel: (n: number) => string;
     hoursAgoLabel: (n: number) => string;
@@ -1235,20 +1389,64 @@ export const translations: Record<Lang, Translations> = {
       endRoomConfirmCancel: "Abbrechen",
     },
     tabs: {
-      heute:  "Heute",
-      feed:   "Feed",
-      party:  "Party",
-      profil: "Profil",
-      admin:  "Admin",
+      heute:     "Heute",
+      feed:      "Feed",
+      party:     "Party",
+      community: "Community",
+      profil:    "Profil",
+      admin:     "Admin",
+    },
+    community: {
+      guestSubtitle: "Melde dich an, um eine eigene Frage zu stellen oder zu antworten.",
+      stageEyebrow: "COMMUNITY",
+      stageTagline: "Stell eine Frage. Hör zu. Sei ehrlich.",
+    },
+    safety: {
+      disallowedContentMsg: "Deine Antwort enthält unangemessene Sprache und wurde nicht veröffentlicht.",
+      interactionBlockedMsg: "Das ist nicht möglich – einer von euch hat den anderen blockiert.",
+      accountSuspendedMsg: "Dein Konto wurde wegen Verstößen gegen die Nutzungsbedingungen gesperrt. Bei Fragen wende dich an den Support.",
+      blockUserBtn: "Nutzer blockieren",
+      unblockBtn: "Blockierung aufheben",
+      unblockedToast: "Blockierung aufgehoben.",
+      unblockFailedMsg: "Aufheben fehlgeschlagen. Bitte versuch es erneut.",
+      supportRowLabel: "Support & Kontakt",
+      supportFallbackTitle: "Support",
+      supportFallbackMsg: (email) => `Schreib uns an: ${email}`,
+      consentBefore: "Ich akzeptiere die ",
+      consentAfter: ". Beleidigende oder missbräuchliche Inhalte sind nicht erlaubt.",
+      consentRequiredMsg: "Bitte akzeptiere die Nutzungsbedingungen und die Datenschutzerklärung.",
+      adminSuspendBtn: "Autor sperren",
+      adminSuspendConfirmTitle: "Autor sperren?",
+      adminSuspendConfirmMsg: "Der Autor kann danach nichts mehr posten, kommentieren, reagieren oder folgen.",
+      adminSuspendedToast: "Autor gesperrt.",
+      adminSuspendNotPossibleMsg: "Diese Antwort hat keinen Account-Autor (Gast oder gelöscht).",
+      adminSuspendFailedMsg: "Sperren fehlgeschlagen.",
+      moreActionsLabel: "Weitere Optionen",
+      reportAction: "Melden",
+      cancelAction: "Abbrechen",
+      blockConfirmTitle: (name) => `${name} blockieren?`,
+      blockConfirmMsg: "Diese Person kann dir dann nicht mehr folgen, deine Beiträge nicht kommentieren oder darauf reagieren und dir keine Benachrichtigungen mehr auslösen. Du siehst ihre Inhalte nicht mehr. Du kannst das jederzeit in ihrem Profil aufheben.",
+      blockedToastNamed: (name) => `${name} ist blockiert.`,
+      blockFailedMsg: "Blockieren fehlgeschlagen. Bitte versuch es erneut.",
+      someUser: "Diese Person",
+      adminSuspensionsTitle: "Gesperrte Nutzer",
+      adminSearchPlaceholder: "Benutzername suchen …",
+      adminSearchNoResults: "Keine Nutzer gefunden.",
+      adminNoSuspensions: "Keine gesperrten Nutzer.",
+      adminSuspendUserBtn: "Sperren",
+      adminUnsuspendBtn: "Entsperren",
+      adminUserSuspendedToast: (name) => `${name} wurde gesperrt.`,
+      adminUserUnsuspendedToast: (name) => `${name} wurde entsperrt.`,
+      adminLoadFailedMsg: "Laden fehlgeschlagen.",
     },
     onboarding: {
       skip:           "Überspringen",
       card1Title:     "Was wäre wenn?",
       card1Subtitle:  "Beantworte jeden Tag eine neue hypothetische Frage — ganz in deinem Stil.",
-      card2Title:     "Was denken andere?",
-      card2Subtitle:  "Sieh die Antworten anderer und reagiere mit Emojis.",
+      card2Title:     "Wie sehen dich andere?",
+      card2Subtitle:  "Andere reagieren auf deine Antworten — und du auf ihre.",
       card3Title:     "Dein Begleiter",
-      card3Subtitle:  "Andere Menschen formen deinen Begleiter durch ihre Reaktionen.",
+      card3Subtitle:  "Wie andere auf dich reagieren, formt deinen Begleiter. Am Anfang ist er noch im Entstehen.",
       chooseLanguage: "Wähle deine Sprache",
       chooseLanguageSubtitle: "Danach geht's direkt los.",
     },
@@ -1264,8 +1462,6 @@ export const translations: Record<Lang, Translations> = {
       editAnswer:    "Antwort ändern",
       profileMsg:    "Erstelle ein Profil — speichere deine Antworten, sammle XP und schalte mehr frei!",
       profileCta:    "Profil erstellen",
-      liveBannerMsg: "Sara Talks ist jetzt live — stell deine Frage!",
-      liveBannerCta: "Zur Fan-Bühne →",
       liveBadge:       "🌍 HEUTE",
       worldPulseTeaser: (count) => `${count} Menschen haben heute schon geantwortet`,
       dailyNotConfiguredMsg: "Die heutigen Fragen kommen bald…",
@@ -1294,6 +1490,28 @@ export const translations: Record<Lang, Translations> = {
       skipLimitReachedMsg: "Du hast dein tägliches Überspringen schon genutzt — beantworte diese Frage, um weiterzugehen.",
       reactionsCount: (n) => `${n} Reaktion${n === 1 ? "" : "en"}`,
       nearMissReactions: (n) => `Nur ${n} Reaktion${n === 1 ? "" : "en"} gefehlt! 😤`,
+      answerPrompts: {
+        hypothetical: { placeholder: "Stell dir vor … was würdest du tun?", starters: ["Ich würde", "Als Erstes würde ich"] },
+        confession:   { placeholder: "Sei ehrlich – hier urteilt niemand.", starters: ["Ehrlich gesagt", "Ich gebe zu"] },
+        memory:       { placeholder: "Welcher Moment fällt dir zuerst ein?", starters: ["Ich erinnere mich an", "Einmal habe ich"] },
+        dilemma:      { placeholder: "Wofür entscheidest du dich – und warum?", starters: ["Ich wähle", "Für mich ganz klar"] },
+        hot_take:     { placeholder: "Deine ehrliche Meinung in einem Satz.", starters: ["Meiner Meinung nach", "Ganz ehrlich:"] },
+        prediction:   { placeholder: "Was glaubst du, wird passieren?", starters: ["Ich glaube, dass", "In ein paar Jahren"] },
+        persuade:     { placeholder: "Überzeug uns in einem Satz.", starters: ["Du solltest", "Stell dir vor"] },
+        superlative:  { placeholder: "Wer oder was ist es für dich?", starters: ["Für mich ist es", "Ganz klar:"] },
+        judgment:     { placeholder: "Richtig oder falsch – was denkst du?", starters: ["Ich finde das", "Es kommt darauf an:"] },
+        perspective:  { placeholder: "Wie siehst du das aus deiner Sicht?", starters: ["Aus meiner Sicht", "Ich kann verstehen, dass"] },
+      },
+      starterChipA11y: (s) => `Satzanfang einfügen: ${s}`,
+      timeUpDraftKept: (s) => `⏰ Die ${s} Sekunden sind vorbei – deine Antwort bleibt erhalten. Du kannst sie weiter bearbeiten und absenden, wann du willst. Nichts wird automatisch gesendet.`,
+      timeUpEmpty: (s) => `⏰ Die ${s} Sekunden sind vorbei – du kannst trotzdem noch antworten und selbst absenden.`,
+      alreadyAnsweredMsg: "Du hast diese Frage mit deinem Konto schon beantwortet. Hier ist deine gespeicherte Antwort – eine zweite Antwort ist nicht möglich.",
+      yourAnswerTitle: "Deine Antwort",
+      ownNoReactionsYet: "Noch keine Reaktionen – die anderen sehen deine Antwort jetzt.",
+      resultsSortedHint: "Sortiert nach Reaktionen – je mehr Leute reagieren, desto weiter oben.",
+      worldMoodHint: "Anteil aller heutigen Reaktionen nach Stil",
+      moreCommunityShow: "Mehr aus der Community anzeigen",
+      moreCommunityHide: "Weniger anzeigen",
     },
     signupNudge: {
       conversationTitle: "Sei Teil der Unterhaltung",
@@ -1306,6 +1524,8 @@ export const translations: Record<Lang, Translations> = {
     progress: {
       xpGained:                (n) => `+${n} XP`,
       levelUp:                 (n) => `Level ${n}!`,
+      levelShort:              "Lv",
+      xpToNextLevel:           (xp, next) => `Noch ${xp} XP bis Level ${next}`,
       streakBrokenTitle:       "Streak unterbrochen",
       streakBrokenMsg:         "Du hast mehr als einen Tag ausgesetzt — dein Streak wurde zurückgesetzt. Neue Runde, neuer Anfang!",
       streakBrokenCta:         "Weiter",
@@ -1447,6 +1667,8 @@ export const translations: Record<Lang, Translations> = {
       totalScore:          "Punkte",
       historyTitle:        "Meine Antworten",
       historyEmpty:        "Noch keine Antworten — spiel deine erste Runde!",
+      historyCount:        (n) => `${n} Antwort${n === 1 ? "" : "en"}`,
+      historyAllTitle:     "Alle meine Antworten",
       wonBadge:            "Gewonnen",
       avatarUploadFailedMsg:     "Foto konnte nicht hochgeladen werden.",
       deleteAccountBtn:          "Konto löschen",
@@ -1488,6 +1710,11 @@ export const translations: Record<Lang, Translations> = {
       noAnswersYet:        "Noch keine Antworten.",
       publishFailedMsg:    "Frage konnte nicht veröffentlicht werden.",
       answerFailedMsg:     "Antwort konnte nicht gespeichert werden.",
+      newQuestionBtn:      "+ Neue Frage stellen",
+      todayTitle:          "Deine heutige Frage",
+      todayEmpty:          "Stell deiner Community eine Frage",
+      lastQuestionTitle:   "Deine letzte Frage",
+      nextQuestionHint:    "Nächste Frage ab 00:00 UTC möglich",
     },
     resetPassword: {
       title:                    "Neues Passwort festlegen",
@@ -1521,15 +1748,11 @@ export const translations: Record<Lang, Translations> = {
       dailyQuestionCta: "Du hast eine unbeantwortete Tagesfrage",
     },
     companion: {
-      eggHint:     "Antworte, um dein Wesen zu erwecken",
-      mysteryHint: "Noch kein Wesen erweckt.",
+      eggHint:     "Noch im Entstehen — Reaktionen formen ihn",
+      mysteryHint: "Begleiter noch im Entstehen.",
       stageLine:   (name, stage) => `${name} · Stufe ${stage}`,
-      reactions: {
-        anka:    "Mutige Wahl! 🔥",
-        dschinn: "Haha, guter Move! 😄",
-        saqr:    "Ehrlich und klar. 💎",
-        layla:   "Von Herzen. 💜",
-      },
+      answerToast: (name) => `Antwort ist raus! Wenn andere reagieren, wächst ${name}.`,
+      fedBy:       (emoji, name) => `Jede ${emoji}-Reaktion auf deine Antworten lässt ${name} wachsen.`,
       showcaseBtn:   "Meine Begleiter",
       showcaseTitle: "Begleiter-Sammlung",
       tileLabel:     "Begleiter",
@@ -1548,6 +1771,22 @@ export const translations: Record<Lang, Translations> = {
       loadingProgress: "Fortschritt wird geladen …",
       growthHint:   "Dein Begleiter wächst durch die Reaktionen anderer auf deine Antworten.",
       currentBadge: "Aktueller Begleiter",
+      evolvedNewCompanion:  (name) => `Dein Begleiter hat sich verändert: Jetzt ${name}!`,
+      stillFormingTitle: "Noch im Entstehen",
+      stillFormingToast: "Antwort ist raus! Dein Begleiter entsteht noch — wie andere auf dich reagieren, formt ihn.",
+    },
+    socialPayoff: {
+      liveTitle:        "Deine Antwort ist live 🌍",
+      body:             "Alle, die diese Frage beantworten, sehen deine Antwort und können jetzt darauf reagieren.",
+      reactionLegend:   "Jede Reaktion formt deinen Begleiter.",
+      seeAnswerCta:     "Deine Antwort ansehen",
+      exploreFeedCta:   "Auf andere reagieren",
+    },
+    partyHandoff: {
+      title:        "Sieh morgen, was deine Freunde denken.",
+      body:         "Jeden Tag wartet eine neue Frage — antworte und finde heraus, wie andere dich sehen.",
+      dailyCta:     "Zur Frage des Tages",
+      connectTitle: "Bleibt in Verbindung",
     },
     share: {
       shareBtn:     "Teilen",
@@ -1582,7 +1821,7 @@ export const translations: Record<Lang, Translations> = {
       ],
     },
     notifications: {
-      prePromptMsg:        "🌍 Willst du erinnert werden, wenn die Welt eine neue Frage denkt?",
+      prePromptMsg:        "🌍 Sollen wir dir Bescheid geben, wenn jemand auf deine Antwort reagiert — und wenn eine neue Frage wartet?",
       prePromptYes:        "Ja, erinnere mich",
       prePromptLater:      "Später",
       dailyReminderBody:   "🌍 Die Welt denkt heute über etwas Neues nach...",
@@ -1599,6 +1838,12 @@ export const translations: Record<Lang, Translations> = {
       followText:      (name) => `${name} folgt dir jetzt`,
       commentText:     (name) => `${name} hat auf deine Antwort geantwortet`,
       reactionText:    (name) => `${name} hat auf deine Antwort reagiert`,
+      commentReactionText:       (name) => `${name} hat auf deinen Kommentar reagiert`,
+      profileQuestionAnswerText: (name) => `${name} hat deine Frage beantwortet`,
+      evolutionText:   "Dein Begleiter hat sich weiterentwickelt!",
+      answerRemovedText:  "Deine Antwort wurde entfernt.",
+      commentRemovedText: "Dein Kommentar wurde entfernt.",
+      profileQuestionPublishedText: (name) => `${name} hat eine neue Frage veröffentlicht`,
       justNowLabel:    "Gerade eben",
       minutesAgoLabel: (n) => `vor ${n} Min.`,
       hoursAgoLabel:   (n) => `vor ${n} Std.`,
@@ -2229,20 +2474,64 @@ export const translations: Record<Lang, Translations> = {
       endRoomConfirmCancel: "إلغاء",
     },
     tabs: {
-      heute:  "اليوم",
-      feed:   "المتابَعون",
-      party:  "بارتي",
-      profil: "الملف الشخصي",
-      admin:  "الإدارة",
+      heute:     "اليوم",
+      feed:      "المتابَعون",
+      party:     "بارتي",
+      community: "المجتمع",
+      profil:    "الملف الشخصي",
+      admin:     "الإدارة",
+    },
+    community: {
+      guestSubtitle: "سجّل الدخول لطرح سؤالك الخاص أو للإجابة.",
+      stageEyebrow: "المجتمع",
+      stageTagline: "اطرح سؤالاً. استمع. كن صادقًا.",
+    },
+    safety: {
+      disallowedContentMsg: "تحتوي إجابتك على لغة غير لائقة ولم يتم نشرها.",
+      interactionBlockedMsg: "هذا غير ممكن – أحدكما قام بحظر الآخر.",
+      accountSuspendedMsg: "تم تعليق حسابك بسبب مخالفة شروط الاستخدام. للاستفسار تواصل مع الدعم.",
+      blockUserBtn: "حظر المستخدم",
+      unblockBtn: "إلغاء الحظر",
+      unblockedToast: "تم إلغاء الحظر.",
+      unblockFailedMsg: "فشل إلغاء الحظر. حاول مرة أخرى.",
+      supportRowLabel: "الدعم والتواصل",
+      supportFallbackTitle: "الدعم",
+      supportFallbackMsg: (email) => `راسلنا على: ${email}`,
+      consentBefore: "أوافق على ",
+      consentAfter: ". المحتوى المسيء أو المؤذي غير مسموح.",
+      consentRequiredMsg: "يرجى الموافقة على شروط الاستخدام وسياسة الخصوصية.",
+      adminSuspendBtn: "تعليق الكاتب",
+      adminSuspendConfirmTitle: "تعليق الكاتب؟",
+      adminSuspendConfirmMsg: "لن يتمكن الكاتب بعد ذلك من النشر أو التعليق أو التفاعل أو المتابعة.",
+      adminSuspendedToast: "تم تعليق الكاتب.",
+      adminSuspendNotPossibleMsg: "هذه الإجابة ليس لها كاتب بحساب (ضيف أو محذوف).",
+      adminSuspendFailedMsg: "فشل التعليق.",
+      moreActionsLabel: "خيارات أخرى",
+      reportAction: "إبلاغ",
+      cancelAction: "إلغاء",
+      blockConfirmTitle: (name) => `حظر ${name}؟`,
+      blockConfirmMsg: "لن يتمكن هذا الشخص بعد ذلك من متابعتك أو التعليق على منشوراتك أو التفاعل معها أو إرسال إشعارات إليك، ولن ترى محتواه. يمكنك إلغاء ذلك في أي وقت من ملفه الشخصي.",
+      blockedToastNamed: (name) => `تم حظر ${name}.`,
+      blockFailedMsg: "فشل الحظر. حاول مرة أخرى.",
+      someUser: "هذا الشخص",
+      adminSuspensionsTitle: "المستخدمون المعلّقون",
+      adminSearchPlaceholder: "ابحث عن اسم مستخدم …",
+      adminSearchNoResults: "لم يتم العثور على مستخدمين.",
+      adminNoSuspensions: "لا يوجد مستخدمون معلّقون.",
+      adminSuspendUserBtn: "تعليق",
+      adminUnsuspendBtn: "إلغاء التعليق",
+      adminUserSuspendedToast: (name) => `تم تعليق ${name}.`,
+      adminUserUnsuspendedToast: (name) => `تم إلغاء تعليق ${name}.`,
+      adminLoadFailedMsg: "فشل التحميل.",
     },
     onboarding: {
       skip:           "تخطي",
       card1Title:     "ماذا لو؟",
       card1Subtitle:  "أجب عن سؤال افتراضي جديد كل يوم — بأسلوبك الخاص.",
-      card2Title:     "بماذا يفكر الآخرون؟",
-      card2Subtitle:  "شاهد إجابات الآخرين وتفاعل معها بالإيموجي.",
+      card2Title:     "كيف يراك الآخرون؟",
+      card2Subtitle:  "الآخرون يتفاعلون مع إجاباتك — وأنت تتفاعل مع إجاباتهم.",
       card3Title:     "رفيقك",
-      card3Subtitle:  "الآخرون يشكّلون رفيقك من خلال تفاعلاتهم.",
+      card3Subtitle:  "طريقة تفاعل الآخرين معك هي التي تشكّل رفيقك. في البداية لا يزال يتشكّل.",
       chooseLanguage: "اختر لغتك",
       chooseLanguageSubtitle: "بعدها تدخل على طول.",
     },
@@ -2258,8 +2547,6 @@ export const translations: Record<Lang, Translations> = {
       editAnswer:    "تعديل",
       profileMsg:    "أنشئ ملفك الشخصي — احفظ إجاباتك واجمع نقاط الخبرة واكتشف المزيد!",
       profileCta:    "إنشاء ملف شخصي",
-      liveBannerMsg: "سارة توكس مباشرة الآن — اطرح سؤالك!",
-      liveBannerCta: "الذهاب إلى المسرح ←",
       liveBadge:       "🌍 اليوم",
       worldPulseTeaser: (count) => `أجاب ${count} شخص اليوم بالفعل`,
       dailyNotConfiguredMsg: "أسئلة اليوم قادمة قريباً…",
@@ -2288,6 +2575,28 @@ export const translations: Record<Lang, Translations> = {
       skipLimitReachedMsg: "لقد استخدمت تخطي اليوم بالفعل — أجب عن هذا السؤال للمتابعة.",
       reactionsCount: (n) => `${n} تفاعل`,
       nearMissReactions: (n) => `نقصك ${n} تفاعل فقط! 😤`,
+      answerPrompts: {
+        hypothetical: { placeholder: "تخيّل ذلك… ماذا كنت ستفعل؟", starters: ["كنت سأختار", "أول شيء سأفعله هو"] },
+        confession:   { placeholder: "كن صريحاً – لا أحد يحكم عليك هنا.", starters: ["بصراحة،", "أعترف أن"] },
+        memory:       { placeholder: "ما أول لحظة تخطر في بالك؟", starters: ["أتذكر", "ذات مرة"] },
+        dilemma:      { placeholder: "ماذا تختار – ولماذا؟", starters: ["أختار", "بالنسبة لي، بالتأكيد"] },
+        hot_take:     { placeholder: "رأيك الصريح في جملة واحدة.", starters: ["في رأيي،", "بصراحة،"] },
+        prediction:   { placeholder: "ماذا تتوقع أن يحدث؟", starters: ["أعتقد أن", "بعد بضع سنوات،"] },
+        persuade:     { placeholder: "أقنعنا في جملة واحدة.", starters: ["يجب أن", "تخيّل"] },
+        superlative:  { placeholder: "من أو ما هو بالنسبة لك؟", starters: ["بالنسبة لي هو", "بالتأكيد"] },
+        judgment:     { placeholder: "صح أم خطأ – ما رأيك؟", starters: ["أرى أن هذا", "الأمر يعتمد على"] },
+        perspective:  { placeholder: "كيف ترى ذلك من وجهة نظرك؟", starters: ["من وجهة نظري،", "أفهم أن"] },
+      },
+      starterChipA11y: (s) => `إدراج بداية الجملة: ${s}`,
+      timeUpDraftKept: (s) => `⏰ انتهت الـ${s} ثانية – إجابتك محفوظة هنا. يمكنك متابعة تعديلها وإرسالها متى شئت. لن يُرسل شيء تلقائياً.`,
+      timeUpEmpty: (s) => `⏰ انتهت الـ${s} ثانية – ما زال بإمكانك كتابة إجابة وإرسالها بنفسك.`,
+      alreadyAnsweredMsg: "لقد أجبت عن هذا السؤال بحسابك من قبل. هذه إجابتك المحفوظة – لا يمكن إرسال إجابة ثانية.",
+      yourAnswerTitle: "إجابتك",
+      ownNoReactionsYet: "لا توجد تفاعلات بعد – يمكن للآخرين رؤية إجابتك الآن.",
+      resultsSortedHint: "مرتبة حسب التفاعلات – كلما تفاعل عدد أكبر، ارتفعت الإجابة.",
+      worldMoodHint: "نسبة كل تفاعلات اليوم حسب الأسلوب",
+      moreCommunityShow: "عرض المزيد من المجتمع",
+      moreCommunityHide: "عرض أقل",
     },
     signupNudge: {
       conversationTitle: "انضم إلى النقاش",
@@ -2300,6 +2609,8 @@ export const translations: Record<Lang, Translations> = {
     progress: {
       xpGained:                (n) => `+${n} نقطة خبرة`,
       levelUp:                 (n) => `المستوى ${n}!`,
+      levelShort:              "مستوى",
+      xpToNextLevel:           (xp, next) => `باقي ${xp} نقطة خبرة للمستوى ${next}`,
       streakBrokenTitle:       "انقطع التتابع",
       streakBrokenMsg:         "لقد غبت أكثر من يوم — تم إعادة ضبط تتابعك اليومي. جولة جديدة، بداية جديدة!",
       streakBrokenCta:         "متابعة",
@@ -2441,6 +2752,8 @@ export const translations: Record<Lang, Translations> = {
       totalScore:          "النقاط",
       historyTitle:        "إجاباتي",
       historyEmpty:        "لا إجابات بعد — العب جولتك الأولى!",
+      historyCount:        (n) => `${n} إجابة`,
+      historyAllTitle:     "كل إجاباتي",
       wonBadge:            "فائز",
       avatarUploadFailedMsg:     "تعذر رفع الصورة.",
       deleteAccountBtn:          "حذف الحساب",
@@ -2482,6 +2795,11 @@ export const translations: Record<Lang, Translations> = {
       noAnswersYet:        "لا توجد إجابات بعد.",
       publishFailedMsg:    "تعذّر نشر السؤال.",
       answerFailedMsg:     "تعذّر حفظ الإجابة.",
+      newQuestionBtn:      "+ اطرح سؤالاً جديداً",
+      todayTitle:          "سؤالك اليوم",
+      todayEmpty:          "اطرح سؤالاً على مجتمعك",
+      lastQuestionTitle:   "سؤالك السابق",
+      nextQuestionHint:    "السؤال التالي ممكن بعد 00:00 UTC",
     },
     resetPassword: {
       title:                    "تعيين كلمة مرور جديدة",
@@ -2515,15 +2833,12 @@ export const translations: Record<Lang, Translations> = {
       dailyQuestionCta: "لديك سؤال يومي لم تجب عنه",
     },
     companion: {
-      eggHint:     "أجب لتوقظ كائنك",
-      mysteryHint: "لم يُوقَظ أي كائن بعد.",
+      eggHint:     "لا يزال يتشكّل — التفاعلات تشكّله",
+      mysteryHint: "الرفيق لا يزال يتشكّل.",
       stageLine:   (name, stage) => `${name} · المستوى ${stage}`,
-      reactions: {
-        anka:    "اختيار جريء!",
-        dschinn: "حركة حلوة!",
-        saqr:    "صادق وواضح",
-        layla:   "من القلب",
-      },
+      // No name here: Anka/Layla are feminine, Dschinn/Saqr masculine — "رفيقك" keeps the verb agreement right for all four.
+      answerToast: () => `تم نشر إجابتك! عندما يتفاعل الآخرون معها، ينمو رفيقك.`,
+      fedBy:       (emoji, name) => `كل تفاعل ${emoji} على إجاباتك يُنمّي ${name}.`,
       showcaseBtn:   "رفقائي",
       showcaseTitle: "مجموعة الرفقاء",
       tileLabel:     "الرفقاء",
@@ -2534,6 +2849,22 @@ export const translations: Record<Lang, Translations> = {
       loadingProgress: "جارٍ تحميل التقدم …",
       growthHint:   "كائنك ينمو بفضل تفاعلات الآخرين مع إجاباتك.",
       currentBadge: "الكائن الحالي",
+      evolvedNewCompanion:  (name) => `تغيّر رفيقك: الآن ${name}!`,
+      stillFormingTitle: "لا يزال يتشكّل",
+      stillFormingToast: "تم نشر إجابتك! رفيقك لا يزال يتشكّل — طريقة تفاعل الآخرين معك هي التي تشكّله.",
+    },
+    socialPayoff: {
+      liveTitle:        "إجابتك منشورة الآن 🌍",
+      body:             "كل من يجيب على هذا السؤال يرى إجابتك ويمكنه التفاعل معها الآن.",
+      reactionLegend:   "كل تفاعل يشكّل رفيقك.",
+      seeAnswerCta:     "شاهد إجابتك",
+      exploreFeedCta:   "تفاعل مع الآخرين",
+    },
+    partyHandoff: {
+      title:        "اكتشف غدًا بماذا يفكر أصدقاؤك.",
+      body:         "سؤال جديد ينتظرك كل يوم — أجب عنه واكتشف كيف يراك الآخرون.",
+      dailyCta:     "إلى سؤال اليوم",
+      connectTitle: "ابقوا على تواصل",
     },
     share: {
       shareBtn:     "مشاركة",
@@ -2569,7 +2900,7 @@ export const translations: Record<Lang, Translations> = {
       ],
     },
     notifications: {
-      prePromptMsg:        "🌍 هل تريد أن نذكّرك عندما يفكر العالم بسؤال جديد؟",
+      prePromptMsg:        "🌍 هل تريد أن نخبرك عندما يتفاعل أحد مع إجابتك — وعندما ينتظرك سؤال جديد؟",
       prePromptYes:        "نعم، ذكّرني",
       prePromptLater:      "لاحقاً",
       dailyReminderBody:   "🌍 العالم يفكر اليوم بشيء جديد...",
@@ -2586,6 +2917,12 @@ export const translations: Record<Lang, Translations> = {
       followText:      (name) => `${name} يتابعك الآن`,
       commentText:     (name) => `علّق ${name} على إجابتك`,
       reactionText:    (name) => `تفاعل ${name} مع إجابتك`,
+      commentReactionText:       (name) => `تفاعل ${name} مع تعليقك`,
+      profileQuestionAnswerText: (name) => `أجاب ${name} على سؤالك`,
+      evolutionText:   "تطوّر رفيقك!",
+      answerRemovedText:  "تمت إزالة إجابتك.",
+      commentRemovedText: "تمت إزالة تعليقك.",
+      profileQuestionPublishedText: (name) => `نشر ${name} سؤالاً جديداً`,
       justNowLabel:    "الآن",
       minutesAgoLabel: (n) => `منذ ${n} ${n === 1 ? "دقيقة" : "دقائق"}`,
       hoursAgoLabel:   (n) => `منذ ${n} ${n === 1 ? "ساعة" : "ساعات"}`,
@@ -3220,20 +3557,64 @@ export const translations: Record<Lang, Translations> = {
       endRoomConfirmCancel: "Cancel",
     },
     tabs: {
-      heute:  "Today",
-      feed:   "Feed",
-      party:  "Party",
-      profil: "Profile",
-      admin:  "Admin",
+      heute:     "Today",
+      feed:      "Feed",
+      party:     "Party",
+      community: "Community",
+      profil:    "Profile",
+      admin:     "Admin",
+    },
+    community: {
+      guestSubtitle: "Sign in to ask your own question or to answer one.",
+      stageEyebrow: "COMMUNITY",
+      stageTagline: "Ask a question. Listen. Be honest.",
+    },
+    safety: {
+      disallowedContentMsg: "Your answer contains inappropriate language and was not published.",
+      interactionBlockedMsg: "Not possible – one of you has blocked the other.",
+      accountSuspendedMsg: "Your account has been suspended for violating the Terms of Service. Please contact support with any questions.",
+      blockUserBtn: "Block user",
+      unblockBtn: "Unblock",
+      unblockedToast: "User unblocked.",
+      unblockFailedMsg: "Couldn't unblock. Please try again.",
+      supportRowLabel: "Support & contact",
+      supportFallbackTitle: "Support",
+      supportFallbackMsg: (email) => `Write to us at: ${email}`,
+      consentBefore: "I accept the ",
+      consentAfter: ". Abusive or objectionable content is not allowed.",
+      consentRequiredMsg: "Please accept the Terms of Service and the Privacy Policy.",
+      adminSuspendBtn: "Suspend author",
+      adminSuspendConfirmTitle: "Suspend author?",
+      adminSuspendConfirmMsg: "The author will no longer be able to post, comment, react or follow.",
+      adminSuspendedToast: "Author suspended.",
+      adminSuspendNotPossibleMsg: "This answer has no account author (guest or deleted).",
+      adminSuspendFailedMsg: "Suspending failed.",
+      moreActionsLabel: "More options",
+      reportAction: "Report",
+      cancelAction: "Cancel",
+      blockConfirmTitle: (name) => `Block ${name}?`,
+      blockConfirmMsg: "They will no longer be able to follow you, comment on or react to your posts, or trigger notifications for you, and you won't see their content. You can undo this anytime from their profile.",
+      blockedToastNamed: (name) => `${name} is blocked.`,
+      blockFailedMsg: "Couldn't block. Please try again.",
+      someUser: "This person",
+      adminSuspensionsTitle: "Suspended users",
+      adminSearchPlaceholder: "Search username …",
+      adminSearchNoResults: "No users found.",
+      adminNoSuspensions: "No suspended users.",
+      adminSuspendUserBtn: "Suspend",
+      adminUnsuspendBtn: "Unsuspend",
+      adminUserSuspendedToast: (name) => `${name} has been suspended.`,
+      adminUserUnsuspendedToast: (name) => `${name} has been unsuspended.`,
+      adminLoadFailedMsg: "Loading failed.",
     },
     onboarding: {
       skip:           "Skip",
       card1Title:     "What if?",
       card1Subtitle:  "Answer a new hypothetical question every day — in your own style.",
-      card2Title:     "What do others think?",
-      card2Subtitle:  "See other people's answers and react with emoji.",
+      card2Title:     "How do others see you?",
+      card2Subtitle:  "Others react to your answers — and you react to theirs.",
       card3Title:     "Your Companion",
-      card3Subtitle:  "Other people shape your companion through their reactions.",
+      card3Subtitle:  "How people react to you shapes your Companion. It starts out still forming.",
       chooseLanguage: "Choose your language",
       chooseLanguageSubtitle: "Then you're straight in.",
     },
@@ -3249,8 +3630,6 @@ export const translations: Record<Lang, Translations> = {
       editAnswer:    "Edit",
       profileMsg:    "Create a profile — save your answers, collect XP and unlock more!",
       profileCta:    "Create profile",
-      liveBannerMsg: "Sara Talks is live right now — ask your question!",
-      liveBannerCta: "Go to Fan Stage →",
       liveBadge:       "🌍 TODAY",
       worldPulseTeaser: (count) => `${count} people have already answered today`,
       dailyNotConfiguredMsg: "Today's questions are coming soon…",
@@ -3279,6 +3658,28 @@ export const translations: Record<Lang, Translations> = {
       skipLimitReachedMsg: "You've already used today's skip — answer this question to move on.",
       reactionsCount: (n) => `${n} reaction${n === 1 ? "" : "s"}`,
       nearMissReactions: (n) => `Missed by just ${n} reaction${n === 1 ? "" : "s"}! 😤`,
+      answerPrompts: {
+        hypothetical: { placeholder: "Imagine it … what would you do?", starters: ["I would", "The first thing I'd do is"] },
+        confession:   { placeholder: "Be honest – nobody's judging here.", starters: ["Honestly,", "I have to admit"] },
+        memory:       { placeholder: "Which moment comes to mind first?", starters: ["I remember", "Once, I"] },
+        dilemma:      { placeholder: "Which would you pick – and why?", starters: ["I'd pick", "For me, clearly"] },
+        hot_take:     { placeholder: "Your honest opinion in one sentence.", starters: ["In my opinion,", "Honestly,"] },
+        prediction:   { placeholder: "What do you think will happen?", starters: ["I think", "In a few years,"] },
+        persuade:     { placeholder: "Convince us in one sentence.", starters: ["You should", "Imagine"] },
+        superlative:  { placeholder: "Who or what is it for you?", starters: ["For me it's", "Definitely"] },
+        judgment:     { placeholder: "Right or wrong – what do you think?", starters: ["I think it's", "It depends:"] },
+        perspective:  { placeholder: "How do you see it from where you stand?", starters: ["From my point of view,", "I can understand that"] },
+      },
+      starterChipA11y: (s) => `Insert sentence starter: ${s}`,
+      timeUpDraftKept: (s) => `⏰ The ${s} seconds are up – your answer stays here. You can keep editing it and send it whenever you like. Nothing is sent automatically.`,
+      timeUpEmpty: (s) => `⏰ The ${s} seconds are up – you can still write an answer and send it yourself.`,
+      alreadyAnsweredMsg: "You already answered this question with your account. Here is your saved answer – a second answer isn't possible.",
+      yourAnswerTitle: "Your answer",
+      ownNoReactionsYet: "No reactions yet – others can see your answer now.",
+      resultsSortedHint: "Sorted by reactions – the more people react, the higher it goes.",
+      worldMoodHint: "Share of all reactions today, by style",
+      moreCommunityShow: "Show more from the community",
+      moreCommunityHide: "Show less",
     },
     signupNudge: {
       conversationTitle: "Join the conversation",
@@ -3291,6 +3692,8 @@ export const translations: Record<Lang, Translations> = {
     progress: {
       xpGained:                (n) => `+${n} XP`,
       levelUp:                 (n) => `Level ${n}!`,
+      levelShort:              "Lv",
+      xpToNextLevel:           (xp, next) => `${xp} XP to Level ${next}`,
       streakBrokenTitle:       "Streak broken",
       streakBrokenMsg:         "You skipped more than a day — your streak was reset. New round, fresh start!",
       streakBrokenCta:         "Continue",
@@ -3432,6 +3835,8 @@ export const translations: Record<Lang, Translations> = {
       totalScore:          "Score",
       historyTitle:        "My Answers",
       historyEmpty:        "No answers yet — play your first round!",
+      historyCount:        (n) => `${n} answer${n === 1 ? "" : "s"}`,
+      historyAllTitle:     "All my answers",
       wonBadge:            "Won",
       avatarUploadFailedMsg:     "Couldn't upload photo.",
       deleteAccountBtn:          "Delete Account",
@@ -3473,6 +3878,11 @@ export const translations: Record<Lang, Translations> = {
       noAnswersYet:        "No answers yet.",
       publishFailedMsg:    "Couldn't publish the question.",
       answerFailedMsg:     "Couldn't save the answer.",
+      newQuestionBtn:      "+ Ask a new question",
+      todayTitle:          "Your question today",
+      todayEmpty:          "Ask your community a question",
+      lastQuestionTitle:   "Your last question",
+      nextQuestionHint:    "Next question possible after 00:00 UTC",
     },
     resetPassword: {
       title:                    "Set a New Password",
@@ -3506,15 +3916,11 @@ export const translations: Record<Lang, Translations> = {
       dailyQuestionCta: "You have an unanswered Daily Question",
     },
     companion: {
-      eggHint:     "Answer to awaken your companion",
-      mysteryHint: "No companion awakened yet.",
+      eggHint:     "Still forming — reactions shape it",
+      mysteryHint: "Companion still forming.",
       stageLine:   (name, stage) => `${name} · Stage ${stage}`,
-      reactions: {
-        anka:    "Bold choice!",
-        dschinn: "Nice move!",
-        saqr:    "Honest and clear.",
-        layla:   "From the heart.",
-      },
+      answerToast: (name) => `Answer's out! When others react to it, ${name} grows.`,
+      fedBy:       (emoji, name) => `Every ${emoji} reaction to your answers makes ${name} grow.`,
       showcaseBtn:   "My Companions",
       showcaseTitle: "Companion Collection",
       tileLabel:     "Companions",
@@ -3525,6 +3931,22 @@ export const translations: Record<Lang, Translations> = {
       loadingProgress: "Loading progress …",
       growthHint:   "Your companion grows through other people's reactions to your answers.",
       currentBadge: "Current companion",
+      evolvedNewCompanion:  (name) => `Your companion has changed: now ${name}!`,
+      stillFormingTitle: "Still forming",
+      stillFormingToast: "Answer's out! Your companion is still forming — how people react to you shapes it.",
+    },
+    socialPayoff: {
+      liveTitle:        "Your answer is live 🌍",
+      body:             "Everyone answering this question can see your answer and react to it now.",
+      reactionLegend:   "Every reaction shapes your companion.",
+      seeAnswerCta:     "See your answer",
+      exploreFeedCta:   "React to others",
+    },
+    partyHandoff: {
+      title:        "See what your friends think tomorrow.",
+      body:         "A new question is waiting every day — answer it and find out how other people see you.",
+      dailyCta:     "Go to today's question",
+      connectTitle: "Stay connected",
     },
     share: {
       shareBtn:     "Share",
@@ -3559,7 +3981,7 @@ export const translations: Record<Lang, Translations> = {
       ],
     },
     notifications: {
-      prePromptMsg:        "🌍 Want to be reminded when the world thinks up a new question?",
+      prePromptMsg:        "🌍 Want to know when someone reacts to your answer — and when a new question is waiting?",
       prePromptYes:        "Yes, remind me",
       prePromptLater:      "Later",
       dailyReminderBody:   "🌍 The world is thinking about something new today...",
@@ -3576,6 +3998,12 @@ export const translations: Record<Lang, Translations> = {
       followText:      (name) => `${name} is now following you`,
       commentText:     (name) => `${name} commented on your answer`,
       reactionText:    (name) => `${name} reacted to your answer`,
+      commentReactionText:       (name) => `${name} reacted to your comment`,
+      profileQuestionAnswerText: (name) => `${name} answered your question`,
+      evolutionText:   "Your companion has evolved!",
+      answerRemovedText:  "Your answer was removed.",
+      commentRemovedText: "Your comment was removed.",
+      profileQuestionPublishedText: (name) => `${name} posted a new question`,
       justNowLabel:    "Just now",
       minutesAgoLabel: (n) => `${n}m ago`,
       hoursAgoLabel:   (n) => `${n}h ago`,

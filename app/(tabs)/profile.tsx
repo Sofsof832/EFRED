@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from "react";
+import React, { useState, useEffect, useRef, useCallback } from "react";
 import {
   View,
   Text,
@@ -13,13 +13,16 @@ import {
   Linking,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { useFocusEffect } from "@react-navigation/native";
 import { useRouter } from "expo-router";
-import { Ionicons } from "@expo/vector-icons";
 import * as ImagePicker from "expo-image-picker";
 import { ImageManipulator, SaveFormat } from "expo-image-manipulator";
 import { LinearGradient } from "expo-linear-gradient";
 import { Colors, Spacing, Typography, BorderRadius } from "../../constants/design";
-import { auth, supabase, social, answers as answersApi, journeys as journeysApi, type UserBadge } from "../../lib/supabase";
+import {
+  auth, supabase, social, answers as answersApi, journeys as journeysApi, type UserBadge,
+  companionEvolution, type PendingCompanionEvolution,
+} from "../../lib/supabase";
 import { useLangStore, useAuthStore, useProgressStore, type User } from "../../store";
 import { translations, LANGS, type Lang } from "../../lib/i18n";
 import { flexRow } from "../../lib/rtl";
@@ -36,16 +39,9 @@ import { useOwnCompanion } from "../../lib/useOwnCompanion";
 import { nextStyleCountThreshold, STYLE_COUNT_THRESHOLDS } from "../../lib/companions";
 import { showAlert } from "../../lib/alert";
 import { RESET_PASSWORD_REDIRECT_URL } from "../../lib/deepLinks";
-import { PRIVACY_POLICY_URL, TERMS_OF_SERVICE_URL } from "../../lib/legal";
-import { ReactionBar } from "../../components/ReactionBar";
-import { CommentSection } from "../../components/CommentSection";
-
-const HISTORY_STYLE_META: Record<string, { emoji: string; color: string }> = {
-  funny:   { emoji: "😂", color: Colors.amber },
-  honest:  { emoji: "💙", color: "#0F766E" },
-  brave:   { emoji: "🔥", color: Colors.red },
-  empathy: { emoji: "🤝", color: Colors.accent },
-};
+import { PRIVACY_POLICY_URL, TERMS_OF_SERVICE_URL, TERMS_VERSION } from "../../lib/legal";
+import { CompanionEvolutionOverlay } from "../../components/CompanionEvolutionOverlay";
+import { NotificationBell } from "../../components/NotificationBell";
 
 // Sammlung tiles + stat cards restyle (2026-08 "bring color back" pass) —
 // one fixed color per tile, matching the Heute Zeitkapsel/Reisen tile
@@ -110,7 +106,7 @@ export default function ProfileScreen() {
   // can never disagree with the public profile's Supabase-backed numbers.
   const {
     xp: totalScore, level, streakDays,
-    pendingEvolution, setPendingEvolution, pendingWin, setPendingWin,
+    pendingWin, setPendingWin,
   } = useProgressStore();
 
   const [showcaseVisible, setShowcaseVisible] = useState(false);
@@ -131,6 +127,7 @@ export default function ProfileScreen() {
   const levelXpProgress = levelEndXp > levelStartXp
     ? (totalScore - levelStartXp) / (levelEndXp - levelStartXp)
     : 0;
+  const xpToNextLevel = levelEndXp - totalScore;
 
   // Companion's OWN progress (received reactions in its style / next
   // threshold) — a different axis than levelXpProgress above (player
@@ -193,23 +190,20 @@ export default function ProfileScreen() {
   const [email,          setEmail]          = useState("");
   const [password,       setPassword]       = useState("");
   const [username,       setUsername]       = useState("");
+  // Explicit acceptance of the Terms/Privacy Policy at signup (App Store
+  // Guideline 1.2 — users must agree to terms that forbid objectionable
+  // content). Recorded with TERMS_VERSION in auth.signUp.
+  const [acceptedTerms,  setAcceptedTerms]  = useState(false);
   const [error,          setError]          = useState<string | null>(null);
   const [busy,           setBusy]           = useState(false);
   const [confirmedEmail, setConfirmedEmail] = useState("");
 
-  // pendingEvolution is set on a player LEVEL increase (see its own
-  // comment in store/index.ts, and app/_layout.tsx) — a different signal
-  // than this companion's own stage (received reactions in its style),
-  // which the new companionCardRef-based effect above already celebrates
-  // correctly on its own terms. Wiring THIS flag to a companion animation
-  // would misattribute "you leveled up" as "your companion grew," which
-  // isn't necessarily true at the same moment — so it's still just
-  // consumed-and-cleared here, not left dangling for later, but
-  // deliberately not given a companion reaction.
-  useEffect(() => {
-    if (!pendingEvolution || phase !== "profile") return;
-    setPendingEvolution(false);
-  }, [pendingEvolution, phase, setPendingEvolution]);
+  // pendingEvolution (a player LEVEL increase, see store/index.ts) is no
+  // longer consumed here — it used to be cleared on Profile with no visible
+  // effect, which silently swallowed every level-up that happened outside
+  // Heute. Heute (app/(tabs)/index.tsx) now owns it and plays its regular
+  // "Level N!" celebration. Still deliberately not a companion reaction:
+  // a level-up is not the companion growing.
 
   // pendingWin — set the instant the player's own answer is revealed as a
   // round's winner (Home/Solo/Party), for whenever Profile is next opened
@@ -225,6 +219,48 @@ export default function ProfileScreen() {
     companionCardRef.current?.triggerReaction("win");
     setPendingWin(false);
   }, [pendingWin, phase, setPendingWin]);
+
+  // Companion EVOLUTION notification/celebration (QA pass, 2026-09-22) —
+  // server-detected (a trigger on public.reactions, see supabase/sql/
+  // engagement_notifications_v2.sql), not this component's own
+  // stage-while-mounted observation above: this is what actually satisfies
+  // "nach App-Neustart"/"auch wenn offline" — companion_evolutions rows
+  // persist regardless of whether this screen was ever open when the
+  // evolution happened, unlike the companionCardRef effect above (which,
+  // per its own comment, only ever catches a change noticed while
+  // mounted). Re-checked on every focus of this tab (not just once), so a
+  // reaction landing on the player's answer while they're sitting on
+  // Heute is still caught the next time they glance at Profile, without a
+  // realtime subscription — same "polled on focus" spec every other
+  // notification surface in this app already follows.
+  //
+  // Fall A (stage-up, same companion) reuses the existing
+  // companionCardRef animation above — no separate UI. Fall B (a real
+  // companion swap) shows CompanionEvolutionOverlay, the one new piece of
+  // celebration UI this pass adds. Both paths end by acknowledging the
+  // WHOLE backlog at once (markCelebrated has no per-event granularity —
+  // see companionEvolution's own comment in lib/supabase.ts for why),
+  // never leaving a fetched-but-unacknowledged event that could reappear
+  // on the next focus.
+  const [pendingEvolutionSwap, setPendingEvolutionSwap] = useState<PendingCompanionEvolution | null>(null);
+  useFocusEffect(
+    useCallback(() => {
+      if (phase !== "profile") return;
+      let cancelled = false;
+      companionEvolution.getPending()
+        .then((evo) => {
+          if (cancelled || !evo) return;
+          if (evo.is_companion_change && evo.previous_style && evo.new_style) {
+            setPendingEvolutionSwap(evo);
+          } else {
+            companionCardRef.current?.triggerReaction("evolve");
+            companionEvolution.markCelebrated().catch(() => {});
+          }
+        })
+        .catch(() => {});
+      return () => { cancelled = true; };
+    }, [phase])
+  );
 
   // ── Auth state listener ────────────────────────────────────
   useEffect(() => {
@@ -323,14 +359,27 @@ export default function ProfileScreen() {
     return () => { cancelled = true; };
   }, [profile?.id]);
 
-  // Answer history list — real backend rows (see OwnAnswer above), so each
-  // card has a real answers.id to give CommentSection/ReactionBar.
+  // Answer history — UX pass, 2026-09-23: this screen now shows only a
+  // compact summary (total count + the single newest answer as a
+  // preview), not the full list — see app/my-answers.tsx for the full,
+  // paginated view that opens from it. `ownAnswers` here holds at most one
+  // row (the newest), fetched via the same answers.getOwnHistory(1) every
+  // other caller of that function uses, just with limit=1 instead of 20;
+  // `ownAnswersCount` is a separate lightweight count-only query
+  // (answers.getOwnHistoryCount — no new backend, same header-count
+  // pattern already used elsewhere in lib/supabase.ts) so "47 Antworten"
+  // doesn't require fetching all 47 rows just to count them.
   const [ownAnswers, setOwnAnswers] = useState<OwnAnswer[]>([]);
+  const [ownAnswersCount, setOwnAnswersCount] = useState(0);
   const [ownAnswersLoading, setOwnAnswersLoading] = useState(true);
   const fetchOwnAnswers = async (isCancelled: () => boolean = () => false) => {
     try {
-      const rows = await answersApi.getOwnHistory(20);
+      const [rows, count] = await Promise.all([
+        answersApi.getOwnHistory(1),
+        answersApi.getOwnHistoryCount(),
+      ]);
       if (isCancelled()) return;
+      setOwnAnswersCount(count);
       setOwnAnswers(
         (rows ?? []).map((row: any) => {
           const q = Array.isArray(row.questions) ? row.questions[0] : row.questions;
@@ -349,12 +398,12 @@ export default function ProfileScreen() {
         })
       );
     } catch {
-      if (!isCancelled()) setOwnAnswers([]);
+      if (!isCancelled()) { setOwnAnswers([]); setOwnAnswersCount(0); }
     }
   };
   useEffect(() => {
     let cancelled = false;
-    if (!profile?.id) { setOwnAnswers([]); setOwnAnswersLoading(false); return; }
+    if (!profile?.id) { setOwnAnswers([]); setOwnAnswersCount(0); setOwnAnswersLoading(false); return; }
     (async () => {
       setOwnAnswersLoading(true);
       await fetchOwnAnswers(() => cancelled);
@@ -400,10 +449,11 @@ export default function ProfileScreen() {
 
   const handleSignup = async () => {
     if (!email.trim() || !password || !username.trim()) return;
+    if (!acceptedTerms) { setError(t.safety.consentRequiredMsg); return; }
     setBusy(true);
     setError(null);
     try {
-      await auth.signUp(email.trim(), password, username.trim());
+      await auth.signUp(email.trim(), password, username.trim(), TERMS_VERSION);
       setConfirmedEmail(email.trim());
       setPhase("confirm");
     } catch (e: any) {
@@ -652,7 +702,7 @@ export default function ProfileScreen() {
   // ── Render: auth ───────────────────────────────────────────
   if (phase === "auth") {
     const isSignup = mode === "signup";
-    const canSubmit = email.trim() && password && (!isSignup || username.trim());
+    const canSubmit = email.trim() && password && (!isSignup || (username.trim() && acceptedTerms));
 
     return (
       <KeyboardAvoidingView style={styles.root} behavior={Platform.OS === "ios" ? "padding" : "height"}>
@@ -776,6 +826,31 @@ export default function ProfileScreen() {
             </TouchableOpacity>
           </View>
 
+          {isSignup ? (
+            // Signup: an explicit checkbox, not just an informative line.
+            <TouchableOpacity
+              style={[styles.consentRow, flexRow(isRtl)]}
+              onPress={() => setAcceptedTerms((v) => !v)}
+              activeOpacity={0.8}
+              accessibilityRole="checkbox"
+              accessibilityState={{ checked: acceptedTerms }}
+            >
+              <View style={[styles.consentBox, acceptedTerms && styles.consentBoxOn]}>
+                {acceptedTerms && <Text style={styles.consentCheck}>✓</Text>}
+              </View>
+              <Text style={[styles.consentTxt, isRtl && styles.rtl]}>
+                {t.safety.consentBefore}
+                <Text style={styles.legalLink} onPress={() => Linking.openURL(TERMS_OF_SERVICE_URL)}>
+                  {t.profile.legalTextTerms}
+                </Text>
+                {t.profile.legalTextBetween}
+                <Text style={styles.legalLink} onPress={() => Linking.openURL(PRIVACY_POLICY_URL)}>
+                  {t.profile.legalTextPrivacy}
+                </Text>
+                {t.safety.consentAfter}
+              </Text>
+            </TouchableOpacity>
+          ) : (
           <Text style={[styles.legalTxt, isRtl && styles.rtl]}>
             {t.profile.legalTextBefore}
             <Text style={styles.legalLink} onPress={() => Linking.openURL(TERMS_OF_SERVICE_URL)}>
@@ -787,6 +862,7 @@ export default function ProfileScreen() {
             </Text>
             {t.profile.legalTextAfter}
           </Text>
+          )}
         </ScrollView>
       </KeyboardAvoidingView>
     );
@@ -843,7 +919,10 @@ export default function ProfileScreen() {
             companion={companion}
             stage={companionStage}
             level={level}
-            progress={companion ? levelXpProgress : 0}
+            levelPrefix={t.progress.levelShort}
+            // Level progress regardless of companion — this ring is the
+            // player-level readout; it used to sit at 0 while still an egg.
+            progress={levelXpProgress}
             size={90}
           />
         </View>
@@ -852,6 +931,16 @@ export default function ProfileScreen() {
         <Text style={[styles.rankLine, isRtl && styles.rtl]}>
           {t.ranks.titles[rankForLevel(level)]} · {t.player.levelLabel} {level}
         </Text>
+        {/* Reward Step 0 — the next level as a concrete number, same curve
+            as the ring (lib/leveling.ts). Hidden when not positive: that
+            only happens while the server's level_thresholds still lag the
+            client curve (see supabase/sql/level_thresholds_align_curve.sql),
+            and a negative/zero "Noch X XP" would be worse than nothing. */}
+        {xpToNextLevel > 0 && (
+          <Text style={[styles.nextLevelLine, isRtl && styles.rtl]}>
+            {t.progress.xpToNextLevel(xpToNextLevel, level + 1)}
+          </Text>
+        )}
 
         <View style={[styles.followCountsRow, flexRow(isRtl)]}>
           <TouchableOpacity
@@ -1029,6 +1118,20 @@ export default function ProfileScreen() {
         onClose={() => setShowcaseVisible(false)}
         lang={lang}
       />
+      {pendingEvolutionSwap?.previous_style && pendingEvolutionSwap?.new_style && (
+        <CompanionEvolutionOverlay
+          visible
+          previousStyle={pendingEvolutionSwap.previous_style}
+          newStyle={pendingEvolutionSwap.new_style}
+          previousStage={pendingEvolutionSwap.previous_stage}
+          newStage={pendingEvolutionSwap.new_stage}
+          lang={lang}
+          onDone={() => {
+            setPendingEvolutionSwap(null);
+            companionEvolution.markCelebrated().catch(() => {});
+          }}
+        />
+      )}
       <BadgesShowcase
         visible={badgesVisible}
         onClose={() => setBadgesVisible(false)}
@@ -1036,58 +1139,35 @@ export default function ProfileScreen() {
         badges={badges}
       />
 
-      {/* ── Answer history ───────────────────────────────── */}
+      {/* ── Answer history: compact summary (UX pass, 2026-09-23) ──
+          Used to render every answer inline here; now just a title +
+          count + a single newest-answer preview, tapping through to
+          app/my-answers.tsx for the full, paginated list. */}
       <View style={styles.historySection}>
         <SectionHeaderLine emoji="📝" label={t.profile.historyTitle} color={Colors.pink} isRtl={isRtl} />
 
         {ownAnswersLoading ? (
           <ActivityIndicator size="small" color={Colors.accent} style={{ marginVertical: Spacing.md }} />
-        ) : ownAnswers.length === 0 ? (
+        ) : ownAnswersCount === 0 ? (
           <View style={styles.historyEmptyCard}>
             <Text style={[styles.historyEmptyTxt, isRtl && styles.rtl]}>{t.profile.historyEmpty}</Text>
           </View>
         ) : (
-          ownAnswers.map((entry) => {
-            const styleKey = entry.style ?? "";
-            const meta = HISTORY_STYLE_META[styleKey] ?? { emoji: "💭", color: Colors.muted };
-            const styleLabel = (t.common.styles as Record<string, string>)[styleKey] ?? styleKey;
-            const dateLabel = new Date(entry.created_at).toLocaleDateString(
-              lang === "AR" ? "ar" : lang === "DE" ? "de" : "en",
-              { day: "2-digit", month: "short" }
-            );
-            return (
-              <View key={entry.id} style={styles.historyCard}>
-                {!!entry.question && (
-                  <Text style={[styles.historyQuestion, isRtl && styles.rtl]} numberOfLines={2}>
-                    {entry.question}
-                  </Text>
-                )}
-                <Text style={[styles.historyAnswer, isRtl && styles.rtl]} numberOfLines={3}>
-                  {entry.text}
-                </Text>
-                <View style={[styles.historyMetaRow, flexRow(isRtl)]}>
-                  <View style={[styles.historyStyleBadge, { backgroundColor: meta.color + "22" }]}>
-                    <Text style={styles.historyStyleEmoji}>{meta.emoji}</Text>
-                    <Text style={[styles.historyStyleTxt, { color: meta.color }]}>{styleLabel}</Text>
-                  </View>
-                  <View style={[styles.historyMetaRight, flexRow(isRtl)]}>
-                    {entry.is_winner && <Text style={styles.historyTrophy}>🏆</Text>}
-                    <Text style={styles.historyDate}>{dateLabel}</Text>
-                  </View>
-                </View>
-                {/* isOwn is always true here — every row in this list is the
-                    signed-in user's own answer, so ReactionBar always
-                    renders null (see components/ReactionBar.tsx). Mounted
-                    anyway for the same footer shape as feed.tsx/index.tsx's
-                    answer cards. */}
-                <ReactionBar answerId={entry.id} isRtl={isRtl} isOwn />
-                {/* Every answer on this screen is the signed-in player's
-                    own — commenting on your own answer is allowed, same as
-                    everywhere else CommentSection is mounted. */}
-                <CommentSection answerId={entry.id} isRtl={isRtl} startExpanded={false} readOnly={false} />
-              </View>
-            );
-          })
+          <TouchableOpacity
+            style={styles.historySummaryCard}
+            onPress={() => router.push("/my-answers")}
+            activeOpacity={0.85}
+          >
+            <View style={[styles.historySummaryRow, flexRow(isRtl)]}>
+              <Text style={[styles.historySummaryCount, isRtl && styles.rtl]}>{t.profile.historyCount(ownAnswersCount)}</Text>
+              <Text style={styles.historySummaryChevron}>{isRtl ? "‹" : "›"}</Text>
+            </View>
+            {!!ownAnswers[0] && (
+              <Text style={[styles.historySummaryPreview, isRtl && styles.rtl]} numberOfLines={2}>
+                “{ownAnswers[0].text}”
+              </Text>
+            )}
+          </TouchableOpacity>
         )}
       </View>
 
@@ -1104,19 +1184,17 @@ export default function ProfileScreen() {
       </TouchableOpacity>
       </ScrollView>
 
-      {/* Feed no longer has its own bottom tab (nav restructure — BOTTOM:
-          Heute/Party/Profil, Feed reachable top-right on every primary
-          tab instead). Same shortcut as Heute/Party's topBar button,
-          just an absolute-positioned overlay here since this screen has
-          no existing header row to fold it into. */}
-      <TouchableOpacity
-        style={[styles.feedTopBtn, { top: insets.top + 16 }, isRtl ? { left: Spacing.md } : { right: Spacing.md }]}
-        onPress={() => router.push("/(tabs)/feed")}
-        activeOpacity={0.7}
-        accessibilityLabel={t.tabs.feed}
-      >
-        <Ionicons name="albums-outline" size={18} color={Colors.text} />
-      </TouchableOpacity>
+      {/* Global notification entry point (UX revision, 2026-09-23) — same
+          shared component every other main tab's header uses; an
+          absolute-positioned overlay here since this screen has no
+          existing header row to fold it into. Only rendered on this
+          "signed-in profile loaded" branch — a guest sees the login/
+          signup form instead (phase === "auth", a separate render branch
+          above), which intentionally has no bell: nothing to notify a
+          session-less visitor about. */}
+      <View style={[styles.notifBellOverlay, { top: insets.top + 16 }, isRtl ? { left: Spacing.md } : { right: Spacing.md }]}>
+        <NotificationBell lang={lang} />
+      </View>
     </View>
   );
 }
@@ -1124,11 +1202,7 @@ export default function ProfileScreen() {
 // ── Styles ─────────────────────────────────────────────────────
 const styles = StyleSheet.create({
   root:   { flex: 1, backgroundColor: Colors.bg },
-  feedTopBtn: {
-    position: "absolute", zIndex: 10,
-    width: 34, height: 34, borderRadius: 17, backgroundColor: Colors.surface,
-    borderWidth: 1, borderColor: Colors.border, alignItems: "center", justifyContent: "center",
-  },
+  notifBellOverlay: { position: "absolute", zIndex: 10 },
   center: { flex: 1, backgroundColor: Colors.bg, justifyContent: "center", alignItems: "center" },
 
   authContent: { paddingHorizontal: Spacing.md, paddingBottom: 60, gap: Spacing.lg },
@@ -1157,6 +1231,11 @@ const styles = StyleSheet.create({
   submitTxt:  { ...Typography.button, color: "#fff", fontSize: 16 },
 
   legalTxt: { ...Typography.caption, color: Colors.muted, textAlign: "center" },
+  consentRow: { alignItems: "flex-start", gap: Spacing.sm, paddingVertical: Spacing.xs },
+  consentBox: { width: 22, height: 22, borderRadius: 6, borderWidth: 2, borderColor: Colors.border, alignItems: "center", justifyContent: "center", marginTop: 1 },
+  consentBoxOn: { borderColor: Colors.accent, backgroundColor: Colors.accent },
+  consentCheck: { color: "#fff", fontSize: 14, fontWeight: "800" },
+  consentTxt: { ...Typography.caption, color: Colors.sub, flex: 1 },
   legalLink: { color: Colors.accent, fontWeight: "700" },
 
   confirmRoot:    { justifyContent: "center", alignItems: "center", paddingHorizontal: Spacing.lg, gap: Spacing.lg },
@@ -1223,6 +1302,7 @@ const styles = StyleSheet.create({
   bioSaveBtnTxt: { ...Typography.button, color: "#fff" },
 
   rankLine: { ...Typography.label, color: Colors.accent, fontWeight: "800", marginTop: 2 },
+  nextLevelLine: { ...Typography.caption, color: Colors.muted, marginTop: 2 },
 
   // Companion UX pass — the new prominent companion identity card between
   // the avatar/name/bio block and the stats row. Purple-based (VISUAL
@@ -1279,16 +1359,18 @@ const styles = StyleSheet.create({
   historySection:    { marginTop: Spacing.lg },
   historyEmptyCard:  { backgroundColor: Colors.surface, borderRadius: BorderRadius.xl, borderWidth: 1, borderColor: Colors.border, padding: Spacing.lg, alignItems: "center" },
   historyEmptyTxt:   { ...Typography.body, color: Colors.muted, textAlign: "center" },
-  historyCard:       { backgroundColor: Colors.surface, borderRadius: BorderRadius.lg, borderWidth: 1, borderColor: Colors.border, padding: Spacing.md, marginBottom: Spacing.sm, gap: 6 },
-  historyQuestion:   { ...Typography.caption, color: Colors.muted },
-  historyAnswer:     { ...Typography.body, color: Colors.text, fontWeight: "700", lineHeight: 20 },
-  historyMetaRow:    { flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginTop: 2 },
-  historyStyleBadge: { flexDirection: "row", alignItems: "center", gap: 4, borderRadius: BorderRadius.full, paddingHorizontal: 8, paddingVertical: 3 },
-  historyStyleEmoji: { fontSize: 12 },
-  historyStyleTxt:   { fontSize: 11, fontWeight: "700" },
-  historyMetaRight:  { flexDirection: "row", alignItems: "center", gap: 6 },
-  historyDate:       { ...Typography.caption, color: Colors.muted },
-  historyTrophy:     { fontSize: 14 },
+  // Compact summary card (UX pass, 2026-09-23) — replaces the old inline
+  // per-answer list (now app/my-answers.tsx): just a count + a one-line
+  // preview of the newest answer, the whole card tappable through to the
+  // full list.
+  historySummaryCard: {
+    backgroundColor: Colors.surface, borderRadius: BorderRadius.xl,
+    borderWidth: 1, borderColor: Colors.border, padding: Spacing.lg, gap: 6,
+  },
+  historySummaryRow: { alignItems: "center", justifyContent: "space-between" },
+  historySummaryCount: { ...Typography.body, fontWeight: "800", color: Colors.text },
+  historySummaryChevron: { fontSize: 18, color: Colors.muted },
+  historySummaryPreview: { ...Typography.caption, color: Colors.muted, fontStyle: "italic" },
 
   settingsRow: {
     backgroundColor: Colors.surface,

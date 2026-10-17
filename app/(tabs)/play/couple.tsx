@@ -40,14 +40,19 @@ import { captureAndShare } from "../../../lib/share";
 import { Colors, Spacing, Typography, BorderRadius, CoupleColors } from "../../../constants/design";
 import { useLangStore, useAuthStore, useRoomStore, useGameStore, type Room } from "../../../store";
 import { rooms as roomsApi, answers as answersApi, questions as questionsApi } from "../../../lib/supabase";
+import { isOwnRoom, shouldEnterFirstRound } from "../../../lib/roomGuards";
+import { ugcErrorMessage } from "../../../lib/ugcErrors";
 import type { Enums } from "../../../lib/database.types";
 import { translations, LANGS, type Lang } from "../../../lib/i18n";
 import { flexRow } from "../../../lib/rtl";
 import { Avatar } from "../../../components/Avatar";
 import { GameHUD } from "../../../components/GameHUD";
+import { PartyDailyHandoff } from "../../../components/PartyDailyHandoff";
+import { notePartyRoomPhase } from "../../../lib/partyAnalytics";
 import { QuestionAttribution } from "../../../components/QuestionAttribution";
 import { CoupleCompatibilityShareCard } from "../../../components/CoupleCompatibilityShareCard";
 import { showAlert, confirmAlert } from "../../../lib/alert";
+import { alertIfUgcError } from "../../../lib/ugcAlert";
 import {
   COUPLE_LEVELS,
   coupleLevelIndexForRound,
@@ -291,6 +296,12 @@ export default function CoupleScreen() {
   const gameStartRoundRef = useRef<number | null>(null);
   const autoStartedRef = useRef(false);
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  // The room THIS screen entered — every game-mode tab stays mounted and
+  // shares useRoomStore.room (and isHost), so effects/actions here must
+  // never act on a room another mode's screen put there — e.g. auto-start a
+  // party lobby as "host" (lib/roomGuards.ts).
+  const ownRoomIdRef = useRef<string | null>(null);
+  const isOwn = () => isOwnRoom(useRoomStore.getState().room?.id, ownRoomIdRef.current);
 
   const fadeAnim = useRef(new Animated.Value(1)).current;
   const heartAnims = useRef(Array.from({ length: HEART_COUNT }, () => new Animated.Value(0))).current;
@@ -314,13 +325,15 @@ export default function CoupleScreen() {
   // room/participants state, which we don't want here.
   useEffect(() => () => {
     stopTimer();
-    useRoomStore.getState().channel?.unsubscribe();
+    // The shared store's channel may belong to another mode's room by now.
+    if (isOwn()) useRoomStore.getState().channel?.unsubscribe();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // ── Question text for the room's current question_id ──────────
   useEffect(() => {
     let cancelled = false;
+    if (room && !isOwnRoom(room.id, ownRoomIdRef.current)) return;
     if (!room?.question_id) { setQuestionText(""); setQuestionCredit(null); return; }
     (async () => {
       try {
@@ -365,6 +378,8 @@ export default function CoupleScreen() {
       autoStarted: autoStartedRef.current,
     });
     if (!isHost || room?.phase !== "lobby" || participants.length < 2 || autoStartedRef.current) return;
+    // isHost is shared across modes — only ever auto-start this screen's room.
+    if (!isOwnRoom(room.id, ownRoomIdRef.current)) return;
     autoStartedRef.current = true;
 
     const roomId = room.id;
@@ -386,7 +401,7 @@ export default function CoupleScreen() {
 
   // ── Lobby -> playing: first entry into round 1, no level-up screen ──
   useEffect(() => {
-    if (room?.phase === "playing" && phase === "lobby") {
+    if (room && shouldEnterFirstRound(room.phase, phase, isOwnRoom(room.id, ownRoomIdRef.current))) {
       lastRoundNumberRef.current = room.round_number;
       lastLevelIndexRef.current = coupleLevelIndexForRound(room.round_number);
       beginAnswering();
@@ -398,15 +413,36 @@ export default function CoupleScreen() {
   // The host's own client is unaffected: leaveRoom() clears room from
   // Zustand synchronously inside handleLeave, before endRoom's fire-and-
   // forget write could possibly arrive back on the realtime channel.
+  // ── Another mode's screen took over the shared room store (or cleared
+  // it) while this screen was still in its own room: reset locally only,
+  // never leave/end the other room.
   useEffect(() => {
-    if (room?.phase !== "closed") return;
+    if (!ownRoomIdRef.current || room?.id === ownRoomIdRef.current) return;
+    resetLocalRoomState();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [room?.id]);
+
+  useEffect(() => {
+    if (room?.phase !== "closed" || !isOwnRoom(room.id, ownRoomIdRef.current)) return;
     handleLeave();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [room?.phase]);
 
+  // party_completed (lib/partyAnalytics.ts) — fires the moment THIS
+  // screen's own room reaches "ended" after having been seen live,
+  // independent of the results animation or the handoff card, so leaving
+  // early still counts. Idempotent per room id (memory + AsyncStorage).
+  const statsRoomId = room?.id;
+  const statsRoomPhase = room?.phase;
+  useEffect(() => {
+    if (!statsRoomId || !isOwnRoom(statsRoomId, ownRoomIdRef.current)) return;
+    notePartyRoomPhase("couple", statsRoomId, statsRoomPhase);
+  }, [statsRoomPhase, statsRoomId]);
+
   // ── Round advanced (either partner tapped "Weiter") or game ended ──
   useEffect(() => {
     if (!room || phase === "entry" || phase === "lobby") return;
+    if (!isOwnRoom(room.id, ownRoomIdRef.current)) return;
     if (room.phase === "ended" && phase !== "ended") {
       stopTimer();
       setPhase("ended");
@@ -436,6 +472,7 @@ export default function CoupleScreen() {
   // `submitted` (not just answers.length) so a partner's answer that
   // arrives first is never shown before this client has answered too.
   useEffect(() => {
+    if (!isOwn()) return;
     if (phase === "answering" && submitted && answers.length >= 2) {
       stopTimer();
       setPhase("revealing");
@@ -476,7 +513,7 @@ export default function CoupleScreen() {
     // reconnect) doesn't re-request the bonus — the RPC itself is also
     // server-guarded (bonus_awarded), this just avoids a redundant call.
     const currentRoom = useRoomStore.getState().room;
-    if (currentRoom && bonusRequestedRoundRef.current !== currentRoom.round_number) {
+    if (currentRoom && isOwn() && bonusRequestedRoundRef.current !== currentRoom.round_number) {
       bonusRequestedRoundRef.current = currentRoom.round_number;
       roomsApi.awardCoupleAgreementBonus(currentRoom.id, currentRoom.round_number).catch(() => {
         // Each partner's own client calls this for their own account (the
@@ -559,6 +596,7 @@ export default function CoupleScreen() {
     // in between) finds the gate already "used" and never calls
     // startGame at all, silently, forever.
     autoStartedRef.current = false;
+    ownRoomIdRef.current = roomRow.id;
     setRoom(roomRow);
     setIsHost(host);
     lastRoundNumberRef.current = roomRow.round_number;
@@ -611,7 +649,8 @@ export default function CoupleScreen() {
         ...coupleModeCreatePayload(coupleMode),
       });
       enterRoom(roomRow as Room, true);
-    } catch {
+    } catch (err) {
+      if (alertIfUgcError(err, t)) return;
       showAlert(t.couple.createFailedTitle, t.couple.createFailedMsg);
     } finally {
       setBusy(false);
@@ -643,6 +682,7 @@ export default function CoupleScreen() {
       }
       enterRoom(roomRow as Room, roomRow.host_id === currentUser?.id);
     } catch (err) {
+      if (alertIfUgcError(err, t)) return;
       // "Room mode mismatch" (see join_room's expected_mode check) means a
       // party-room code was typed into this field — same message as the
       // roomRow.mode branch above, just reached via the rejection path.
@@ -695,11 +735,32 @@ export default function CoupleScreen() {
     // Bug #9 fix: host leaving ends the room for everyone — same fire-and-forget
     // pattern as party.tsx. Non-hosts just call leaveRoom() and reset locally.
     const currentRoom = useRoomStore.getState().room;
-    if (isHost && currentRoom) {
+    // Only this screen's own room is ended/left — another mode's room in the
+    // shared store stays untouched.
+    const ownsStoreRoom = isOwn();
+    if (ownsStoreRoom && isHost && currentRoom) {
       roomsApi.endRoom(currentRoom.id, useRoomStore.getState().hostToken ?? undefined).catch(() => {});
     }
+    leaveRoomLocally();
+  };
+
+  // handleLeave minus endRoom — this client only (PartyDailyHandoff's
+  // Daily CTA must never close the room for the partner). See party.tsx.
+  const leaveRoomLocally = () => {
+    autoStartedRef.current = false;
     stopTimer();
-    leaveRoom();
+    if (isOwn()) leaveRoom();
+    resetLocalRoomState();
+  };
+
+  // This screen's own, local-only state back to the entry screen — never
+  // touches the shared room/game stores. Used by handleLeave, and on its
+  // own when another mode's screen has taken over the shared room store
+  // (effect above): this game is over here, the other one keeps running.
+  const resetLocalRoomState = () => {
+    stopTimer();
+    autoStartedRef.current = false;
+    ownRoomIdRef.current = null;
     setPhase("entry");
     setJoinInput("");
     setGuestName("");
@@ -726,6 +787,7 @@ export default function CoupleScreen() {
   };
 
   const submitAnswer = async () => {
+    if (!isOwn()) return;
     const currentRoom = useRoomStore.getState().room;
     if (!input.trim() || busy || !currentRoom?.question_id) return;
     safeImpact(Haptics.ImpactFeedbackStyle.Medium);
@@ -745,8 +807,10 @@ export default function CoupleScreen() {
       mySubmittedAnswerId.current = real.id;
       setSubmitted(true);
       await refetchAnswers();
-    } catch {
-      showAlert(t.couple.createFailedTitle, t.couple.createFailedMsg);
+    } catch (err) {
+      // Content filter / suspension (lib/ugcErrors.ts): say why.
+      const safetyMsg = ugcErrorMessage(err, t.safety);
+      showAlert(safetyMsg ? "" : t.couple.createFailedTitle, safetyMsg ?? t.couple.createFailedMsg);
     } finally {
       setBusy(false);
     }
@@ -763,8 +827,10 @@ export default function CoupleScreen() {
     setMyChoice(choice);
     try {
       await roomsApi.submitCoupleAgreement(room.id, room.round_number, choice === "agree");
-    } catch {
+    } catch (err) {
+      // undo the optimistic choice first, then say why (suspended/blocked)
       setMyChoice(null);
+      alertIfUgcError(err, t);
     }
   };
 
@@ -1214,6 +1280,18 @@ export default function CoupleScreen() {
                   ? <ActivityIndicator color={CoupleColors.to} />
                   : <Text style={styles.shareCompatBtnTxt}>{t.couple.shareCompatButton}</Text>}
               </TouchableOpacity>
+
+              {/* Strategic realignment Block 1 — Party → Daily handoff
+                  (follow the players you just played with, then today's
+                  question). Game over only. */}
+              <PartyDailyHandoff
+                lang={lang}
+                mode="couple"
+                roomId={room?.id ?? null}
+                players={participants.map((p) => ({ userId: p.user_id, name: p.username ?? "?", avatarUrl: p.avatar_url }))}
+                showFollow
+                onLeaveRoom={leaveRoomLocally}
+              />
 
               <TouchableOpacity onPress={handleLeave} activeOpacity={0.85}>
                 <LinearGradient

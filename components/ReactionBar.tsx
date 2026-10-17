@@ -31,6 +31,8 @@ import { reactions as reactionsApi, engagement as engagementApi } from "../lib/s
 import { flexRow } from "../lib/rtl";
 import { useAuthStore, useLangStore } from "../store";
 import { translations } from "../lib/i18n";
+import { showAlert } from "../lib/alert";
+import { ugcErrorMessage } from "../lib/ugcErrors";
 import { maybeShowSignupNudge } from "../lib/signupNudge";
 
 // One per companion style — 😂 funny, 🔥 brave, 💯 honest, 🤝 empathy (see
@@ -121,10 +123,13 @@ export function ReactionBar({ answerId, isRtl, isOwn }: ReactionBarProps) {
       // a new engagement worth re-notifying the author about, and would
       // otherwise let rapid emoji-switching spam their push notifications.
       if (nowReacted && !previous) engagementApi.notify(answerId, "reaction");
-    } catch {
+    } catch (err) {
       // Roll back to exactly the previous state — the server never saw
       // this as applied.
       setMyReaction(previous);
+      // Block / suspension (block_enforcement.sql, user_suspension.sql): say why.
+      const safetyMsg = ugcErrorMessage(err, t.safety);
+      if (safetyMsg) showAlert("", safetyMsg);
       setCounts((prev) => {
         const next = { ...prev };
         if (previous) next[previous] = (next[previous] ?? 0) + 1;

@@ -49,7 +49,11 @@ limit 20;
 | `onboarding_completed` | Finishing the onboarding language picker | `{ language }` |
 | `daily_question_opened` | Landing on an **unanswered** Daily Question (Heute) | `{ question_id, question_type, language, daily_slot_index }` |
 | `daily_question_skipped` | Tapping Skip, checklist item 4 | `{ question_id, question_type, language }` |
-| `daily_answer_blocked_signup` | Guest submit or guest timer-expiry, checklist item 2 | `{ question_id, question_type, language, block_reason }` — `block_reason` should be `"explicit_submit"` or `"timer_expiry"` depending which path the tester used |
+| `daily_answer_blocked_signup` | Guest taps "send" on a typed answer, checklist item 2 (timer expiry alone no longer triggers it — since Block 2B expiry never sends anything) | `{ question_id, question_type, language, block_reason }` — `block_reason` is always `"explicit_submit"`; `"timer_expiry"` only appears on rows from before Block 2B |
+| `daily_answer_started` | First keystroke (or sentence-starter tap) on a Heute question | `{ question_id, question_type, language, daily_slot_index, is_guest }` — once per answering round |
+| `daily_answer_timer_expired` | Letting the 90 s run out after starting to type | same base fields + `{ empty, is_guest }` — once per round; nothing is sent, the draft stays in the input |
+| `daily_answer_submitted` | A signed-in user's answer actually saved (send button, before or after the 90 s) | same base fields + `{ answer_id, trigger, after_timer_expired, answer_length }` — `trigger` is always `"manual"` (rows from before Block 2B may say `"timer"`, the removed auto-submit); `after_timer_expired` is `true` when the send came after the timer ran out |
+| `first_answer_reaction_seen` | The author's **first-ever** answer has ≥1 reaction and they actually see it: Heute's "Deine Antwort" card ≥50 % on screen for ≥500 ms, a visible reaction row in Notifications, or opening a reaction push | `{ answer_id, source }` — `source` is `"heute_own_answer_card"`, `"notifications_list"` or `"push_opened"` (`"heute_winner_card"` only on rows from before Block 2B); at most once per account per device |
 | `feed_opened` | Opening the Feed tab, checklist item 5 | `{ source_tab }` — `"following"` or `"for_you"` depending which tab was active |
 | `feed_item_viewed` | Scrolling so an answer card is on screen for ~1s+, checklist item 5 | `{ answer_id, dwell_ms, rank_position, source_tab }` |
 | `feed_item_skipped` | An answer card scrolling past too fast to count as viewed | `{ answer_id, dwell_ms, rank_position, source_tab }` |

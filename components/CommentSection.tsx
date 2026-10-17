@@ -40,11 +40,14 @@ import { Colors, Spacing, Typography, BorderRadius } from "../constants/design";
 import { useLangStore, useAuthStore } from "../store";
 import { translations } from "../lib/i18n";
 import { flexRow } from "../lib/rtl";
-import { comments as commentsApi, users as usersApi, engagement as engagementApi, type CommentRow } from "../lib/supabase";
-import { confirmAlert, showAlert } from "../lib/alert";
+import { comments as commentsApi, engagement as engagementApi, type CommentRow } from "../lib/supabase";
+import { showAlert } from "../lib/alert";
+import { classifyUgcError, ugcErrorMessage } from "../lib/ugcErrors";
+import { confirmAndBlockUser } from "../lib/blocking";
 import { maybeShowSignupNudge } from "../lib/signupNudge";
 import { Avatar } from "./Avatar";
 import { ReportModal } from "./ReportModal";
+import { CommentReactionBar } from "./CommentReactionBar";
 
 const MAX_LEN = 300;
 
@@ -87,7 +90,6 @@ export function CommentSection({ answerId, isRtl, onBlocked, startExpanded, read
   const [posting, setPosting] = useState(false);
   const [openMenuId, setOpenMenuId] = useState<string | null>(null);
   const [reportingId, setReportingId] = useState<string | null>(null);
-  const [blockingId, setBlockingId] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -134,36 +136,30 @@ export function CommentSection({ answerId, isRtl, onBlocked, startExpanded, read
       const msg: string = err?.message ?? "";
       if (msg.includes("Rate limit")) showAlert("", t.comments.rateLimitMsg);
       else if (msg.includes("disallowed language")) showAlert("", t.comments.profanityMsg);
+      // Block / suspension (block_enforcement.sql, user_suspension.sql)
+      else if (classifyUgcError(err)) showAlert("", ugcErrorMessage(err, t.safety) ?? t.comments.postFailedMsg);
       else showAlert("", t.comments.postFailedMsg);
     } finally {
       setPosting(false);
     }
   };
 
-  const handleBlock = (userId: string) => {
+  // Same block flow as every other entry point (lib/blocking.ts): one
+  // confirmation naming the user and explaining the effect, then the
+  // session-wide store update so other open lists hide them too.
+  const handleBlock = (userId: string, username: string | null) => {
     setOpenMenuId(null);
     if (!currentUser) {
       maybeShowSignupNudge(t, "block", () => router.push("/(tabs)/profile"));
       return;
     }
-    confirmAlert({
-      title: t.comments.blockConfirmTitle,
-      message: t.comments.blockConfirmMsg,
-      confirmLabel: t.comments.blockConfirmBtn,
-      cancelLabel: t.comments.cancelBtn,
-      destructive: true,
-      onConfirm: async () => {
-        setBlockingId(userId);
-        try {
-          await usersApi.block(userId);
-          setList((prev) => prev.filter((c) => c.user_id !== userId));
-          onBlocked?.(userId);
-          showAlert("", t.comments.blockedToast);
-        } catch {
-          showAlert("", t.comments.blockFailedMsg);
-        } finally {
-          setBlockingId(null);
-        }
+    confirmAndBlockUser({
+      userId,
+      username,
+      t,
+      onBlocked: (uid) => {
+        setList((prev) => prev.filter((c) => c.user_id !== uid));
+        onBlocked?.(uid);
       },
     });
   };
@@ -213,6 +209,7 @@ export function CommentSection({ answerId, isRtl, onBlocked, startExpanded, read
                     )}
                   </View>
                   <Text style={[styles.commentTxt, isRtl && styles.rtl]}>{c.text}</Text>
+                  <CommentReactionBar commentId={c.id} isRtl={isRtl} isOwn={c.is_own} />
 
                   {openMenuId === c.id && (
                     <View style={[styles.menuRow, flexRow(isRtl)]}>
@@ -225,15 +222,10 @@ export function CommentSection({ answerId, isRtl, onBlocked, startExpanded, read
                       </TouchableOpacity>
                       <TouchableOpacity
                         style={styles.menuAction}
-                        onPress={() => c.user_id && handleBlock(c.user_id)}
+                        onPress={() => c.user_id && handleBlock(c.user_id, c.username ?? null)}
                         activeOpacity={0.75}
-                        disabled={blockingId === c.user_id}
                       >
-                        {blockingId === c.user_id ? (
-                          <ActivityIndicator size="small" color={Colors.red} />
-                        ) : (
-                          <Text style={[styles.menuActionTxt, { color: Colors.red }]}>🚫 {t.comments.blockBtn}</Text>
-                        )}
+                        <Text style={[styles.menuActionTxt, { color: Colors.red }]}>🚫 {t.comments.blockBtn}</Text>
                       </TouchableOpacity>
                     </View>
                   )}

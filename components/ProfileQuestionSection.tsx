@@ -16,6 +16,12 @@
 // and an explicit small status pill instead of relying on italic text
 // alone.
 //
+// Own profile (2026-09-26): "+ Neue Frage stellen" on top, "Deine heutige
+// Frage" below, and an older closed question only as read-only history
+// underneath. Previously a closed question from an earlier UTC day filled
+// the only slot and hid the composer — the user could never publish again,
+// even though publish_profile_question itself allowed it.
+//
 // Self-contained and self-fetching (same pattern as WeeklyArchive,
 // CompanionShowcase, SubmitQuestionPrompt elsewhere in this codebase) —
 // callers pass `key={`pq-${refreshKey}`}` to force a refetch on
@@ -37,6 +43,7 @@ import { ReportModal } from "./ReportModal";
 import { SectionHeaderLine } from "./SectionHeaderLine";
 import { showAlert } from "../lib/alert";
 import { maybeShowSignupNudge } from "../lib/signupNudge";
+import { ugcErrorMessage } from "../lib/ugcErrors";
 
 interface PqAnswer {
   id: string;
@@ -110,6 +117,11 @@ export function ProfileQuestionSection({ userId, isOwnProfile, lang }: ProfileQu
   }, [userId]);
 
   const pqOwnAnswer = pqAnswers.find((a) => a.userId === currentUser?.id) ?? null;
+  // is_active is computed server-side at fetch time; re-checked against the
+  // current UTC date so a profile left open across UTC midnight doesn't
+  // keep treating yesterday's question as today's (and keep "new question"
+  // blocked) until the next refetch.
+  const pqIsActive = !!pq && pq.is_active && pq.profile_question_date === new Date().toISOString().slice(0, 10);
 
   const handlePublishQuestion = async () => {
     if (!pqInput.trim() || pqBusy) return;
@@ -120,7 +132,8 @@ export function ProfileQuestionSection({ userId, isOwnProfile, lang }: ProfileQu
       setPqComposerOpen(false);
       await fetchProfileQuestion();
     } catch (err: any) {
-      showAlert("", err?.message || t.profileQuestion.publishFailedMsg);
+      // filter / block / suspension -> localized (lib/ugcErrors.ts)
+      showAlert("", ugcErrorMessage(err, t.safety) ?? (err?.message || t.profileQuestion.publishFailedMsg));
     } finally {
       setPqBusy(false);
     }
@@ -138,7 +151,7 @@ export function ProfileQuestionSection({ userId, isOwnProfile, lang }: ProfileQu
       setPqInput("");
       await fetchProfileQuestion();
     } catch (err: any) {
-      showAlert("", err?.message || t.profileQuestion.answerFailedMsg);
+      showAlert("", ugcErrorMessage(err, t.safety) ?? (err?.message || t.profileQuestion.answerFailedMsg));
     } finally {
       setPqBusy(false);
     }
@@ -151,13 +164,125 @@ export function ProfileQuestionSection({ userId, isOwnProfile, lang }: ProfileQu
   // to publish FOR them).
   if (!pq && !isOwnProfile) return null;
 
-  return (
-    <View style={styles.section}>
-      <SectionHeaderLine emoji="💬" label={t.profileQuestion.sectionTitle} isRtl={isRtl} />
+  // The question hero + its answers — shared by both layouts below.
+  // readOnly: own profile's older closed question — shown, never commented
+  // on further.
+  const renderQuestion = (q: ProfileQuestion, readOnly = false) => (
+    <>
+      <View style={styles.hero}>
+        <View style={[styles.statusRow, flexRow(isRtl)]}>
+          <View style={[styles.statusPill, pqIsActive ? styles.statusPillActive : styles.statusPillClosed]}>
+            <Text style={[styles.statusPillTxt, pqIsActive ? styles.statusPillTxtActive : styles.statusPillTxtClosed, isRtl && styles.centerRtl]}>
+              {pqIsActive ? t.profileQuestion.statusActive : t.profileQuestion.statusClosed}
+            </Text>
+          </View>
+          <TouchableOpacity onPress={() => setPqReporting(true)} activeOpacity={0.7} accessibilityLabel={t.report.flagLabel} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
+            <Text style={styles.reportIcon}>🚩</Text>
+          </TouchableOpacity>
+        </View>
 
-      {/* ── Own profile, no question yet: empty state + primary CTA ── */}
-      {!pq && isOwnProfile && (
-        pqComposerOpen ? (
+        <Text style={[styles.questionTxt, isRtl && styles.rtl]}>{q.text}</Text>
+
+        {/* Not-yet-answered active question, from a real viewer who
+            isn't the owner: answer input, right in the hero — the
+            primary action for this surface. Owner never sees this
+            (can't answer their own question); a guest sees it too
+            (onFocus nudge, same as before), never a wall in front of
+            the question. */}
+        {pqIsActive && !isOwnProfile && !pqOwnAnswer && (
+          <View style={styles.answerComposer}>
+            <TextInput
+              style={[styles.input, isRtl && styles.rtl]}
+              placeholder={t.profileQuestion.answerPlaceholder}
+              placeholderTextColor={Colors.muted}
+              value={pqInput}
+              onChangeText={(v) => setPqInput(v.slice(0, 150))}
+              onFocus={() => {
+                if (!currentUser) maybeShowSignupNudge(t, "answer", () => router.push("/(tabs)/profile"));
+              }}
+              multiline
+              maxLength={150}
+            />
+            <Text style={styles.charCount}>{pqInput.length}/150</Text>
+            <TouchableOpacity
+              style={[styles.primaryBtn, !pqInput.trim() && styles.primaryBtnOff]}
+              onPress={handleSubmitPqAnswer}
+              disabled={!pqInput.trim() || pqBusy}
+              activeOpacity={0.85}
+            >
+              {pqBusy
+                ? <ActivityIndicator size="small" color="#fff" />
+                : <Text style={styles.primaryBtnTxt}>{t.common.submitAnswer}</Text>}
+            </TouchableOpacity>
+          </View>
+        )}
+      </View>
+
+      {/* Answers — each still its own lightweight row (needed: every
+          one carries its own Reactions/Comments thread), but no
+          longer nested inside the hero card above. */}
+      {pqAnswers.length === 0 ? (
+        <View style={styles.emptyAnswersCard}>
+          <Text style={[styles.emptyAnswersTxt, isRtl && styles.centerRtl]}>{t.profileQuestion.noAnswersYet}</Text>
+        </View>
+      ) : (
+        pqAnswers.map((a) => (
+          <View key={a.id} style={[styles.answerCard, a.userId === currentUser?.id && styles.answerCardOwn]}>
+            <TouchableOpacity
+              style={[styles.answerAuthorRow, flexRow(isRtl)]}
+              onPress={() => a.userId && router.push(`/player/${a.userId}`)}
+              activeOpacity={0.7}
+              disabled={!a.userId}
+            >
+              <Avatar uri={a.avatarUrl} label={a.username ?? "?"} size={22} />
+              <Text style={styles.answerAuthorTxt}>
+                {a.userId === currentUser?.id ? t.common.ownTag : `@${a.username ?? "?"}`}
+              </Text>
+            </TouchableOpacity>
+            <Text style={[styles.answerTxt, isRtl && styles.rtl]}>{a.text}</Text>
+            <ReactionBar answerId={a.id} isRtl={isRtl} isOwn={a.userId === currentUser?.id} />
+            <CommentSection answerId={a.id} isRtl={isRtl} startExpanded={false} readOnly={readOnly} />
+          </View>
+        ))
+      )}
+    </>
+  );
+
+  const reportModal = (
+    <ReportModal
+      visible={pqReporting}
+      answerId={pq?.id ?? null}
+      kind="question"
+      onClose={() => setPqReporting(false)}
+      onReported={() => setPqReporting(false)}
+    />
+  );
+
+  // ── Own profile: "+ Neue Frage stellen" on top, today's question as its
+  // own section below. An older (closed) question is only read-only
+  // history underneath — it never occupies today's slot or blocks a new
+  // question; the one-per-UTC-day rule is enforced by
+  // publish_profile_question itself.
+  if (isOwnProfile) {
+    const todayQ = pqIsActive ? pq : null;
+    const lastQ = pq && !pqIsActive ? pq : null;
+    return (
+      <View style={styles.section}>
+        <SectionHeaderLine emoji="💬" label={t.profileQuestion.sectionTitle} isRtl={isRtl} />
+
+        <TouchableOpacity
+          style={[styles.primaryBtn, !!todayQ && styles.primaryBtnOff]}
+          onPress={() => setPqComposerOpen((v) => !v)}
+          disabled={!!todayQ}
+          activeOpacity={0.85}
+        >
+          <Text style={styles.primaryBtnTxt}>{t.profileQuestion.newQuestionBtn}</Text>
+        </TouchableOpacity>
+        {!!todayQ && (
+          <Text style={[styles.hintTxt, isRtl && styles.centerRtl]}>{t.profileQuestion.nextQuestionHint}</Text>
+        )}
+
+        {!todayQ && pqComposerOpen && (
           <View style={styles.hero}>
             <TextInput
               style={[styles.input, isRtl && styles.rtl]}
@@ -181,108 +306,38 @@ export function ProfileQuestionSection({ userId, isOwnProfile, lang }: ProfileQu
                 : <Text style={styles.primaryBtnTxt}>{t.profileQuestion.publishBtn}</Text>}
             </TouchableOpacity>
           </View>
+        )}
+
+        <Text style={[styles.subTitle, isRtl && styles.rtl]}>{t.profileQuestion.todayTitle}</Text>
+        {todayQ ? (
+          renderQuestion(todayQ)
         ) : (
-          <View style={styles.hero}>
-            <Text style={[styles.emptyTitle, isRtl && styles.centerRtl]}>{t.profileQuestion.emptyTitle}</Text>
-            <TouchableOpacity style={styles.primaryBtn} onPress={() => setPqComposerOpen(true)} activeOpacity={0.85}>
-              <Text style={styles.primaryBtnTxt}>{t.profileQuestion.askCta}</Text>
-            </TouchableOpacity>
+          <View style={styles.emptyAnswersCard}>
+            <Text style={[styles.emptyAnswersTxt, isRtl && styles.centerRtl]}>{t.profileQuestion.todayEmpty}</Text>
           </View>
-        )
-      )}
+        )}
 
-      {/* ── A question exists (active or closed) — one flat surface, no
-          nested card-in-card: status pill, question text, then (only if
-          relevant) the composer/answer input, all in the same hero
-          container, separated by whitespace/dividers, not more borders. */}
-      {!!pq && (
-        <>
-          <View style={styles.hero}>
-            <View style={[styles.statusRow, flexRow(isRtl)]}>
-              <View style={[styles.statusPill, pq.is_active ? styles.statusPillActive : styles.statusPillClosed]}>
-                <Text style={[styles.statusPillTxt, pq.is_active ? styles.statusPillTxtActive : styles.statusPillTxtClosed, isRtl && styles.centerRtl]}>
-                  {pq.is_active ? t.profileQuestion.statusActive : t.profileQuestion.statusClosed}
-                </Text>
-              </View>
-              <TouchableOpacity onPress={() => setPqReporting(true)} activeOpacity={0.7} accessibilityLabel={t.report.flagLabel} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
-                <Text style={styles.reportIcon}>🚩</Text>
-              </TouchableOpacity>
-            </View>
+        {!!lastQ && (
+          <>
+            <Text style={[styles.subTitle, isRtl && styles.rtl]}>{t.profileQuestion.lastQuestionTitle}</Text>
+            {renderQuestion(lastQ, true)}
+          </>
+        )}
 
-            <Text style={[styles.questionTxt, isRtl && styles.rtl]}>{pq.text}</Text>
+        {reportModal}
+      </View>
+    );
+  }
 
-            {/* Not-yet-answered active question, from a real viewer who
-                isn't the owner: answer input, right in the hero — the
-                primary action for this surface. Owner never sees this
-                (can't answer their own question); a guest sees it too
-                (onFocus nudge, same as before), never a wall in front of
-                the question. */}
-            {pq.is_active && !isOwnProfile && !pqOwnAnswer && (
-              <View style={styles.answerComposer}>
-                <TextInput
-                  style={[styles.input, isRtl && styles.rtl]}
-                  placeholder={t.profileQuestion.answerPlaceholder}
-                  placeholderTextColor={Colors.muted}
-                  value={pqInput}
-                  onChangeText={(v) => setPqInput(v.slice(0, 150))}
-                  onFocus={() => {
-                    if (!currentUser) maybeShowSignupNudge(t, "answer", () => router.push("/(tabs)/profile"));
-                  }}
-                  multiline
-                  maxLength={150}
-                />
-                <Text style={styles.charCount}>{pqInput.length}/150</Text>
-                <TouchableOpacity
-                  style={[styles.primaryBtn, !pqInput.trim() && styles.primaryBtnOff]}
-                  onPress={handleSubmitPqAnswer}
-                  disabled={!pqInput.trim() || pqBusy}
-                  activeOpacity={0.85}
-                >
-                  {pqBusy
-                    ? <ActivityIndicator size="small" color="#fff" />
-                    : <Text style={styles.primaryBtnTxt}>{t.common.submitAnswer}</Text>}
-                </TouchableOpacity>
-              </View>
-            )}
-          </View>
+  return (
+    <View style={styles.section}>
+      <SectionHeaderLine emoji="💬" label={t.profileQuestion.sectionTitle} isRtl={isRtl} />
 
-          {/* Answers — each still its own lightweight row (needed: every
-              one carries its own Reactions/Comments thread), but no
-              longer nested inside the hero card above. */}
-          {pqAnswers.length === 0 ? (
-            <View style={styles.emptyAnswersCard}>
-              <Text style={[styles.emptyAnswersTxt, isRtl && styles.centerRtl]}>{t.profileQuestion.noAnswersYet}</Text>
-            </View>
-          ) : (
-            pqAnswers.map((a) => (
-              <View key={a.id} style={[styles.answerCard, a.userId === currentUser?.id && styles.answerCardOwn]}>
-                <TouchableOpacity
-                  style={[styles.answerAuthorRow, flexRow(isRtl)]}
-                  onPress={() => a.userId && router.push(`/player/${a.userId}`)}
-                  activeOpacity={0.7}
-                  disabled={!a.userId}
-                >
-                  <Avatar uri={a.avatarUrl} label={a.username ?? "?"} size={22} />
-                  <Text style={styles.answerAuthorTxt}>
-                    {a.userId === currentUser?.id ? t.common.ownTag : `@${a.username ?? "?"}`}
-                  </Text>
-                </TouchableOpacity>
-                <Text style={[styles.answerTxt, isRtl && styles.rtl]}>{a.text}</Text>
-                <ReactionBar answerId={a.id} isRtl={isRtl} isOwn={a.userId === currentUser?.id} />
-                <CommentSection answerId={a.id} isRtl={isRtl} startExpanded={false} readOnly={false} />
-              </View>
-            ))
-          )}
-        </>
-      )}
+      {/* Someone else's profile: their latest question (today's, or the
+          most recent closed one), unchanged from before. */}
+      {!!pq && renderQuestion(pq)}
 
-      <ReportModal
-        visible={pqReporting}
-        answerId={pq?.id ?? null}
-        kind="question"
-        onClose={() => setPqReporting(false)}
-        onReported={() => setPqReporting(false)}
-      />
+      {reportModal}
     </View>
   );
 }
@@ -334,7 +389,9 @@ const styles = StyleSheet.create({
   primaryBtnOff: { opacity: 0.5 },
   primaryBtnTxt: { ...Typography.button, color: "#fff", fontWeight: "700" },
 
-  emptyTitle: { ...Typography.h3, color: Colors.text, fontWeight: "800", textAlign: "center", marginBottom: Spacing.xs },
+  // Own-profile sub-sections ("Deine heutige Frage" / "Deine letzte Frage").
+  subTitle: { ...Typography.label, color: Colors.muted, fontWeight: "800", marginTop: Spacing.xs },
+  hintTxt: { ...Typography.caption, color: Colors.muted, textAlign: "center" },
 
   emptyAnswersCard: { backgroundColor: Colors.surface, borderRadius: BorderRadius.lg, borderWidth: 1, borderColor: Colors.border, padding: Spacing.md, alignItems: "center" },
   emptyAnswersTxt: { ...Typography.caption, color: Colors.muted, textAlign: "center" },

@@ -1,10 +1,11 @@
-import { useMemo } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Tabs } from "expo-router";
 import { View, StyleSheet } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { Colors, Typography } from "../../constants/design";
 import { useLangStore, useAuthStore } from "../../store";
 import { translations } from "../../lib/i18n";
+import { admin as adminApi } from "../../lib/supabase";
 
 // Ionicons, not the app's usual emoji (see every other screen's headers/
 // buttons) — deliberately scoped to just the tab bar. Emoji glyphs are
@@ -49,11 +50,12 @@ const TABS_SCREEN_OPTIONS = {
 
 // Same reasoning — stable icon renderers instead of a fresh arrow function
 // per Tabs.Screen on every render.
-const partyIcon    = (p: any) => <TabIcon {...p} outline="game-controller-outline" filled="game-controller" />;
-const heuteIcon     = (p: any) => <TabIcon {...p} outline="globe-outline" filled="globe" />;
-const feedIcon      = (p: any) => <TabIcon {...p} outline="albums-outline" filled="albums" />;
-const profileIcon   = (p: any) => <TabIcon {...p} outline="person-circle-outline" filled="person-circle" />;
-const adminIcon     = (p: any) => <TabIcon {...p} outline="shield-checkmark-outline" filled="shield-checkmark" />;
+const partyIcon     = (p: any) => <TabIcon {...p} outline="game-controller-outline" filled="game-controller" />;
+const heuteIcon      = (p: any) => <TabIcon {...p} outline="globe-outline" filled="globe" />;
+const feedIcon       = (p: any) => <TabIcon {...p} outline="albums-outline" filled="albums" />;
+const communityIcon  = (p: any) => <TabIcon {...p} outline="chatbubbles-outline" filled="chatbubbles" />;
+const profileIcon    = (p: any) => <TabIcon {...p} outline="person-circle-outline" filled="person-circle" />;
+const adminIcon      = (p: any) => <TabIcon {...p} outline="shield-checkmark-outline" filled="shield-checkmark" />;
 // Shared by every tab-bar-hidden screen below — same {href: null} value,
 // no reason for each to be its own fresh object.
 const HIDDEN_SCREEN_OPTIONS = { href: null } as const;
@@ -63,31 +65,57 @@ export default function TabLayout() {
   const t = translations[lang];
   const isAdmin = useAuthStore((s) => s.user?.isAdmin === true);
 
+  // Admins only: open answer reports as a badge on the Admin tab, so new
+  // reports are noticed without opening the review queue (App Store
+  // Guideline 1.2 — timely response). A count only, no content or user
+  // data; refreshed every 2 minutes while an admin has the app open.
+  const [pendingReportCount, setPendingReportCount] = useState(0);
+  useEffect(() => {
+    if (!isAdmin) { setPendingReportCount(0); return; }
+    let cancelled = false;
+    const load = () => {
+      adminApi.getPendingReports()
+        .then((rows) => { if (!cancelled) setPendingReportCount(rows.length); })
+        .catch(() => {});
+    };
+    load();
+    const interval = setInterval(load, 120_000);
+    return () => { cancelled = true; clearInterval(interval); };
+  }, [isAdmin]);
+
   // Only these five actually vary (by lang and/or isAdmin) — everything
   // else about the tab bar is the static TABS_SCREEN_OPTIONS/icon
   // constants above. Memoized so a Tabs.Screen's `options` object keeps
   // the same reference across renders that don't actually change lang or
   // isAdmin, instead of a fresh object every render.
-  const partyOptions   = useMemo(() => ({ title: t.tabs.party, tabBarIcon: partyIcon }), [t]);
-  const heuteOptions    = useMemo(() => ({ title: t.tabs.heute, tabBarIcon: heuteIcon }), [t]);
-  const feedOptions     = useMemo(() => ({ title: t.tabs.feed, tabBarIcon: feedIcon }), [t]);
-  const profileOptions  = useMemo(() => ({ title: t.tabs.profil, tabBarIcon: profileIcon }), [t]);
+  const partyOptions     = useMemo(() => ({ title: t.tabs.party, tabBarIcon: partyIcon }), [t]);
+  const heuteOptions     = useMemo(() => ({ title: t.tabs.heute, tabBarIcon: heuteIcon }), [t]);
+  const feedOptions      = useMemo(() => ({ title: t.tabs.feed, tabBarIcon: feedIcon }), [t]);
+  const communityOptions = useMemo(() => ({ title: t.tabs.community, tabBarIcon: communityIcon }), [t]);
+  const profileOptions   = useMemo(() => ({ title: t.tabs.profil, tabBarIcon: profileIcon }), [t]);
   const adminOptions    = useMemo(
-    () => ({ title: t.tabs.admin, href: isAdmin ? undefined : null, tabBarIcon: adminIcon }),
-    [t, isAdmin]
+    () => ({
+      title: t.tabs.admin,
+      href: isAdmin ? undefined : null,
+      tabBarIcon: adminIcon,
+      tabBarBadge: isAdmin && pendingReportCount > 0 ? pendingReportCount : undefined,
+    }),
+    [t, isAdmin, pendingReportCount]
   );
 
   return (
     <Tabs
-      // Final nav (release): BOTTOM = Heute, Party, Profil; Feed moved to
-      // a top-right button on the primary tabs instead of its own bottom
-      // slot (see app/(tabs)/index.tsx's/play/party.tsx's topBar) — same
-      // route (`feed`), same screen, still fully reachable, just no
-      // longer a 4th bottom icon. href: null below is what actually keeps
-      // it out of the tab bar while leaving it a real, routable screen
-      // (same trick already used for admin/couple/whosaidit/impostor/
-      // guessme) — reordering Tabs.Screen elements changes left-to-right
-      // tab bar order, so Heute is listed first to match.
+      // Final nav (UX revision, 2026-09-23): BOTTOM = Heute, Feed, Party,
+      // Community, Profil — Feed is a visible bottom tab again (the
+      // previous pass's "Feed moved to a top-right button" restructure is
+      // reverted: the discovery was that a scattered per-screen "go to
+      // feed" icon didn't scale once Community also needed one, and the
+      // actual fix that pass needed was a consistent global notification
+      // entry point, not the Feed demotion in the first place — see the
+      // NotificationBell note on each screen's own topBar). Reordering
+      // Tabs.Screen elements changes left-to-right tab bar order, so the
+      // list below IS the bar order — Heute first (initialRouteName
+      // matches), then Feed, Party, Community, Profil.
       initialRouteName="index"
       screenOptions={TABS_SCREEN_OPTIONS}
     >
@@ -95,20 +123,25 @@ export default function TabLayout() {
           combined globe+question-mark glyph exists in Ionicons, so this is
           the explicit globe-alone fallback rather than help-circle. */}
       <Tabs.Screen name="index" options={heuteOptions} />
+      <Tabs.Screen name="feed" options={feedOptions} />
       <Tabs.Screen name="play/party" options={partyOptions} />
+      {/* "Frag die Community" — components/ProfileQuestionSection.tsx
+          pointed at the signed-in player's own profile, plus its own
+          DiscoverCard as the way into everything else the community
+          posted (Feed is a bottom tab again, so that card is now one of
+          two ways into Feed, not the only one). See app/(tabs)/
+          community.tsx's own header comment. */}
+      <Tabs.Screen name="community" options={communityOptions} />
       {/* Circular avatar frame — a step up from a plain person silhouette. */}
       <Tabs.Screen name="profile" options={profileOptions} />
-      {/* No longer a bottom tab — see the nav-restructure comment above.
-          Still a real, routable screen (router.push("/(tabs)/feed")). */}
-      <Tabs.Screen name="feed" options={{ ...feedOptions, href: null }} />
       {/* Hidden from non-admins: href: null drops it from the tab bar
           entirely (same trick as play/couple etc. below) rather than just
           hiding the label, so it never renders as an empty slot. */}
       <Tabs.Screen name="admin/index" options={adminOptions} />
       {/* play/solo, play/fanstage, play/starduell: none of these are linked
           from anywhere in the UI (solo.tsx ships hardcoded fake data,
-          fanstage.tsx is fully mocked, starduell's only entry point —
-          Heute's LiveBanner — is gated behind isLiveEventActive = false),
+          fanstage.tsx is fully mocked, starduell's former only entry point —
+          Heute's LiveBanner, never enabled — was removed in Block 2B),
           but Expo Router auto-registers every file under app/(tabs)/play/
           as a bottom tab unless it has an explicit Tabs.Screen entry here —
           omitting the entry does NOT keep a file out of the tab bar, it was

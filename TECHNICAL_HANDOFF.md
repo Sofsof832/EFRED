@@ -110,7 +110,7 @@ Expo Router, file-based. There is **no `(auth)` route group** — auth (login/si
 |---|---|---|---|
 | `solo.tsx` | 901 | Yes | Single-player, self-picked style, random questions, `style→answering→voting→results`. No `useGameStore`/`useRoomStore` — fully local. |
 | `fanstage.tsx` | 531 | **No — dead/orphaned.** | Zero calls into `lib/supabase.ts`, hardcoded "influencer" object, fake local voting. Confirmed unreachable from any navigation in the app (only reachable by typing the URL/deep link directly). This is the README's never-built "TikTok live event mode." |
-| `starduell.tsx` | 456 | **No — mock, but reachable.** | Zero Supabase calls, but `index.tsx`'s `LiveBanner` does `router.push("/(tabs)/play/starduell")` — a player can land here expecting something live and get a static demo. |
+| `starduell.tsx` | 456 | **No — mock, currently unreachable.** | Zero Supabase calls. Its only entry point, `index.tsx`'s `LiveBanner` (`router.push("/(tabs)/play/starduell")`, gated behind a hard-coded `isLiveEventActive = false`), was removed in Block 2B. |
 | `party.tsx` | 2702 | Yes | Biggest file in the app. Double duty: (1) the mode/arena selection hub (links to Couple/Whosaidit/Impostor/Guessme, hosts Time Capsule/Category Journey cards); (2) the actual "Crew"/"Big Party" real-time room game (`entry→lobby→answering→voting→scoreboard`). |
 | `couple.tsx` | 1419 | Yes | Private 2-person room, `mode='couple'`. No voting/winner — both answer, stay hidden until both submit (client-side gate only, not server-enforced), then side-by-side reveal with an optional "😍 Das trifft es" tap. |
 | `whosaidit.tsx` | 1179 | Yes | `answering→guessing→reveal`. Reuses `answers.submit` unchanged; guessing/reveal are new RPCs. |

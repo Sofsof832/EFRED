@@ -32,6 +32,7 @@ import { flexRow } from "../lib/rtl";
 import { submissions } from "../lib/supabase";
 import { ARENAS } from "../lib/arenas";
 import { showAlert } from "../lib/alert";
+import { alertIfUgcError } from "../lib/ugcAlert";
 
 const REASON_MAX = 200;
 
@@ -110,6 +111,7 @@ export default function SubmitQuestionScreen() {
       submissions.notifyAdmins(newId);
       setPhase("success");
     } catch (err: any) {
+      if (alertIfUgcError(err, t)) return;
       console.error("[SubmitQuestion] submit failed:", err);
       const msg = String(err?.message ?? "");
       if (msg.includes("3 pending")) setPhase("limitReached");

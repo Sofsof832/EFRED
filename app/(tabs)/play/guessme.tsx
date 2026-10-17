@@ -51,14 +51,19 @@ import { playSound } from "../../../lib/sound";
 import { Colors, Spacing, Typography, BorderRadius, PartyModeColors } from "../../../constants/design";
 import { useLangStore, useAuthStore, useRoomStore, type Room } from "../../../store";
 import { rooms as roomsApi, answers as answersApi, questions as questionsApi } from "../../../lib/supabase";
+import { isOwnRoom, shouldEnterFirstRound, startCountdown, canSubmitAnswer } from "../../../lib/roomGuards";
+import { ugcErrorMessage } from "../../../lib/ugcErrors";
 import type { Enums } from "../../../lib/database.types";
 import { translations, LANGS, type Lang } from "../../../lib/i18n";
 import { flexRow } from "../../../lib/rtl";
 import { Avatar } from "../../../components/Avatar";
 import { GameHUD } from "../../../components/GameHUD";
+import { PartyDailyHandoff } from "../../../components/PartyDailyHandoff";
+import { notePartyRoomPhase } from "../../../lib/partyAnalytics";
 import { QuestionAttribution } from "../../../components/QuestionAttribution";
 import { ARENAS } from "../../../lib/arenas";
 import { showAlert, confirmAlert } from "../../../lib/alert";
+import { alertIfUgcError } from "../../../lib/ugcAlert";
 
 type Phase = "entry" | "lobby" | "answering" | "predicting" | "judging" | "reveal" | "ended";
 
@@ -173,7 +178,18 @@ export default function GuessmeScreen() {
   const forceAdvanceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const lastRoomStateRef = useRef<{ phase: string; round: number } | null>(null);
-  const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  // Stops the running countdown (lib/roomGuards.ts startCountdown).
+  const timerStopRef = useRef<(() => void) | null>(null);
+  // The room THIS screen entered — every game-mode tab stays mounted and
+  // shares useRoomStore.room, so effects/timers/submits here must never act
+  // on a room another mode's screen put there (lib/roomGuards.ts).
+  const ownRoomIdRef = useRef<string | null>(null);
+  const isOwn = () => isOwnRoom(useRoomStore.getState().room?.id, ownRoomIdRef.current);
+  // "round:question" this client is submitting / has submitted — at most one
+  // submit per question. Claimed synchronously before the network request,
+  // so a timeout firing while the answer is still being saved (busy/
+  // submitted are stale in that closure) can never send it a second time.
+  const submitLockRef = useRef<string | null>(null);
 
   const fadeAnim = useRef(new Animated.Value(1)).current;
   const cardAnims = useRef(Array.from({ length: MAX_CARDS }, () => new Animated.Value(0))).current;
@@ -183,7 +199,8 @@ export default function GuessmeScreen() {
   useEffect(() => () => {
     stopTimer();
     if (forceAdvanceTimerRef.current) clearTimeout(forceAdvanceTimerRef.current);
-    useRoomStore.getState().channel?.unsubscribe();
+    // The shared store's channel may belong to another mode's room by now.
+    if (isOwn()) useRoomStore.getState().channel?.unsubscribe();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -210,7 +227,7 @@ export default function GuessmeScreen() {
   // room's own (phase, round_number) in a ref so a same-value re-delivery
   // (e.g. a reconnect) never re-dispatches a transition that already ran.
   useEffect(() => {
-    if (!room) return;
+    if (!room || !isOwnRoom(room.id, ownRoomIdRef.current)) return;
     const prev = lastRoomStateRef.current;
     lastRoomStateRef.current = { phase: room.phase, round: room.round_number };
     if (!prev) return;
@@ -247,11 +264,43 @@ export default function GuessmeScreen() {
   // The host's own client is unaffected: leaveRoom() clears room from
   // Zustand synchronously inside handleLeave, before endRoom's fire-and-
   // forget write could possibly arrive back on the realtime channel.
+  // ── Another mode's screen took over the shared room store (or cleared
+  // it) while this screen was still in its own room: reset locally only,
+  // never leave/end the other room.
   useEffect(() => {
-    if (room?.phase !== "closed") return;
+    if (!ownRoomIdRef.current || room?.id === ownRoomIdRef.current) return;
+    resetLocalRoomState();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [room?.id]);
+
+  useEffect(() => {
+    if (room?.phase !== "closed" || !isOwnRoom(room.id, ownRoomIdRef.current)) return;
     handleLeave();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [room?.phase]);
+
+  // party_completed (lib/partyAnalytics.ts) — fires the moment THIS
+  // screen's own room reaches "ended" after having been seen live,
+  // independent of the results animation or the handoff card, so leaving
+  // early still counts. Idempotent per room id (memory + AsyncStorage).
+  const statsRoomId = room?.id;
+  const statsRoomPhase = room?.phase;
+  useEffect(() => {
+    if (!statsRoomId || !isOwnRoom(statsRoomId, ownRoomIdRef.current)) return;
+    notePartyRoomPhase("guessme", statsRoomId, statsRoomPhase);
+  }, [statsRoomPhase, statsRoomId]);
+
+  // ── Lobby -> playing: the first round. start_game only flips the phase
+  // (round_number stays 1; round 1's target was already set up server-side
+  // before the flip), which the transition effect above deliberately
+  // ignores ("playing" there means a NEW round) — so without this, nobody
+  // ever left the lobby. Same shape as party.tsx/couple.tsx.
+  useEffect(() => {
+    if (shouldEnterFirstRound(room?.phase, phase, isOwnRoom(room?.id, ownRoomIdRef.current))) {
+      enterAnswering();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [room?.phase, phase]);
 
   // Anchored to room.round_advanced_at (+ANSWER_TIME) instead of counting
   // down a local integer — a bare per-tick decrement drifts between
@@ -266,40 +315,45 @@ export default function GuessmeScreen() {
   // fresh here (not captured earlier) correctly reflects any time already
   // lost to that retry loop, same as every other client's clock.
   const startTimer = () => {
-    if (timerRef.current) clearInterval(timerRef.current);
+    stopTimer();
+    if (!isOwn()) return;
     const currentRoom = useRoomStore.getState().room;
     const anchorMs = currentRoom?.round_advanced_at
       ? new Date(currentRoom.round_advanced_at).getTime()
       : Date.now();
     const deadline = anchorMs + ANSWER_TIME * 1000;
 
+    // Handle exists before the first tick; expiry fires exactly once.
     let lastRemaining = Infinity;
-    const tick = () => {
-      const remaining = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
-      if (remaining !== lastRemaining) {
-        if (remaining <= 5 && remaining > 0) safeImpact(Haptics.ImpactFeedbackStyle.Light);
-        lastRemaining = remaining;
-      }
-      setTimeLeft(remaining);
-      if (remaining <= 0) {
-        if (timerRef.current) clearInterval(timerRef.current);
+    timerStopRef.current = startCountdown(
+      deadline,
+      (remaining) => {
+        if (remaining !== lastRemaining) {
+          if (remaining <= 5 && remaining > 0) safeImpact(Haptics.ImpactFeedbackStyle.Light);
+          lastRemaining = remaining;
+        }
+        setTimeLeft(remaining);
+      },
+      () => {
+        timerStopRef.current = null;
         handleTimeUp();
-      }
-    };
-    tick();
-    timerRef.current = setInterval(tick, 1000);
+      },
+      { now: Date.now, setInterval: (fn, ms) => setInterval(fn, ms), clearInterval: (h) => clearInterval(h as ReturnType<typeof setInterval>) },
+    );
   };
   const stopTimer = () => {
-    if (timerRef.current) clearInterval(timerRef.current);
-    timerRef.current = null;
+    timerStopRef.current?.();
+    timerStopRef.current = null;
   };
   const handleTimeUp = () => {
     stopTimer();
+    if (!isOwn()) return;
     if (input.trim() && !submitted) submitAnswer();
   };
 
   // ── Room actions ───────────────────────────────────────────────
   const enterRoom = (roomRow: Room, host: boolean) => {
+    ownRoomIdRef.current = roomRow.id;
     setRoom(roomRow);
     setIsHost(host);
     lastRoomStateRef.current = { phase: roomRow.phase, round: roomRow.round_number };
@@ -337,6 +391,7 @@ export default function GuessmeScreen() {
       });
       enterRoom(roomRow as Room, true);
     } catch (err) {
+      if (alertIfUgcError(err, t)) return;
       console.error("[Guessme] handleCreate failed:", err instanceof Error ? err.message : err);
       showAlert(t.guessme.createFailedTitle, t.guessme.createFailedMsg);
     } finally {
@@ -365,6 +420,7 @@ export default function GuessmeScreen() {
       }
       enterRoom(roomRow as Room, roomRow.host_id === currentUser?.id);
     } catch (err) {
+      if (alertIfUgcError(err, t)) return;
       const msg = err instanceof Error ? err.message : "";
       if (msg.includes("Room mode mismatch")) {
         showAlert("", t.guessme.wrongModeMsg);
@@ -401,13 +457,35 @@ export default function GuessmeScreen() {
     // Bug #9 fix: host leaving ends the room for everyone — same fire-and-forget
     // pattern as party.tsx. Non-hosts just call leaveRoom() and reset locally.
     const currentRoom = useRoomStore.getState().room;
-    if (isHost && currentRoom) {
+    // Only this screen's own room is ended/left — another mode's room in the
+    // shared store stays untouched.
+    const ownsStoreRoom = isOwn();
+    if (ownsStoreRoom && isHost && currentRoom) {
       roomsApi.endRoom(currentRoom.id, useRoomStore.getState().hostToken ?? undefined).catch(() => {});
     }
+    leaveRoomLocally();
+  };
+
+  // handleLeave minus endRoom — this client only (PartyDailyHandoff's
+  // Daily CTA must never close the room for others). See party.tsx.
+  const leaveRoomLocally = () => {
     stopTimer();
     if (forceAdvanceTimerRef.current) clearTimeout(forceAdvanceTimerRef.current);
     setForceAdvanceReady(false);
-    leaveRoom();
+    if (isOwn()) leaveRoom();
+    resetLocalRoomState();
+  };
+
+  // This screen's own, local-only state back to the entry screen — never
+  // touches the shared room/game stores. Used by handleLeave, and on its
+  // own when another mode's screen has taken over the shared room store
+  // (effect above): this game is over here, the other one keeps running.
+  const resetLocalRoomState = () => {
+    submitLockRef.current = null;
+    stopTimer();
+    if (forceAdvanceTimerRef.current) clearTimeout(forceAdvanceTimerRef.current);
+    setForceAdvanceReady(false);
+    ownRoomIdRef.current = null;
     setPhase("entry");
     setJoinInput("");
     setInput("");
@@ -496,8 +574,12 @@ export default function GuessmeScreen() {
   };
 
   const submitAnswer = async () => {
+    if (!isOwn()) return;
     const currentRoom = useRoomStore.getState().room;
-    if (!input.trim() || busy || !currentRoom?.question_id) return;
+    if (!input.trim() || busy || submitted || !currentRoom?.question_id) return;
+    const submitKey = `${currentRoom.round_number}:${currentRoom.question_id}`;
+    if (!canSubmitAnswer({ questionId: submitKey, submittedQuestionId: submitLockRef.current, timedOut: false, alreadyAnsweredOnServer: false })) return;
+    submitLockRef.current = submitKey;
     safeImpact(Haptics.ImpactFeedbackStyle.Medium);
     playSound("submit");
     setBusy(true);
@@ -518,7 +600,11 @@ export default function GuessmeScreen() {
       await handleCloseAnswering();
     } catch (err) {
       console.error("[Guessme] submitAnswer failed:", err instanceof Error ? err.message : err);
-      showAlert(t.guessme.createFailedTitle, t.guessme.createFailedMsg);
+      // Not saved — release the lock so the player can try again.
+      if (submitLockRef.current === submitKey) submitLockRef.current = null;
+      // Content filter / block / suspension (lib/ugcErrors.ts): say why.
+      const safetyMsg = ugcErrorMessage(err, t.safety);
+      showAlert(safetyMsg ? "" : t.guessme.createFailedTitle, safetyMsg ?? t.guessme.createFailedMsg);
     } finally {
       setBusy(false);
     }
@@ -1315,6 +1401,18 @@ export default function GuessmeScreen() {
                   </View>
                 ))}
               </View>
+
+              {/* Strategic realignment Block 1 — Party → Daily handoff
+                  (follow the players you just played with, then today's
+                  question). Game over only. */}
+              <PartyDailyHandoff
+                lang={lang}
+                mode="guessme"
+                roomId={room?.id ?? null}
+                players={participants.map((p) => ({ userId: p.user_id, name: p.username ?? "?", avatarUrl: p.avatar_url }))}
+                showFollow
+                onLeaveRoom={leaveRoomLocally}
+              />
 
               <TouchableOpacity onPress={handleLeave} activeOpacity={0.85}>
                 <LinearGradient

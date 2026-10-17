@@ -406,6 +406,12 @@ grant execute on function public.get_profile_question(uuid) to authenticated, an
 -- ============================================================
 -- 6. Notifications — extend the existing type set, one new trigger.
 --
+-- SUPERSEDED (constraint part only) by notifications_check_fix.sql
+-- (2026-09-26): the constraint below is narrower than the live one and
+-- ignores notifications_check. Re-running this section after that fix
+-- breaks answer_removed/comment_removed/profile_question_published — re-run
+-- notifications_check_fix.sql immediately afterwards if you ever do.
+--
 -- Live state (confirmed directly, not inferred): the deployed constraint
 -- is already named notifications_type_check and is a plain type-membership
 -- check — CHECK (type = ANY (ARRAY['follow','comment','reaction'])) — not

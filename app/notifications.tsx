@@ -10,16 +10,17 @@
 // is looking at it — it doesn't visually flip to "read" out from under
 // them mid-scroll.
 
-import React, { useEffect, useState } from "react";
-import { View, Text, TouchableOpacity, FlatList, ActivityIndicator, StyleSheet } from "react-native";
+import React, { useEffect, useRef, useState } from "react";
+import { View, Text, TouchableOpacity, FlatList, ActivityIndicator, StyleSheet, type ViewToken } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
 import { Colors, Spacing, Typography, BorderRadius } from "../constants/design";
 import { notifications as notificationsApi, type NotificationRow } from "../lib/supabase";
-import { useLangStore } from "../store";
+import { useLangStore, useAuthStore } from "../store";
 import { translations, type Translations } from "../lib/i18n";
 import { flexRow } from "../lib/rtl";
 import { Avatar } from "../components/Avatar";
+import { maybeReportFirstReaction } from "../lib/firstAnswer";
 
 // < 1 min -> "just now"; < 1h -> minutes; < 24h -> hours; else days. No
 // week/month tiers — this list is capped at the 30 most recent
@@ -38,6 +39,12 @@ const TYPE_ICON: Record<NotificationRow["type"], string> = {
   follow: "👤",
   comment: "💬",
   reaction: "🔥",
+  comment_reaction: "🔥",
+  profile_question_answer: "❓",
+  evolution: "✨",
+  answer_removed: "🛡️",
+  comment_removed: "🛡️",
+  profile_question_published: "❓",
 };
 
 export default function NotificationsScreen() {
@@ -49,6 +56,24 @@ export default function NotificationsScreen() {
 
   const [loading, setLoading] = useState(true);
   const [list, setList] = useState<NotificationRow[]>([]);
+
+  // first_answer_reaction_seen (lib/firstAnswer.ts) — only for a "reacted
+  // to your answer" row that was actually on screen (≥50% visible for
+  // ≥500 ms), not for every row the list merely loaded: rows below the
+  // fold haven't been perceived. The helper ignores every answer except
+  // the stored first one and dedupes. Both refs: FlatList requires a
+  // stable onViewableItemsChanged/viewabilityConfig pair.
+  const reactionSeenViewability = useRef({ itemVisiblePercentThreshold: 50, minimumViewTime: 500 }).current;
+  const onReactionRowsViewable = useRef(({ viewableItems }: { viewableItems: ViewToken[] }) => {
+    const uid = useAuthStore.getState().user?.id;
+    if (!uid) return;
+    viewableItems.forEach((v) => {
+      const row = v.item as NotificationRow | undefined;
+      if (v.isViewable && row?.type === "reaction" && row.answer_id) {
+        void maybeReportFirstReaction(uid, row.answer_id, 1, "notifications_list");
+      }
+    });
+  }).current;
 
   useEffect(() => {
     let cancelled = false;
@@ -71,9 +96,28 @@ export default function NotificationsScreen() {
   }, []);
 
   const handlePress = (item: NotificationRow) => {
-    if (item.type === "follow") {
+    if (item.type === "answer_removed" || item.type === "comment_removed") {
+      // The content is gone — nothing to open.
+      return;
+    }
+    if (item.type === "follow" || item.type === "profile_question_published") {
+      // profile_question_published: the actor's profile shows their
+      // current Profile Question (ProfileQuestionSection).
       router.push(`/player/${item.actor_user_id}`);
+    } else if (item.type === "profile_question_answer") {
+      // Recipient is the question's owner — their own profile is where
+      // today's question and its answers live.
+      router.push("/(tabs)/profile");
+    } else if (item.type === "evolution") {
+      // No answer/comment involved — "Profil" is the concrete target
+      // this notification type actually has (spec: "Notification muss
+      // auf das konkrete Ziel führen: Antwort, Kommentar, Profil etc.").
+      router.push("/(tabs)/profile");
     } else if (item.answer_id) {
+      // Covers comment/reaction/comment_reaction (all carry answer_id)
+      // and profile_question_answer (answer_id is the answer that WAS
+      // the profile-question reply — same destination, no special case
+      // needed).
       router.push(`/answer/${item.answer_id}`);
     }
   };
@@ -103,13 +147,24 @@ export default function NotificationsScreen() {
           keyExtractor={(item) => item.id}
           contentContainerStyle={[styles.list, { paddingBottom: insets.bottom + 40 }]}
           showsVerticalScrollIndicator={false}
+          viewabilityConfig={reactionSeenViewability}
+          onViewableItemsChanged={onReactionRowsViewable}
           renderItem={({ item }) => {
             const name = item.actor_username ?? "?";
             const actionText =
               item.type === "follow" ? t.notificationCenter.followText(name)
               : item.type === "comment" ? t.notificationCenter.commentText(name)
+              : item.type === "comment_reaction" ? t.notificationCenter.commentReactionText(name)
+              : item.type === "profile_question_answer" ? t.notificationCenter.profileQuestionAnswerText(name)
+              : item.type === "evolution" ? t.notificationCenter.evolutionText
+              : item.type === "answer_removed" ? t.notificationCenter.answerRemovedText
+              : item.type === "comment_removed" ? t.notificationCenter.commentRemovedText
+              : item.type === "profile_question_published" ? t.notificationCenter.profileQuestionPublishedText(name)
               : t.notificationCenter.reactionText(name);
-            const preview = item.type === "comment" ? item.comment_preview : item.answer_preview;
+            const preview =
+              item.type === "comment" || item.type === "comment_reaction" || item.type === "comment_removed"
+                ? item.comment_preview
+                : item.answer_preview;
 
             return (
               <TouchableOpacity

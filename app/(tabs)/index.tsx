@@ -16,11 +16,11 @@ import {
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
-import { Ionicons } from "@expo/vector-icons";
 import * as Haptics from "expo-haptics";
 import { safeImpact, safeNotification } from "../../lib/haptics";
 import { playSound } from "../../lib/sound";
 import { Colors, Spacing, Typography, BorderRadius } from "../../constants/design";
+import { useIsFocused } from "@react-navigation/native";
 import { useLangStore, useProgressStore, useAuthStore, useNotificationStore } from "../../store";
 import { translations, LANGS, type Lang } from "../../lib/i18n";
 import { flexRow } from "../../lib/rtl";
@@ -43,17 +43,33 @@ import {
 } from "../../components/DailySummaryShareCard";
 import { captureAndShare, CAPTURE_TIMEOUT_MS_SUMMARY, answerDeepLink, profileDeepLink } from "../../lib/share";
 import { trackEvent } from "../../lib/analytics";
+import { recordAnswerPersisted, maybeReportFirstReaction, maybeReportPayoffViewed } from "../../lib/firstAnswer";
+import { followUserTracked } from "../../lib/follow";
 import { showAlert, confirmAlert } from "../../lib/alert";
-import { maybeShowSignupNudge } from "../../lib/signupNudge";
+import { ugcErrorMessage } from "../../lib/ugcErrors";
+import { ANSWER_TIME, tickTimer, timerExpiryOutcome, canSubmitAnswer, draftOnReturn } from "../../lib/dailyTimer";
+import { isSufficientlyVisible, REACTION_SEEN_MIN_VIEW_MS } from "../../lib/visibility";
+import {
+  decideDraftRestore, isDuplicateDailyAnswerError, isInvalidDailyDateError, publicationKey, hasAnsweredPublication,
+} from "../../lib/dailyAnswerGuard";
+import { answerPromptFor, applyStarter } from "../../lib/answerStarters";
 import { requestPermissionAndEnable, syncDailyReminder, shouldShowReEnablePrompt, maybeRetryPushTokenRegistration, scheduleCliffhangerReminder, isCliffhangerReminderScheduled } from "../../lib/notifications";
 import { ReactionBar } from "../../components/ReactionBar";
 import { ReportModal } from "../../components/ReportModal";
 import { CommentSection } from "../../components/CommentSection";
-import { SubmitQuestionTile } from "../../components/SubmitQuestionTile";
 import { SubmitQuestionPrompt } from "../../components/SubmitQuestionPrompt";
+import { SocialPayoffCard } from "../../components/SocialPayoffCard";
+import { rankByReactions, selectDailyResultsList } from "../../lib/dailyResults";
+import {
+  newDailyFunnelRound, trackDailyAnswerStarted, trackDailyAnswerSubmitted, trackDailyAnswerTimerExpired,
+  type DailyFunnelContext, type DailyFunnelRound,
+} from "../../lib/dailyFunnel";
 import { QuestionAttribution } from "../../components/QuestionAttribution";
 import { WeeklyArchive } from "../../components/WeeklyArchive";
 import { SectionHeaderLine } from "../../components/SectionHeaderLine";
+import { NotificationBell } from "../../components/NotificationBell";
+import { ActionMenu, type ActionMenuItem } from "../../components/ActionMenu";
+import { useBlockStore, isUserBlocked, canBlockUser, confirmAndBlockUser } from "../../lib/blocking";
 import { LinearGradient } from "expo-linear-gradient";
 
 // Wrap once at module level
@@ -83,7 +99,7 @@ interface Answer {
   // Only set for real backend answers (see syncAnswerToBackend) — userId
   // undefined means this is still the local optimistic copy of the
   // player's own answer, added to `answers` before the backend confirms
-  // it (see submitAnswer/handleTimeUp); explicitly null means a real
+  // it (see submitAnswer); explicitly null means a real
   // guest answer.
   userId?: string | null;
   username?: string | null;
@@ -133,11 +149,8 @@ const QUESTION_TYPE_EMOJI: Record<string, string> = {
   perspective:  "🫂",
 };
 
-// Phase 9 — 90s (was 55s): a deliberate product change (more room to read
-// the question and write before deadline pressure), not an experiment.
-// Timer *behavior* (start-on-first-keystroke, urgency thresholds, etc.)
-// is unchanged — only this duration moved.
-const ANSWER_TIME = 90;
+// ANSWER_TIME (90 s, Phase 9) lives in lib/dailyTimer.ts together with the
+// Block 2B expiry rule: running out never sends anything, the draft stays.
 
 // Daily Question answer cap — 150 (was 80). Single source of truth for
 // the input's hard cap, its counter, and the shake-at-limit trigger below.
@@ -181,10 +194,6 @@ export default function HomeScreen() {
   const { lang, setLang } = useLangStore();
   const t = translations[lang];
 
-  // Live event slot — currently off; flip to true once a real live event
-  // is scheduled server-side to surface the banner and route into Fan Stage.
-  const isLiveEventActive = false;
-
   const [phase,    setPhase]    = useState<Phase>("answering");
   const [input,    setInput]    = useState("");
   const [timeLeft, setTimeLeft] = useState(ANSWER_TIME);
@@ -194,6 +203,30 @@ export default function HomeScreen() {
   // wherever a fresh answering round begins — see enterFreshRound,
   // handleAnswerNow, and the lang-reset effect.
   const [timerStarted, setTimerStarted] = useState(false);
+  // Per-round dedupe for daily_answer_started / daily_answer_timer_expired
+  // (lib/dailyFunnel.ts) — replaced with a fresh round everywhere the timer
+  // is reset (setTimerStarted(false)).
+  const funnelRoundRef = useRef(newDailyFunnelRound());
+  // Block 2B — the 90 s ran out in this round. Nothing was sent: the draft
+  // stays editable and the player sends it with an explicit tap. Reset with
+  // every fresh round, right after funnelRoundRef (see the resets below).
+  const [timerExpired, setTimerExpired] = useState(false);
+  // Mirrors timerExpired for submitAnswer's analytics (after_timer_expired)
+  // without depending on a render-time closure.
+  const timerExpiredRef = useRef(false);
+  // Source of truth for the countdown itself — the interval reads/writes
+  // this, then mirrors it into timeLeft for rendering, so no side effect
+  // ever runs inside a setState updater.
+  const timeLeftRef = useRef(ANSWER_TIME);
+  // Which question the text in the input was typed (or restored) for —
+  // lets handleAnswerNow keep a draft only when returning to that same
+  // question (lib/dailyTimer.ts draftOnReturn).
+  const draftQuestionIdRef = useRef<string | null>(null);
+  const resetTimerExpiry = () => {
+    timeLeftRef.current = ANSWER_TIME;
+    timerExpiredRef.current = false;
+    setTimerExpired(false);
+  };
   const [answers,  setAnswers]  = useState<Answer[]>([]);
   const [xpShown,  setXpShown]  = useState(false);
   const [xpGained, setXpGained] = useState(0);
@@ -231,20 +264,28 @@ export default function HomeScreen() {
 
   // ── Pull-to-refresh ──
   const [refreshing, setRefreshing] = useState(false);
-  // Bumped on every pull-to-refresh to force-remount SubmitQuestionPrompt/
-  // SubmitQuestionTile below (each self-fetches via its own useFocusEffect
-  // keyed on user id, with no refetch prop of its own) — see handleRefresh.
+  // Bumped on every pull-to-refresh to force-remount SubmitQuestionPrompt
+  // below (self-fetches via its own useFocusEffect keyed on user id, with
+  // no refetch prop of its own) — see handleRefresh.
   const [refreshKey, setRefreshKey] = useState(0);
 
   // ── Post-answer reaction overlay: brief celebratory moment, ~2s total
   // (200ms in + 1500ms hold + 300ms out), then falls through to whatever
   // phase was already set (voting/results) underneath.
   const [reactionVisible, setReactionVisible] = useState(false);
+  // Real id of the account's first non-room answer, set only when
+  // lib/firstAnswer.ts classified THIS submission as the first (server-side
+  // earliest-id check). Analytics + payoff-card visibility only — the UI
+  // never claims "first answer" (see lib/firstAnswer.ts's DEFINITION).
+  const [firstAnswerId, setFirstAnswerId] = useState<string | null>(null);
   const reactionOpacity = useRef(new Animated.Value(0)).current;
   const reactionCompanionRef = useRef<CompanionHandle>(null);
 
+  // Strategic realignment Block 1 — no early return for !companion anymore:
+  // a player whose companion is still forming (no received reactions yet,
+  // e.g. their very first answer) now gets the "still forming" variant of
+  // the toast (CompanionEgg + stillFormingToast) instead of nothing.
   const triggerAnswerReaction = () => {
-    if (!companion) return; // no dominant style yet (very first answer) — nothing to react with
     reactionOpacity.setValue(0);
     setReactionVisible(true);
     Animated.sequence([
@@ -278,6 +319,9 @@ export default function HomeScreen() {
     id: string; text_de: string; text_ar: string; text_en: string | null;
     submitted_by_user_id?: string | null; show_author?: boolean; submitter?: { username: string } | null;
     question_type?: string;
+    // Publication day (questions.daily_date = today for Heute) — the key for
+    // "already answered" (one answer per publication, lib/dailyAnswerGuard.ts).
+    daily_date?: string | null;
   } | null>(null);
   const [questionLoading, setQuestionLoading] = useState(true);
   const backendLiveRef = useRef(false);
@@ -295,6 +339,7 @@ export default function HomeScreen() {
       id: string; text_de: string; text_ar: string; text_en: string | null;
       submitted_by_user_id?: string | null; show_author?: boolean; submitter?: { username: string } | null;
       question_type?: string;
+      daily_date?: string | null;
     }[]
   >([]);
   const [dailyIndex, setDailyIndex] = useState(0);
@@ -311,6 +356,15 @@ export default function HomeScreen() {
   // false, the player has reached the 3rd (last) question's results and
   // the results-phase button becomes the end-of-day message instead.
   const hasMoreDaily = dailyQuestions.length > 0 && dailyIndex + 1 < dailyQuestions.length;
+  // Same property names as daily_question_opened, so the funnel joins on
+  // question_id / daily_slot_index (lib/dailyFunnel.ts). Only ever called
+  // from event handlers/callbacks, never during render.
+  const dailyFunnelContext = (): DailyFunnelContext => ({
+    question_id: effectiveQuestionId,
+    question_type: supaQuestion?.question_type ?? undefined,
+    language: lang,
+    daily_slot_index: dailyIndex,
+  });
   // Derived once loading finishes: true means the admin hasn't confirmed
   // today's 3 questions (or the fetch failed) — drives the "coming soon"
   // render branch further down, replacing the entire question flow.
@@ -414,11 +468,18 @@ export default function HomeScreen() {
       default:                    return t.home.typeHypothetical;
     }
   };
+  // Block 2B — type-specific placeholder + optional starters
+  // (lib/answerStarters.ts, copy in t.home.answerPrompts).
+  const answerPrompt = answerPromptFor(t.home.answerPrompts, supaQuestion?.question_type, t.home.placeholder);
   // The question flow (style/answering/voting/results) only ever renders
   // once supaQuestion is set (see the dailyNotConfigured render branch
   // below), so "" here is an unreachable-in-practice placeholder, not a
   // real fallback id.
   const effectiveQuestionId = supaQuestion?.id ?? "";
+  // The publication on screen. A question can be published again on a later
+  // day and is then answerable again, so "answered" is always per
+  // (question, daily_date) — never per question id alone.
+  const effectiveDailyDate = supaQuestion?.daily_date ?? null;
 
   // Phase 6 P0 — daily_question_opened, fired exactly once per distinct
   // question id shown this app session, not once per render. Keyed on
@@ -449,7 +510,7 @@ export default function HomeScreen() {
   useEffect(() => {
     const id = supaQuestion?.id;
     if (!id || firedDailyQuestionOpenedRef.current.has(id)) return;
-    if (answeredQuestionIds.includes(id)) return;
+    if (hasAnsweredPublication(answeredQuestionIds, id, supaQuestion?.daily_date)) return;
     firedDailyQuestionOpenedRef.current.add(id);
     void trackEvent("daily_question_opened", {
       question_id: id,
@@ -497,10 +558,10 @@ export default function HomeScreen() {
   // whether it took over the phase, so the caller (mount fetch /
   // handleNextDaily / lang reset) knows whether it still needs to start a
   // fresh answering round itself.
-  const enterQuestion = async (questionId: string): Promise<boolean> => {
-    if (!useAuthStore.getState().answeredQuestionIds.includes(questionId)) return false;
+  const enterQuestion = async (questionId: string, dailyDate: string | null | undefined): Promise<boolean> => {
+    if (!hasAnsweredPublication(useAuthStore.getState().answeredQuestionIds, questionId, dailyDate)) return false;
     try {
-      const rows = await answersApi.getForQuestion(questionId, undefined, 10);
+      const rows = await answersApi.getDailyResults(questionId, dailyDate);
       console.log(`[Home] enterQuestion: question_id=${questionId} -> ${rows?.length ?? 0} answers`);
       // The player may have already moved on to a different question by
       // the time this resolves (e.g. tapped through a chain of
@@ -538,9 +599,9 @@ export default function HomeScreen() {
   // (submitAnswer) and, for the reaction-based win claim, behind actually
   // having answered (maybeClaimReactionWin only ever runs for an
   // ownAnswer, and there's none here).
-  const peekAnswers = async (questionId: string) => {
+  const peekAnswers = async (questionId: string, dailyDate: string | null | undefined) => {
     try {
-      const rows = await answersApi.getForQuestion(questionId, undefined, 10);
+      const rows = await answersApi.getDailyResults(questionId, dailyDate);
       if (activeQuestionIdRef.current !== questionId) return;
       const mapped: Answer[] = (rows ?? []).map((r: any) =>
         mapAnswerRow(r, r.user_id != null && r.user_id === useAuthStore.getState().user?.id)
@@ -552,6 +613,22 @@ export default function HomeScreen() {
     } catch {
       // Best-effort — the answering UI stays exactly as it was if this fails.
     }
+  };
+
+  // Block 2B fix — the signed-in account already has its one answer to
+  // THIS publication of the question (server says so: draft restore,
+  // pre-save check, or the DB index rejecting the insert). Nothing new is saved, no XP: any held
+  // or typed draft is dropped and the saved answer + results are shown via
+  // the same path as re-entering an answered question (enterQuestion).
+  // `notify` explains why instead of a success moment.
+  const showExistingDailyAnswer = async (questionId: string, dailyDate: string | null | undefined, notify: boolean) => {
+    stopTimer();
+    useAuthStore.getState().setPendingAnswerDraft(null);
+    draftQuestionIdRef.current = null;
+    setInput("");
+    addAnsweredQuestionId(publicationKey(questionId, dailyDate));
+    if (notify) showAlert("", t.home.alreadyAnsweredMsg);
+    await enterQuestion(questionId, dailyDate);
   };
 
   const timerRef    = useRef<ReturnType<typeof setInterval> | null>(null);
@@ -639,7 +716,7 @@ export default function HomeScreen() {
   // streakBroken modal below, but deliberately a brief toast (same shape
   // as the skip toast above) rather than a second modal — "lightweight"
   // per spec, not competing with streakBroken's full-screen interrupt.
-  // Triggered only from submitAnswer/handleTimeUp's own
+  // Triggered only from submitAnswer's own
   // recordAnswerSubmitted() result (see triggerStreakCelebration) —
   // never from a render/effect, so it can't fire on a re-render.
   const [streakCelebrationVisible, setStreakCelebrationVisible] = useState(false);
@@ -654,6 +731,27 @@ export default function HomeScreen() {
   // answers.getForQuestion/getRecent already exclude them on the NEXT
   // fetch (lib/supabase.ts), this is only for what's already rendered.
   const [blockedUserIds, setBlockedUserIds] = useState<Set<string>>(new Set());
+  // Blocks/unblocks made anywhere this session apply immediately (lib/blocking.ts).
+  const sessionBlockedIds = useBlockStore((s) => s.blockedIds);
+  const sessionUnblockedIds = useBlockStore((s) => s.unblockedIds);
+  const blockSession = { blockedIds: sessionBlockedIds, unblockedIds: sessionUnblockedIds };
+  // ⋯ menu on an answer card: Report, plus Block user for an account author.
+  const answerMenuItems = (ans: Answer): ActionMenuItem[] => [
+    { key: "report", label: `🚩 ${t.safety.reportAction}`, onPress: () => setReportingId(ans.id) },
+    ...(canBlockUser(currentUser?.id, ans.userId)
+      ? [{
+          key: "block",
+          label: `🚫 ${t.safety.blockUserBtn}`,
+          destructive: true,
+          onPress: () => confirmAndBlockUser({
+            userId: ans.userId!,
+            username: ans.username,
+            t,
+            onBlocked: (uid) => setBlockedUserIds((prev) => new Set(prev).add(uid)),
+          }),
+        }]
+      : []),
+  ];
 
   // ── Notification pre-prompt: shown once, right after the player's
   // first-ever answer (see maybeShowNotificationPrompt below).
@@ -678,7 +776,21 @@ export default function HomeScreen() {
   };
 
   const isRtl    = lang === "AR";
-  const winner   = [...answers].sort((a, b) => b.reactionCount - a.reactionCount)[0];
+  // Block 2B — today's flow is finished (last question's results, or the
+  // last question skipped): drives the single next action + where the
+  // end-of-day extras render.
+  const isDayDone = !dailyNotConfigured && (dailySkippedDone || (phase === "results" && !hasMoreDaily));
+  // Secondary zone fold: null = automatic (folded while answering, open
+  // otherwise); a tap on the toggle pins it until the app restarts.
+  const [communityExpanded, setCommunityExpanded] = useState<boolean | null>(null);
+  // isDayDone: skipping the last question leaves phase on "answering".
+  const showCommunity = communityExpanded ?? (phase !== "answering" || dailyNotConfigured || isDayDone);
+  // Most-reacted answer over the whole fetched window (getDailyResults —
+  // newest DAILY_RESULTS_WINDOW daily answers), ties to the newest. See
+  // lib/dailyResults.ts.
+  const winner   = rankByReactions(answers)[0];
+  // Results-list bar scale (Block 2B): the most-reacted answer fills it.
+  const maxReactionCount = winner?.reactionCount ?? 0;
   const isUrgent = timeLeft <= 10 && timeLeft > 0;
   // Near-miss: how many reactions the player's own (non-winning) answer
   // fell short by — null when there's no own answer yet, or it won
@@ -689,6 +801,22 @@ export default function HomeScreen() {
     ? winner.reactionCount - ownAnswer.reactionCount
     : null;
 
+  const ownAnswerId = ownAnswer?.id;
+
+  // first_answer_payoff_viewed — fires while SocialPayoffCard is on screen
+  // for the persisted first answer (results phase; firstAnswerId is only set
+  // once the row exists). It means "the author saw the payoff", not "others
+  // saw the answer" — see lib/firstAnswer.ts. Deduped there.
+  const otherRealAnswersCount = answers.filter((a) => !a.isOwn && isRealAnswerId(a.id)).length;
+  useEffect(() => {
+    const uid = currentUser?.id;
+    if (phase !== "results" || !uid || !firstAnswerId || ownAnswerId !== firstAnswerId) return;
+    void maybeReportPayoffViewed(uid, firstAnswerId, otherRealAnswersCount);
+    // otherRealAnswersCount deliberately not a dependency: the event is
+    // once-only, the count is just context at the moment it fires.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [phase, currentUser?.id, firstAnswerId, ownAnswerId]);
+
   // True once THIS exact question has a real submitted answer by the
   // current user (device-local, mirrors the server truth enforced by
   // daily_answers_require_account.sql / vote_requires_answer.sql). The
@@ -696,7 +824,7 @@ export default function HomeScreen() {
   // the voting/results phases stay open regardless of this. See
   // peekAnswers (lets anyone reach voting/results without answering) and
   // handleVote's guard below.
-  const hasAnsweredCurrent = answeredQuestionIds.includes(effectiveQuestionId);
+  const hasAnsweredCurrent = hasAnsweredPublication(answeredQuestionIds, effectiveQuestionId, effectiveDailyDate);
 
   // Records this question's own answer into dailyAnswers the moment it's
   // available — see the dailyAnswers declaration above for why.
@@ -720,6 +848,24 @@ export default function HomeScreen() {
       return { questionText: pickQuestionText(q, lang) ?? "", answerText: rec.answerText, style: rec.style };
     })
     .filter((item): item is DailyQA => item !== null);
+
+  // Single source of truth for "the end-of-day share-all flow is ready" —
+  // used to gate both the "📤 Alle teilen" button (below) and the
+  // DailySummaryShareCard/ViewShot mount further down. QA fix
+  // (2026-09-22): these two used to be checked separately and had drifted
+  // — the button's own condition was missing the `dailyQuestions.length >
+  // 0` guard the card mount already had. dailyQuestions is `[]` while
+  // still loading and on a failed fetch (see fetchDailyQuestions' catch
+  // block and its "not confirmed today" branch), and `[].length ===
+  // [].length` is vacuously true, so the button could render with no
+  // offscreen card mounted to capture. Tapping it then hit `ref.current?.
+  // capture?.()` -> `undefined`, which `Promise.race` resolves to
+  // immediately (not a rejection), so captureAndShare's own `if (!uri)
+  // throw` fired right away — from the user's side, the button just did
+  // nothing (or shared a near-empty text fallback, since
+  // dailySummaryItems was also empty in that same state).
+  const canShareAll = !hasMoreDaily && dailyQuestions.length > 0
+    && dailySummaryItems.length === dailyQuestions.length;
 
   // ── Sync refs to avoid stale closures in timer callback ───────
   useEffect(() => { inputRef.current = input; }, [input]);
@@ -857,12 +1003,12 @@ export default function HomeScreen() {
           // the last slot if all 3 are already answered, same as the old
           // single-question system landing on that question's results.
           const answeredIds = useAuthStore.getState().answeredQuestionIds;
-          const firstUnanswered = dailyRows.findIndex((r) => !answeredIds.includes(r.id));
+          const firstUnanswered = dailyRows.findIndex((r) => !hasAnsweredPublication(answeredIds, r.id, r.daily_date));
           const startIndex = firstUnanswered === -1 ? dailyRows.length - 1 : firstUnanswered;
           setDailyQuestions(dailyRows);
           setDailyIndex(startIndex);
           setSupaQuestion(dailyRows[startIndex]);
-          await enterQuestion(dailyRows[startIndex].id);
+          await enterQuestion(dailyRows[startIndex].id, dailyRows[startIndex].daily_date);
           // enterQuestion only takes over the phase for an
           // already-answered question (lands on "results"); for a fresh
           // one it returns false and leaves phase at its "answering"
@@ -898,8 +1044,10 @@ export default function HomeScreen() {
           const userId = useAuthStore.getState().user?.id;
           if (userId) {
             dailyRows.forEach((r, i) => {
-              if (i === startIndex || !answeredIds.includes(r.id)) return;
-              answersApi.getOwnForQuestion(r.id, userId)
+              if (i === startIndex || !hasAnsweredPublication(answeredIds, r.id, r.daily_date) || !r.daily_date) return;
+              // This publication only (a re-published question has one answer
+              // per day; party answers to the same question are excluded).
+              answersApi.getOwnDailyAnswer(r.id, userId, r.daily_date)
                 .then((row) => {
                   if (isCancelled() || !row) return;
                   setDailyAnswers((prev) => (
@@ -971,7 +1119,7 @@ export default function HomeScreen() {
   // ── Refresh real answers/reactions on entering results ─────────
   // The right-after-submit fetch in syncAnswerToBackend only sees the
   // answers/reactions that existed at that instant — other real players
-  // may have answered or reacted since. Re-fetch the top 10 once results
+  // may have answered or reacted since. Re-fetch the daily window once results
   // is reached (and on every later revisit — see the bug-fix note below)
   // so results reflect everyone, not a stale snapshot. Guarded to
   // backendLiveRef so this never touches the local mock/seed flow, and
@@ -997,14 +1145,15 @@ export default function HomeScreen() {
   useEffect(() => {
     if (phase !== "results" || !backendLiveRef.current) return;
     const questionId = effectiveQuestionId;
+    const dailyDate = effectiveDailyDate;
     let cancelled = false;
     (async () => {
       try {
-        const rows = await answersApi.getForQuestion(questionId, undefined, 10);
+        const rows = await answersApi.getDailyResults(questionId, dailyDate);
         console.log(`[Home] results refetch: question_id=${questionId} -> ${rows?.length ?? 0} answers`);
         if (cancelled || activeQuestionIdRef.current !== questionId || !rows || rows.length === 0) return;
         const mapped: Answer[] = rows.map((r: any) => mapAnswerRow(r, r.id === submittedAnswerId.current));
-        // Own answer may have fallen outside the top 10 by reaction count —
+        // Own answer may have fallen outside the fetched window (newest N) —
         // keep it visible rather than letting the player lose sight of
         // their own submission, same merge shape as syncAnswerToBackend.
         if (mapped.some((a) => a.isOwn)) {
@@ -1057,8 +1206,7 @@ export default function HomeScreen() {
       if (isFollowing) {
         await social.unfollowUser(userId);
       } else {
-        await social.followUser(userId);
-        void trackEvent("follow_created", { followed_user_id: userId, source: "daily_results" });
+        await followUserTracked(userId, "daily_results");
       }
     } catch {
       setFollowingIds((prev) => {
@@ -1076,9 +1224,8 @@ export default function HomeScreen() {
   // phase. The daily-questions resume flow (fetchDailyQuestions) is only
   // re-run outside style/answering: re-deriving it mid-answer could yank
   // the question out from under a typed-but-unsubmitted answer and reset
-  // the timer. SubmitQuestionPrompt/SubmitQuestionTile self-fetch on focus
-  // and expose no refetch of their own, so refreshKey force-remounts them
-  // instead.
+  // the timer. SubmitQuestionPrompt self-fetches on focus and exposes no
+  // refetch of its own, so refreshKey force-remounts it instead.
   const handleRefresh = async () => {
     setRefreshing(true);
     try {
@@ -1205,12 +1352,12 @@ export default function HomeScreen() {
   // this question excluding this one. Any failure at any step leaves the
   // local mock answers/flow completely untouched.
   const submittedAnswerId = useRef<string | null>(null);
-  // P1.10 — synchronous re-entrancy guard for submitAnswer/handleTimeUp.
-  // Both can add a real answer + XP/streak side effects; without this, a
-  // fast double-tap on Submit (two onPress calls landing before React
-  // commits the re-render that disables/hides the button) or a manual tap
-  // landing inside handleTimeUp's ~400ms flash-animation delay both run the
-  // full submit body twice for one answer. A ref is checked/set
+  // P1.10 — synchronous re-entrancy guard for submitAnswer, the only path
+  // that publishes an answer (since Block 2B the timer no longer submits —
+  // handleTimeUp also reads this lock to stay quiet once a send started).
+  // Without it, a fast double-tap on Submit (two onPress calls landing
+  // before React commits the re-render that disables/hides the button)
+  // runs the full submit body twice for one answer. A ref is checked/set
   // synchronously in the same tick, unlike state — closures from either
   // call still see the same pre-render values, so only a ref actually
   // blocks the second call. Reset alongside submittedAnswerId.current at
@@ -1224,11 +1371,17 @@ export default function HomeScreen() {
   // failing — it reset backendLiveRef to false and ran the recordStyle
   // fallback meant only for "the row never landed," double-counting
   // daily_stats for an answer that actually did save. Guests can no
-  // longer reach this call at all (submitAnswer/handleTimeUp both block
+  // longer reach this call at all (submitAnswer blocks
   // them before this fires), so a failure here is a genuine authenticated-
   // user save failure (network/server), not the account-required case.
-  const syncAnswerToBackend = async (localAnswer: Answer) => {
+  const syncAnswerToBackend = async (localAnswer: Answer, afterTimerExpired: boolean, historyDate: string) => {
     const questionId = effectiveQuestionId;
+    // The publication this answer belongs to — sent along and validated by
+    // the server (daily_answer_publication.sql).
+    const dailyDate = effectiveDailyDate;
+    // Captured now, with the round's own question — the save below can
+    // resolve after the player already moved on.
+    const funnelCtx = dailyFunnelContext();
     let real: { id: string } | null = null;
     try {
       real = await answersApi.submit({
@@ -1237,20 +1390,61 @@ export default function HomeScreen() {
         // Always null now — there's no style picker left to have chosen
         // one (companions read received reactions instead, see
         // supabase/sql/reaction_companion_migration.sql). localAnswer.style
-        // is null too (see handleTimeUp/submitAnswer), so this is really
+        // is null too (see submitAnswer), so this is really
         // just localAnswer.style spelled out explicitly.
         style: null,
         language: lang.toLowerCase() as Enums<"language_code">,
+        daily_date: dailyDate,
       });
     } catch (err) {
       console.error("[Home] answer persistence failed:", err);
       backendLiveRef.current = false;
+      // Block 2B fix — the one-answer-per-publication index rejected this
+      // insert: the account already answered this publication (another
+      // device, or a race past the pre-save check). Nothing was saved and
+      // the server paid no XP (award_xp_event('answer') needs a persisted
+      // row) and recorded no stats (record_answer_stats only runs after a
+      // successful save, below). Undo the optimistic local round: XP/level/
+      // streak back to server truth, drop the local copy and its history
+      // entry, show the saved answer. No daily_stats fallback either — the
+      // existing answer already counted.
+      if (isDuplicateDailyAnswerError(err)) {
+        setXpShown(false);
+        useAuthStore.getState().removeAnswerFromHistory(historyDate);
+        void reconcileProgressFromServer().catch(() => {});
+        if (activeQuestionIdRef.current === questionId) {
+          setAnswers((prev) => prev.filter((a) => a.id !== localAnswer.id));
+          void enterQuestion(questionId, dailyDate);
+        }
+        showAlert("", t.home.alreadyAnsweredMsg);
+        return;
+      }
+      // The server rejected the publication day (not a publication of this
+      // question inside the answer window — e.g. the screen stayed open for
+      // over a week). Certainly nothing saved: no stats, no fallback.
+      if (isInvalidDailyDateError(err)) {
+        useAuthStore.getState().removeAnswerFromHistory(historyDate);
+        void reconcileProgressFromServer().catch(() => {});
+        showAlert("", t.home.answerSaveFailedMsg);
+        return;
+      }
+      // Rejected by a UGC safety rule (content filter / suspended account —
+      // lib/ugcErrors.ts): say why, and don't count it in daily_stats below.
+      const safetyMsg = ugcErrorMessage(err, t.safety);
+      if (safetyMsg) {
+        showAlert("", safetyMsg);
+        return;
+      }
       // Never surface the raw error — the player only needs to know their
       // answer didn't save, not why. The local "results" round they're
       // already looking at stays as-is (see the known-limitations note in
       // this task's report); this alert is the failure signal that used
       // to not exist at all.
       showAlert("", t.home.answerSaveFailedMsg);
+      // Unknown failure (network/server): keep the earlier behaviour of
+      // still recording the round's streak/total server-side (local
+      // progress already reflects it).
+      syncStatsToBackend();
       // The answers-table insert above didn't happen, so the
       // on_answer_inserted trigger never fired for this round — fall back
       // to the direct RPC so it still lands in daily_stats (see
@@ -1266,13 +1460,37 @@ export default function HomeScreen() {
 
     submittedAnswerId.current = real.id;
     backendLiveRef.current = true;
+    // users.streak_days/total_answers (record_answer_stats) — only now that
+    // the row exists, so a rejected duplicate never counts (moved here from
+    // submitAnswer, which used to call it before the insert result).
+    // Kept as a promise: the XP sync below ends in reconcileProgressFromServer
+    // (setFromDB overwrites local streak/total), so it must only start once
+    // these stats are written, or it could read the pre-answer streak back.
+    const statsDone = syncStatsToBackend();
+    // daily_answer_submitted — only once the row really exists (see
+    // lib/dailyFunnel.ts). One persist per round (submitLockRef), so no
+    // extra dedupe needed.
+    trackDailyAnswerSubmitted(funnelCtx, { answerId: real.id, length: localAnswer.text.length, afterTimerExpired });
+    // First-answer milestone (analytics + payoff card visibility). Before the
+    // stale-question guard below on purpose: the milestone is about the
+    // persisted row, not about what's on screen. Never throws.
+    const persistedUserId = useAuthStore.getState().user?.id;
+    if (persistedUserId) {
+      const persistedId = real.id;
+      void recordAnswerPersisted(persistedUserId, persistedId, "heute", {
+        question_id: questionId,
+        language: lang,
+      }).then((first) => { if (first) setFirstAnswerId(persistedId); });
+    }
     // Only fired once the answers row above is confirmed persisted — see
     // syncXPToBackend's own comment and the C-2 fix in
     // supabase/sql/award_xp_event_consolidated.sql. Not awaited, same
     // best-effort fire-and-forget style as everything else in this
     // function; award_xp_event verifies the row server-side regardless.
-    syncXPToBackend(real.id);
-    // This whole function is fire-and-forget from submitAnswer/handleTimeUp
+    // Chained after the stats write (see statsDone above).
+    const persistedAnswerId = real.id;
+    void statsDone.then(() => syncXPToBackend(persistedAnswerId));
+    // This whole function is fire-and-forget from submitAnswer
     // (not awaited by the phase-transition code), so by the time either
     // network round-trip below resolves, a fast player may have already
     // voted, reached results, and advanced to the NEXT daily question —
@@ -1281,7 +1499,7 @@ export default function HomeScreen() {
     setAnswers((prev) => prev.map((a) => (a.id === localAnswer.id ? { ...a, id: real!.id } : a)));
 
     try {
-      const recent = await answersApi.getRecent(questionId, real.id, 5);
+      const recent = await answersApi.getRecent(questionId, real.id, 5, dailyDate);
       console.log(`[Home] syncAnswerToBackend: question_id=${questionId} -> ${recent?.length ?? 0} recent answers`);
       if (activeQuestionIdRef.current !== questionId) return;
       const others: Answer[] = (recent ?? []).map((r: any) => mapAnswerRow(r, false));
@@ -1328,11 +1546,100 @@ export default function HomeScreen() {
     ]).start(() => setLevelUpValue(null));
   };
 
+  // Catch-up level-up: pendingEvolution is set by the store's setFromDB
+  // whenever a server sync finds a higher level than this device knew — a
+  // level gained outside this screen's own addXP path (Party win, daily
+  // win, reaction XP, another device), which used to go uncelebrated.
+  // Plays the same "Level N!" moment once Heute is actually on screen.
+  // Short delay so it doesn't fire into the first frames of a cold start,
+  // and held back while the streak-broken modal is pending/showing — its
+  // dismiss flips streakBrokenVisible, which re-runs this effect.
+  const isFocused = useIsFocused();
+  const pendingLevelUp = useProgressStore((s) => s.pendingEvolution);
+  useEffect(() => {
+    if (!pendingLevelUp || !isFocused || streakBrokenVisible) return;
+    const timer = setTimeout(() => {
+      if (streakBrokenGateRef.current) return;
+      const { level: currentLevel, setPendingEvolution } = useProgressStore.getState();
+      setPendingEvolution(false);
+      triggerLevelUp(currentLevel);
+    }, 800);
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pendingLevelUp, isFocused, streakBrokenVisible]);
+
+  // first_answer_reaction_seen (lib/firstAnswer.ts) — only when the author
+  // actually SEES a reaction count: the "Deine Antwort" card (which shows
+  // the own count in words, "❤️ N Reaktionen" — their own ReactionBar
+  // renders nothing) must be at least half inside the ScrollView's visible
+  // area for at least 500 ms, while Heute is focused, results are showing
+  // and the own answer is persisted and has reactions. Rendering the card
+  // is NOT enough (it can sit below the fold). Same thresholds as the
+  // Notifications FlatList (lib/visibility.ts). A plain ScrollView has no
+  // viewabilityConfig, so the card and the ScrollView are both measured
+  // with measureInWindow (same coordinate space) on scroll, on layout and
+  // whenever the eligibility below changes. A failed/zero measurement
+  // counts as not visible. Once-only + first-answer-only dedupe stays in
+  // maybeReportFirstReaction.
+  const ownIsShownWithReactions = !!ownAnswer && ownAnswer.reactionCount > 0;
+  const seenOwnId = ownIsShownWithReactions ? ownAnswer.id : null;
+  const seenOwnCount = ownIsShownWithReactions ? ownAnswer.reactionCount : 0;
+  const scrollViewportRef = useRef<View>(null);
+  const ownAnswerCardRef = useRef<View>(null);
+  const reactionSeenTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // Latest eligibility, read from measurement callbacks (which outlive the
+  // render that scheduled them).
+  const reactionSeenTargetRef = useRef<{ uid: string; answerId: string; count: number } | null>(null);
+  reactionSeenTargetRef.current =
+    isFocused && phase === "results" && currentUser?.id && seenOwnId && isRealAnswerId(seenOwnId)
+      ? { uid: currentUser.id, answerId: seenOwnId, count: seenOwnCount }
+      : null;
+
+  const measureOwnCardVisible = (onResult: (visible: boolean) => void) => {
+    const card = ownAnswerCardRef.current;
+    const scroll = scrollViewportRef.current;
+    if (!card || !scroll) { onResult(false); return; }
+    scroll.measureInWindow((_sx, sy, _sw, sh) => {
+      card.measureInWindow((_cx, cy, _cw, ch) => {
+        onResult(isSufficientlyVisible({ y: cy, height: ch }, { y: sy, height: sh }));
+      });
+    });
+  };
+
+  const clearReactionSeenTimer = () => {
+    if (reactionSeenTimerRef.current) clearTimeout(reactionSeenTimerRef.current);
+    reactionSeenTimerRef.current = null;
+  };
+
+  // Visible now -> start the 500 ms dwell; at its end, measure again and
+  // report only if still eligible AND still visible. Not visible -> cancel.
+  const checkOwnCardReactionSeen = () => {
+    if (!reactionSeenTargetRef.current) { clearReactionSeenTimer(); return; }
+    measureOwnCardVisible((visible) => {
+      if (!visible || !reactionSeenTargetRef.current) { clearReactionSeenTimer(); return; }
+      if (reactionSeenTimerRef.current) return; // dwell already running
+      reactionSeenTimerRef.current = setTimeout(() => {
+        reactionSeenTimerRef.current = null;
+        measureOwnCardVisible((stillVisible) => {
+          const target = reactionSeenTargetRef.current;
+          if (!stillVisible || !target) return;
+          void maybeReportFirstReaction(target.uid, target.answerId, target.count, "heute_own_answer_card");
+        });
+      }, REACTION_SEEN_MIN_VIEW_MS);
+    });
+  };
+
+  useEffect(() => {
+    checkOwnCardReactionSeen();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isFocused, phase, currentUser?.id, seenOwnId, seenOwnCount]);
+  useEffect(() => () => clearReactionSeenTimer(), []);
+
   // Phase 12 — positive streak toast. Same in/hold/out shape as
   // triggerAnswerReaction's win-reaction overlay above (200ms in, 1500ms
   // hold, 300ms out — "brief celebratory moment, ~2s total"), reused here
-  // rather than inventing new timing. Callers (submitAnswer/handleTimeUp)
-  // are the only ones that call this, and only when
+  // rather than inventing new timing. submitAnswer
+  // is the only caller, and only when
   // recordAnswerSubmitted()'s own return value confirms a genuine
   // extension — see that call site for the exact condition.
   const triggerStreakCelebration = (days: number) => {
@@ -1435,6 +1742,8 @@ export default function HomeScreen() {
 
   // ── Timer ─────────────────────────────────────────────────────
   const startTimer = () => {
+    if (timerRef.current) clearInterval(timerRef.current);
+    timeLeftRef.current = ANSWER_TIME;
     setTimeLeft(ANSWER_TIME);
     progressAnim.setValue(1);
     urgencyAnim.setValue(0);
@@ -1443,25 +1752,64 @@ export default function HomeScreen() {
       duration: ANSWER_TIME * 1000,
       useNativeDriver: false,
     }).start();
+    // The round this interval belongs to — handleTimeUp ignores itself if a
+    // fresh round (next question, lang switch, answer-now) started since.
+    const round = funnelRoundRef.current;
     timerRef.current = setInterval(() => {
-      setTimeLeft((tv) => {
-        if (tv <= 1) { clearInterval(timerRef.current!); handleTimeUp(); return 0; }
-        const next = tv - 1;
-        if (next <= 5 && next > 0) { safeImpact(Haptics.ImpactFeedbackStyle.Light); playSound("tick"); }
-        return next;
-      });
+      const tick = tickTimer(timeLeftRef.current);
+      timeLeftRef.current = tick.next;
+      setTimeLeft(tick.next);
+      if (tick.warn) { safeImpact(Haptics.ImpactFeedbackStyle.Light); playSound("tick"); }
+      if (tick.expired) {
+        if (timerRef.current) clearInterval(timerRef.current);
+        timerRef.current = null;
+        handleTimeUp(round);
+      }
     }, 1000);
   };
 
   const stopTimer = () => {
     if (timerRef.current) clearInterval(timerRef.current);
+    timerRef.current = null;
     progressAnim.stopAnimation();
     stopLoops();
     Animated.timing(edgeGlowOpacity, { toValue: 0, duration: 300, useNativeDriver: true }).start();
   };
 
-  // ── TIME UP: flash then transition ────────────────────────────
-  const handleTimeUp = () => {
+  // ── Input: keystrokes and starter chips share this path ───────
+  // First non-empty input for this question starts the clock —
+  // timerStarted latches true and never fires again, so clearing back to
+  // empty and retyping doesn't restart it (and after expiry the draft can
+  // be edited freely without a new countdown).
+  const handleInputChange = (text: string) => {
+    const next = text.slice(0, ANSWER_MAX_LENGTH);
+    draftQuestionIdRef.current = effectiveQuestionId;
+    if (!timerStarted && next.length > 0) {
+      setTimerStarted(true);
+      startTimer();
+    }
+    if (next.length > 0) {
+      // Once per round — guarded inside (lib/dailyFunnel.ts).
+      trackDailyAnswerStarted(funnelRoundRef.current, dailyFunnelContext(), !currentUser);
+    }
+    setInput(next);
+  };
+
+  // ── TIME UP: flash, then keep the draft ───────────────────────
+  // Block 2B fairness rule (lib/dailyTimer.ts): expiry NEVER publishes —
+  // not an empty answer, not a half-written one, not for guests and not
+  // for accounts. The typed text stays in the input, the phase stays
+  // "answering", and the player sends it with an explicit tap
+  // (submitAnswer — the only publish path, which also holds the signup
+  // gate + draft preservation and the submitLockRef). That also removes the
+  // old timer-vs-tap double-submit race at its root: the timer no longer
+  // submits at all.
+  //
+  // `round` is the funnel round the interval was started in. The flash
+  // below runs ~400 ms; if a fresh round started meanwhile (next question,
+  // language switch, "answer now") or the answer was already sent, this
+  // callback is stale and does nothing.
+  const handleTimeUp = (round: DailyFunnelRound) => {
     stopLoops();
     progressAnim.stopAnimation();
     Animated.timing(edgeGlowOpacity, { toValue: 0, duration: 300, useNativeDriver: true }).start();
@@ -1469,81 +1817,15 @@ export default function HomeScreen() {
       Animated.timing(flashAnim, { toValue: 0.15, duration: 200, useNativeDriver: true }),
       Animated.timing(flashAnim, { toValue: 0,    duration: 200, useNativeDriver: true }),
     ]).start(() => {
-      const currentInput = inputRef.current;
-      if (currentInput.trim()) {
-        // Guests can't persist a daily/solo answer (RLS requires an
-        // account — daily_answers_require_account.sql). Timer expiry used
-        // to fake a successful submit for them anyway (local XP, results
-        // phase) while the real insert silently failed server-side. Same
-        // block + draft-preservation path as submitAnswer's explicit guard
-        // below, just reached from the clock instead of a tap — phase
-        // stays "answering" and the typed text is untouched.
-        if (!useAuthStore.getState().user) {
-          useAuthStore.getState().setPendingAnswerDraft({
-            questionId: effectiveQuestionId,
-            text: currentInput,
-            style: null,
-          });
-          void trackEvent("daily_answer_blocked_signup", {
-            question_id: effectiveQuestionId,
-            question_type: supaQuestion?.question_type ?? undefined,
-            language: lang,
-            block_reason: "timer_expiry",
-          });
-          confirmAlert({
-            title: t.home.answerRequiresAccountTitle,
-            message: t.home.answerRequiresAccountMsg,
-            confirmLabel: t.home.createAccountCta,
-            cancelLabel: t.notifications.prePromptLater,
-            onConfirm: () => router.push("/(tabs)/profile"),
-          });
-          return;
-        }
-        // P1.10 — same submitLockRef as submitAnswer: a manual tap landing
-        // inside this ~400ms flash delay (phase is still "answering", the
-        // Submit button is untouched) would otherwise run its own full
-        // submission first, then this callback would add a second one for
-        // the same question. Whichever path gets here first wins.
-        if (submitLockRef.current) { setPhase("results"); return; }
-        submitLockRef.current = true;
-        const wasFirstEverAnswer = useAuthStore.getState().answerHistory.length === 0;
-        const newAnswer: Answer = {
-          id: `local-${Date.now()}`,
-          text: currentInput.trim(),
-          style: null,
-          reactionCount: 0,
-          isOwn: true,
-        };
-        setAnswers((prev) => [newAnswer, ...prev]);
-        setInput("");
-        const xpResult = addXP(10);
-        const streakResult = recordAnswerSubmitted();
-        addAnswerToHistory({
-          question: questionText,
-          answer: newAnswer.text,
-          style: newAnswer.style,
-          xp: 10,
-          date: new Date().toISOString(),
-          won: false,
-        });
-        addAnsweredQuestionId(effectiveQuestionId);
-        animateXP(xpResult.xpGained);
-        if (xpResult.leveledUp) triggerLevelUp(xpResult.newLevel);
-        // Phase 12 — changed:true means this genuinely moved streakDays
-        // today (not a 2nd/3rd daily question already accounted for);
-        // days>=2 is what actually confirms an extension rather than a
-        // fresh day-1 restart (see recordAnswerSubmitted, store/index.ts)
-        // — the only two conditions this is allowed to trust.
-        if (streakResult.changed && streakResult.days >= 2) triggerStreakCelebration(streakResult.days);
-        // syncXPToBackend is no longer called from here directly — it now
-        // fires from inside syncAnswerToBackend, only once the answer row
-        // is confirmed persisted (see both functions' comments; C-2 fix).
-        syncStatsToBackend();
-        syncAnswerToBackend(newAnswer);
-        triggerAnswerReaction();
-        maybeShowNotificationPrompt(wasFirstEverAnswer);
-      }
-      setPhase("results");
+      if (funnelRoundRef.current !== round || submitLockRef.current) return;
+      const outcome = timerExpiryOutcome(inputRef.current, !useAuthStore.getState().user);
+      // Once per round — guarded inside (lib/dailyFunnel.ts).
+      trackDailyAnswerTimerExpired(round, dailyFunnelContext(), {
+        empty: outcome.empty,
+        isGuest: outcome.isGuest,
+      });
+      timerExpiredRef.current = true;
+      setTimerExpired(true);
     });
   };
 
@@ -1556,6 +1838,8 @@ export default function HomeScreen() {
     setInput("");
     setTimeLeft(ANSWER_TIME);
     setTimerStarted(false);
+    funnelRoundRef.current = newDailyFunnelRound();
+    resetTimerExpiry();
     setXpShown(false);
     setXpGained(0);
     setAnswers([]);
@@ -1582,7 +1866,7 @@ export default function HomeScreen() {
     // again, undoing the whole point of answeredQuestionIds). Timer no
     // longer starts here either way — it waits for the player's first
     // keystroke (see the input's onChangeText).
-    enterQuestion(effectiveQuestionId);
+    enterQuestion(effectiveQuestionId, effectiveDailyDate);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [lang]);
 
@@ -1635,11 +1919,12 @@ export default function HomeScreen() {
   // already saw maybeShowSignupNudge's earlier, friendlier prompt at
   // input-focus time; this is the unauthenticated safety net for the
   // rare case they reach send without ever triggering it.
-  const submitAnswer = () => {
+  const submitAnswer = async () => {
     if (!input.trim()) return;
     if (!currentUser) {
       useAuthStore.getState().setPendingAnswerDraft({
         questionId: effectiveQuestionId,
+        dailyDate: effectiveDailyDate,
         text: input,
         style: null,
       });
@@ -1658,11 +1943,45 @@ export default function HomeScreen() {
       });
       return;
     }
-    if (submitLockRef.current) return;
+    if (!canSubmitAnswer(input, submitLockRef.current)) return;
     submitLockRef.current = true;
+    stopTimer();
+    // Content filter BEFORE the local commit below (XP/streak/history are
+    // applied locally ahead of the fire-and-forget insert) — a rejected
+    // answer must never count. The player stays on the question with their
+    // text to edit; the timer stays stopped. The server trigger stays the
+    // actual enforcement (answer_content_filter.sql).
+    if (!(await answersApi.isTextAllowed(input.trim()))) {
+      submitLockRef.current = false;
+      showAlert("", t.safety.disallowedContentMsg);
+      return;
+    }
+    // Block 2B fix — one daily answer per account (lib/dailyAnswerGuard.ts):
+    // ask the server right before the local commit below (XP/streak/history
+    // are applied optimistically). Already answered -> no second save, no
+    // XP, show the saved answer instead; the lock stays set for this round.
+    // Checked per publication: the same question published again on a
+    // later day is a new question to answer. A failed check (or no known
+    // publication day) doesn't block sending — the DB index
+    // (daily_answer_publication.sql) still rejects a real duplicate,
+    // handled in syncAnswerToBackend.
+    const questionIdAtSend = effectiveQuestionId;
+    const dailyDateAtSend = effectiveDailyDate;
+    let alreadyAnswered = false;
+    if (dailyDateAtSend) {
+      try {
+        alreadyAnswered = !!(await answersApi.getOwnDailyAnswer(questionIdAtSend, currentUser.id, dailyDateAtSend));
+      } catch {
+        alreadyAnswered = false;
+      }
+    }
+    if (activeQuestionIdRef.current !== questionIdAtSend) { submitLockRef.current = false; return; }
+    if (alreadyAnswered) {
+      await showExistingDailyAnswer(questionIdAtSend, dailyDateAtSend, true);
+      return;
+    }
     safeImpact(Haptics.ImpactFeedbackStyle.Medium);
     playSound("submit");
-    stopTimer();
     const wasFirstEverAnswer = useAuthStore.getState().answerHistory.length === 0;
     const newAnswer: Answer = {
       id: `local-${Date.now()}`,
@@ -1676,25 +1995,31 @@ export default function HomeScreen() {
     setPhase("results");
     const xpResult = addXP(10);
     const streakResult = recordAnswerSubmitted();
+    // Kept so a server-side duplicate rejection can take this entry back.
+    const historyDate = new Date().toISOString();
     addAnswerToHistory({
       question: questionText,
       answer: newAnswer.text,
       style: newAnswer.style,
       xp: 10,
-      date: new Date().toISOString(),
+      date: historyDate,
       won: false,
     });
-    addAnsweredQuestionId(effectiveQuestionId);
+    addAnsweredQuestionId(publicationKey(effectiveQuestionId, effectiveDailyDate));
     animateXP(xpResult.xpGained);
     if (xpResult.leveledUp) triggerLevelUp(xpResult.newLevel);
-    // Phase 12 — same condition as handleTimeUp above: changed:true (this
-    // is today's first accounted answer, not a 2nd/3rd daily question)
-    // and days>=2 (a genuine extension, not a fresh day-1 restart).
+    // Phase 12 — changed:true means this genuinely moved streakDays today
+    // (not a 2nd/3rd daily question already accounted for); days>=2 is what
+    // actually confirms an extension rather than a fresh day-1 restart
+    // (see recordAnswerSubmitted, store/index.ts).
     if (streakResult.changed && streakResult.days >= 2) triggerStreakCelebration(streakResult.days);
-    // syncXPToBackend is no longer called from here directly — see the
-    // matching comment in handleTimeUp above.
-    syncStatsToBackend();
-    syncAnswerToBackend(newAnswer);
+    // syncXPToBackend and syncStatsToBackend are not called from here — both
+    // fire from inside syncAnswerToBackend, only once the answer row is
+    // confirmed persisted (C-2 fix, award_xp_event_consolidated.sql; Block
+    // 2B: a rejected duplicate must not count).
+    // timerExpiredRef: whether this explicit send came after the 90 s ran
+    // out (draft kept) — analytics only (daily_answer_submitted).
+    syncAnswerToBackend(newAnswer, timerExpiredRef.current, historyDate);
     triggerAnswerReaction();
     maybeShowNotificationPrompt(wasFirstEverAnswer);
   };
@@ -1706,15 +2031,52 @@ export default function HomeScreen() {
   // silently dropped rather than misapplied into whatever's on screen
   // now. Does not auto-submit — restores into the input so they can
   // review before tapping send again themselves.
+  //
+  // Block 2B fix — one daily answer per account: answeredQuestionIds is
+  // device-local and not reloaded on login, so it can't tell whether the
+  // account that just logged in already answered this question (e.g. on
+  // another device, or before logging out and answering as a guest). The
+  // server is asked first (answers.getOwnDailyAnswer): already answered ->
+  // the guest draft is dropped (also any guest text still in the input)
+  // and the account's saved answer/results are shown; not answered -> the
+  // draft is restored exactly as before. Runs whenever the signed-in
+  // account or the question changes, and waits until the question is
+  // loaded (an empty id used to drop the draft on a cold start). A check
+  // that resolves after this round's own send started is ignored.
   useEffect(() => {
-    if (!currentUser) return;
+    const uid = currentUser?.id;
+    const qid = effectiveQuestionId;
+    const dailyDate = effectiveDailyDate;
+    if (!uid || !qid) return;
+    let cancelled = false;
     const draft = useAuthStore.getState().pendingAnswerDraft;
-    if (!draft) return;
-    if (draft.questionId === effectiveQuestionId) {
-      setInput(draft.text);
-    }
-    useAuthStore.getState().setPendingAnswerDraft(null);
-  }, [currentUser, effectiveQuestionId]);
+    const locallyAnswered = hasAnsweredPublication(useAuthStore.getState().answeredQuestionIds, qid, dailyDate);
+    const apply = (alreadyAnswered: boolean | null) => {
+      if (cancelled || activeQuestionIdRef.current !== qid || useAuthStore.getState().user?.id !== uid) return;
+      if (submitLockRef.current) return; // this round's own send is in flight / done
+      const decision = draft ? decideDraftRestore(draft, { questionId: qid, dailyDate }, alreadyAnswered) : null;
+      if (draft) useAuthStore.getState().setPendingAnswerDraft(null);
+      if (decision === "restore") {
+        draftQuestionIdRef.current = qid;
+        setInput(draft!.text);
+      } else if (alreadyAnswered === true && !locallyAnswered) {
+        // Notice only if something was about to be (re)sent.
+        void showExistingDailyAnswer(qid, dailyDate, !!draft || !!inputRef.current.trim());
+      }
+    };
+    // Already answered on this device: enterQuestion has (or will) put
+    // results on screen; only a draft for this question needs dropping.
+    if (locallyAnswered) { apply(true); return () => { cancelled = true; }; }
+    // No known publication day -> unknown (restore as before).
+    if (!dailyDate) { apply(null); return () => { cancelled = true; }; }
+    answersApi.getOwnDailyAnswer(qid, uid, dailyDate)
+      .then((row) => apply(!!row))
+      // Unknown -> behave as before (restore); submitAnswer re-checks and
+      // the DB index (daily_answer_publication.sql) is the hard guarantee.
+      .catch(() => apply(null));
+    return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentUser?.id, effectiveQuestionId, effectiveDailyDate]);
 
   const animateXP = (amount: number) => {
     setXpGained(amount);
@@ -1815,9 +2177,9 @@ export default function HomeScreen() {
   // to a fresh "answering" phase with a fresh, not-yet-running timer
   // budget — startTimer() itself only fires on the player's first
   // keystroke (see the input's onChangeText), not here.
-  const enterFreshRound = async (questionId: string) => {
+  const enterFreshRound = async (questionId: string, dailyDate: string | null | undefined) => {
     setFollowingIds(new Set());
-    const alreadyAnswered = await enterQuestion(questionId);
+    const alreadyAnswered = await enterQuestion(questionId, dailyDate);
     if (!alreadyAnswered) {
       setPhase("answering");
       setInput("");
@@ -1830,6 +2192,8 @@ export default function HomeScreen() {
     }
     setTimeLeft(ANSWER_TIME);
     setTimerStarted(false);
+    funnelRoundRef.current = newDailyFunnelRound();
+    resetTimerExpiry();
     progressAnim.setValue(1);
     xpAnim.setValue(0);
     xpSlide.setValue(30);
@@ -1851,7 +2215,13 @@ export default function HomeScreen() {
   const handleAnswerNow = () => {
     stopTimer();
     setPhase("answering");
-    setInput("");
+    // Block 2B stabilization — peeking (peekAnswers) never touches the
+    // input, so text typed for THIS question is still there; keep it
+    // instead of wiping it (e.g. a draft kept after the timer ran out).
+    // draftOnReturn only keeps text recorded for this exact question id,
+    // so anything else still resets to "". The round itself is fresh
+    // (new timer budget, funnel round) as before.
+    setInput(draftOnReturn(draftQuestionIdRef.current, effectiveQuestionId, inputRef.current));
     setXpShown(false);
     setXpGained(0);
     setAnswers([]);
@@ -1860,6 +2230,8 @@ export default function HomeScreen() {
     submitLockRef.current = false;
     setTimeLeft(ANSWER_TIME);
     setTimerStarted(false);
+    funnelRoundRef.current = newDailyFunnelRound();
+    resetTimerExpiry();
     progressAnim.setValue(1);
     xpAnim.setValue(0);
     xpSlide.setValue(30);
@@ -1897,14 +2269,17 @@ export default function HomeScreen() {
     // that already-recorded skip from being treated as a second, uncapped
     // one here.
     const currentQid = activeQuestionIdRef.current;
-    const alreadyAnswered = useAuthStore.getState().answeredQuestionIds.includes(currentQid);
+    // Same day for all of today's questions; read from the list so a
+    // delayed call (skip toast) can't pick up another question's day.
+    const currentDailyDate = dailyQuestions.find((q) => q.id === currentQid)?.daily_date ?? effectiveDailyDate;
+    const alreadyAnswered = hasAnsweredPublication(useAuthStore.getState().answeredQuestionIds, currentQid, currentDailyDate);
     if (!alreadyAnswered) {
       if (!canSkipToday()) {
         showAlert("", t.home.skipLimitReachedMsg);
         return;
       }
       recordSkip();
-      if (currentQid) addAnsweredQuestionId(currentQid);
+      if (currentQid) addAnsweredQuestionId(publicationKey(currentQid, currentDailyDate));
       if (currentQid) {
         void trackEvent("daily_question_skipped", {
           question_id: currentQid,
@@ -1917,7 +2292,7 @@ export default function HomeScreen() {
     stopTimer();
     setDailyIndex(nextIndex);
     setSupaQuestion(nextQ);
-    await enterFreshRound(nextQ.id);
+    await enterFreshRound(nextQ.id, nextQ.daily_date);
   };
 
   // "Überspringen" — answering phase only, max 1/day (canSkipToday/
@@ -1947,7 +2322,7 @@ export default function HomeScreen() {
     // now so the two never render stacked.
     setStreakCelebrationVisible(false);
     recordSkip();
-    addAnsweredQuestionId(effectiveQuestionId);
+    addAnsweredQuestionId(publicationKey(effectiveQuestionId, effectiveDailyDate));
     void trackEvent("daily_question_skipped", {
       question_id: effectiveQuestionId,
       question_type: supaQuestion?.question_type ?? undefined,
@@ -1986,7 +2361,7 @@ export default function HomeScreen() {
     setDailyIndex(0);
     setDailySkippedDone(false);
     setSupaQuestion(dailyQuestions[0]);
-    enterFreshRound(dailyQuestions[0].id);
+    enterFreshRound(dailyQuestions[0].id, dailyQuestions[0].daily_date);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pendingAnswersReset]);
 
@@ -2055,7 +2430,16 @@ export default function HomeScreen() {
         style={{ flex: 1 }}
         behavior={Platform.OS === "ios" ? "padding" : "height"}
       >
+        {/* Plain View exactly framing the ScrollView — measured as the
+            visible viewport for first_answer_reaction_seen (ScrollView's
+            own ref type has no measureInWindow). */}
+        <View ref={scrollViewportRef} style={{ flex: 1 }} collapsable={false}>
         <ScrollView
+          // first_answer_reaction_seen visibility check (see
+          // checkOwnCardReactionSeen) — a no-op unless the own-answer card
+          // is eligible, so ordinary scrolling does no measuring.
+          onScroll={() => { if (reactionSeenTargetRef.current) checkOwnCardReactionSeen(); }}
+          scrollEventThrottle={100}
           contentContainerStyle={[styles.content, { paddingTop: insets.top + 12 }]}
           showsVerticalScrollIndicator={false}
           keyboardShouldPersistTaps="handled"
@@ -2076,18 +2460,11 @@ export default function HomeScreen() {
               {streakDays > 0 && <StreakFlame days={streakDays} />}
             </View>
             <View style={[styles.topBarRight, flexRow(isRtl)]}>
-              {/* Feed no longer has its own bottom tab (nav restructure —
-                  BOTTOM: Heute/Party/Profil, Feed reachable top-right on
-                  every primary tab instead) — same route, same screen,
-                  just a different entry point. */}
-              <TouchableOpacity
-                style={styles.feedTopBtn}
-                onPress={() => router.push("/(tabs)/feed")}
-                activeOpacity={0.7}
-                accessibilityLabel={t.tabs.feed}
-              >
-                <Ionicons name="albums-outline" size={20} color={Colors.text} />
-              </TouchableOpacity>
+              {/* Feed is a bottom tab again (UX revision, 2026-09-23) — the
+                  top-right shortcut here is now the global notification
+                  entry point every main tab's header shares, not a
+                  "go to feed" link. See components/NotificationBell.tsx. */}
+              <NotificationBell lang={lang} />
               <View style={styles.langPill}>
                 {LANGS.map((l) => (
                   <TouchableOpacity key={l} onPress={() => switchLang(l)} activeOpacity={0.7}>
@@ -2120,11 +2497,6 @@ export default function HomeScreen() {
                   />
                 ))}
               </View>
-            )}
-
-            {/* ── LIVE banner slot ──────────────────────────── */}
-            {isLiveEventActive && (
-              <LiveBanner lang={lang} onPress={() => router.push("/(tabs)/play/starduell")} />
             )}
 
             {/* ── Slogan — the stage curtain: dramatic opener, glow + entrance ── */}
@@ -2172,8 +2544,7 @@ export default function HomeScreen() {
                   <View style={styles.dailyDoneOverlay} />
                   <Text style={[styles.dailyDoneTxt, isRtl && styles.centerRtl]}>{t.home.dailyDoneMsg}</Text>
                 </ImageBackground>
-                <CliffhangerCard lang={lang} />
-                <FeedDiscoverCard lang={lang} />
+                <DayDoneNextAction lang={lang} />
               </>
             ) : (
               <>
@@ -2326,7 +2697,16 @@ export default function HomeScreen() {
                 input's onChangeText) — showing "90s" ticking before
                 they've touched the input is confusing, and the countdown
                 itself doesn't actually start until then either. */}
-            {phase === "answering" && !!supaQuestion && timerStarted && (
+            {/* Block 2B — after expiry the bar is replaced by a calm note:
+                nothing was sent, the draft is still there. */}
+            {phase === "answering" && !!supaQuestion && timerExpired && (
+              <View style={styles.timeUpNote}>
+                <Text style={[styles.timeUpNoteTxt, isRtl && styles.rtl]}>
+                  {input.trim() ? t.home.timeUpDraftKept(ANSWER_TIME) : t.home.timeUpEmpty(ANSWER_TIME)}
+                </Text>
+              </View>
+            )}
+            {phase === "answering" && !!supaQuestion && timerStarted && !timerExpired && (
               <View style={[styles.timerRow, flexRow(isRtl)]}>
                 <View style={[styles.timerTrack, isRtl && { transform: [{ scaleX: -1 }] }]}>
                   {/* Base: accent-colored fill */}
@@ -2381,22 +2761,15 @@ export default function HomeScreen() {
                 <View style={styles.inputWrap}>
                   <TextInput
                     style={[styles.input, isRtl && styles.rtl]}
-                    placeholder={t.home.placeholder}
+                    placeholder={answerPrompt.placeholder}
                     placeholderTextColor={Colors.muted}
                     value={input}
-                    onChangeText={(text) => {
-                      const next = text.slice(0, ANSWER_MAX_LENGTH);
-                      // First keystroke for this question starts the
-                      // clock — timerStarted latches true and never
-                      // fires again, so clearing back to empty and
-                      // retyping doesn't restart it.
-                      if (!timerStarted && next.length > 0) {
-                        setTimerStarted(true);
-                        startTimer();
-                      }
-                      setInput(next);
-                    }}
-                    onFocus={() => maybeShowSignupNudge(t, "answer", () => router.push("/(tabs)/profile"))}
+                    onChangeText={handleInputChange}
+                    // Block 2B — no signup nudge on focus anymore: it showed
+                    // the exact same copy as the send-time gate below
+                    // (submitAnswer), so guests saw it twice. Guests can
+                    // now write first; the one prompt comes on send, with
+                    // the draft saved (pendingAnswerDraft).
                     multiline
                     maxLength={ANSWER_MAX_LENGTH}
                     textAlignVertical="top"
@@ -2408,6 +2781,28 @@ export default function HomeScreen() {
                     </Text>
                   </Animated.View>
                 </View>
+
+                {/* Block 2B — optional sentence starters for this question
+                    type, only while the input is empty (so a tap never
+                    overwrites typed text). Purely a shortcut into typing:
+                    same handler as a keystroke, so the timer/funnel start
+                    exactly as if the player had typed it. */}
+                {!input && answerPrompt.starters.length > 0 && (
+                  <View style={[styles.starterRow, flexRow(isRtl)]}>
+                    {answerPrompt.starters.map((s) => (
+                      <TouchableOpacity
+                        key={s}
+                        style={styles.starterChip}
+                        onPress={() => handleInputChange(applyStarter(input, s, ANSWER_MAX_LENGTH))}
+                        activeOpacity={0.7}
+                        accessibilityRole="button"
+                        accessibilityLabel={t.home.starterChipA11y(s)}
+                      >
+                        <Text style={[styles.starterChipTxt, isRtl && styles.centerRtl]}>{s} …</Text>
+                      </TouchableOpacity>
+                    ))}
+                  </View>
+                )}
 
                 {/* Submit — animated background; shadow on a plain wrapper
                     (see accentColorHex comment above) */}
@@ -2445,7 +2840,7 @@ export default function HomeScreen() {
                   {!!supaQuestion && (
                     <TouchableOpacity
                       style={styles.peekAnswersBtn}
-                      onPress={() => peekAnswers(effectiveQuestionId)}
+                      onPress={() => peekAnswers(effectiveQuestionId, effectiveDailyDate)}
                       activeOpacity={0.7}
                     >
                       <Text style={styles.peekAnswersTxt}>👀 {t.home.peekAnswersBtn}</Text>
@@ -2490,22 +2885,57 @@ export default function HomeScreen() {
                   </Animated.View>
                 )}
 
+                {/* Strategic realignment Block 1 — social payoff right after
+                    answering: who sees it, that they can react now, which
+                    reaction shapes which companion. Only while the
+                    companion is still forming or for the first answer —
+                    established players already know the loop. */}
+                {/* Block 2B — the player's own answer, pinned at the top of
+                    results with its reaction count in plain words (the
+                    author's own ReactionBar renders nothing, so this is
+                    where they see how others responded). Share moved in
+                    here as a quiet link instead of a separate button. */}
                 {ownAnswer && (
-                  <TouchableOpacity
-                    style={styles.shareBtn}
-                    onPress={handleShare}
-                    disabled={shareBusy}
-                    activeOpacity={0.85}
-                    hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                  <View
+                    ref={ownAnswerCardRef}
+                    style={styles.ownAnswerCard}
+                    // Never flattened away on Android — measureInWindow
+                    // needs a real native view.
+                    collapsable={false}
+                    onLayout={() => checkOwnCardReactionSeen()}
                   >
-                    {shareBusy
-                      ? <ActivityIndicator size="small" color={Colors.sub} />
-                      : <Text style={styles.shareBtnTxtCompact}>📤 {t.share.shareBtn}</Text>}
-                  </TouchableOpacity>
+                    <Text style={[styles.ownAnswerTitle, isRtl && styles.rtl]}>{t.home.yourAnswerTitle}</Text>
+                    <Text style={[styles.ownAnswerTxt, isRtl && styles.rtl]}>{ownAnswer.text}</Text>
+                    <View style={[styles.ownAnswerFooter, flexRow(isRtl)]}>
+                      <Text style={[styles.ownAnswerReactions, isRtl && styles.rtl]}>
+                        {ownAnswer.reactionCount > 0
+                          ? `❤️ ${t.home.reactionsCount(ownAnswer.reactionCount)}`
+                          : t.home.ownNoReactionsYet}
+                      </Text>
+                      <TouchableOpacity
+                        style={styles.shareBtn}
+                        onPress={handleShare}
+                        disabled={shareBusy}
+                        activeOpacity={0.85}
+                        hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                      >
+                        {shareBusy
+                          ? <ActivityIndicator size="small" color={Colors.sub} />
+                          : <Text style={styles.shareBtnTxtCompact}>📤 {t.share.shareBtn}</Text>}
+                      </TouchableOpacity>
+                    </View>
+                  </View>
+                )}
+
+                {ownAnswer && hasAnsweredCurrent && (!companion || ownAnswer.id === firstAnswerId) && (
+                  <SocialPayoffCard
+                    lang={lang}
+                    answerId={isRealAnswerId(ownAnswer.id) ? ownAnswer.id : null}
+                  />
                 )}
 
                 <Text style={[styles.sectionLabel, isRtl && styles.rtl]}>{t.solo.bestAnswer}</Text>
-                {winner && !hiddenAnswerIds.has(winner.id) && (!winner.userId || !blockedUserIds.has(winner.userId)) && (
+                {winner && !hiddenAnswerIds.has(winner.id) && !isUserBlocked(winner.userId, blockedUserIds, blockSession) && (
                   <View style={styles.winnerCard}>
                     <View style={styles.winnerGlow} />
                     {(() => {
@@ -2527,14 +2957,13 @@ export default function HomeScreen() {
                           <View style={[styles.answerCardFooterRow, flexRow(isRtl)]}>
                             {isRealAnswerId(winner.id) && <ReactionBar answerId={winner.id} isRtl={isRtl} isOwn={winner.isOwn} />}
                             {!winner.isOwn && isRealAnswerId(winner.id) && (
-                              <TouchableOpacity
-                                onPress={() => setReportingId(winner.id)}
-                                activeOpacity={0.7}
-                                accessibilityLabel={t.report.flagLabel}
-                                style={styles.reportBtn}
-                              >
-                                <Text style={styles.reportBtnTxt}>🚩</Text>
-                              </TouchableOpacity>
+                              <ActionMenu
+                                compact
+                                isRtl={isRtl}
+                                accessibilityLabel={t.safety.moreActionsLabel}
+                                cancelLabel={t.safety.cancelAction}
+                                items={answerMenuItems(winner)}
+                              />
                             )}
                           </View>
                           {isRealAnswerId(winner.id) && (
@@ -2559,14 +2988,21 @@ export default function HomeScreen() {
                 <Text style={[styles.sectionLabel, { marginTop: Spacing.lg }, isRtl && styles.rtl]}>
                   {t.solo.allResults}
                 </Text>
-                {[...answers].sort((a, b) => b.reactionCount - a.reactionCount).filter((a) => !hiddenAnswerIds.has(a.id) && (!a.userId || !blockedUserIds.has(a.userId))).map((a, i) => {
+                <Text style={[styles.sectionHint, isRtl && styles.rtl]}>{t.home.resultsSortedHint}</Text>
+                {/* Top DAILY_RESULTS_LIST_MAX by reactions out of the fetched
+                    window, own answer always kept (lib/dailyResults.ts) —
+                    the window is larger than what's rendered so the winner
+                    and ranking aren't limited to an arbitrary 10. */}
+                {selectDailyResultsList(answers.filter((a) => !hiddenAnswerIds.has(a.id) && !isUserBlocked(a.userId, blockedUserIds, blockSession))).map(({ item: a, rank }) => {
                   const m = a.style ? STYLE_META.find((s) => s.key === a.style) : null;
                   const barColor = m?.color ?? Colors.accent;
-                  const total = answers.reduce((sum, x) => sum + x.reactionCount, 0);
-                  const pct = total > 0 ? Math.round((a.reactionCount / total) * 100) : 0;
+                  // Block 2B — no unexplained percentages: the row says the
+                  // reaction count in words, the bar is only a visual
+                  // relative to the most-reacted answer (winner = full).
+                  const barWidth = maxReactionCount > 0 ? Math.round((a.reactionCount / maxReactionCount) * 100) : 0;
                   return (
                     <View key={a.id} style={[styles.resultRow, flexRow(isRtl), a.isOwn && styles.answerCardOwn]}>
-                      <Text style={styles.rank}>#{i + 1}</Text>
+                      <Text style={styles.rank}>#{rank}</Text>
                       <View style={styles.resultBody}>
                         {m && (
                           <View style={[styles.answerTop, flexRow(isRtl), { marginBottom: 4 }]}>
@@ -2602,21 +3038,20 @@ export default function HomeScreen() {
                         <Text style={[styles.answerTxt, isRtl && styles.rtl]}>{a.text}</Text>
                         <View style={[styles.resultBarRow, flexRow(isRtl)]}>
                           <View style={[styles.resultTrack, isRtl && { transform: [{ scaleX: -1 }] }]}>
-                            <View style={[styles.resultFill, { width: `${pct}%`, backgroundColor: barColor }]} />
+                            <View style={[styles.resultFill, { width: `${barWidth}%`, backgroundColor: barColor }]} />
                           </View>
-                          <Text style={[styles.resultPct, { color: barColor }]}>{pct}%</Text>
+                          <Text style={[styles.resultPct, { color: barColor }]}>❤️ {t.home.reactionsCount(a.reactionCount)}</Text>
                         </View>
                         <View style={[styles.answerCardFooterRow, flexRow(isRtl)]}>
                           {isRealAnswerId(a.id) && <ReactionBar answerId={a.id} isRtl={isRtl} isOwn={a.isOwn} />}
                           {!a.isOwn && isRealAnswerId(a.id) && (
-                            <TouchableOpacity
-                              onPress={() => setReportingId(a.id)}
-                              activeOpacity={0.7}
-                              accessibilityLabel={t.report.flagLabel}
-                              style={styles.reportBtn}
-                            >
-                              <Text style={styles.reportBtnTxt}>🚩</Text>
-                            </TouchableOpacity>
+                            <ActionMenu
+                              compact
+                              isRtl={isRtl}
+                              accessibilityLabel={t.safety.moreActionsLabel}
+                              cancelLabel={t.safety.cancelAction}
+                              items={answerMenuItems(a)}
+                            />
                           )}
                         </View>
                         {isRealAnswerId(a.id) && (
@@ -2660,29 +3095,27 @@ export default function HomeScreen() {
                         <Text style={[styles.dailyDoneTxt, isRtl && styles.centerRtl]}>{t.home.dailyDoneMsg}</Text>
                       </ImageBackground>
 
-                      {dailySummaryItems.length === dailyQuestions.length && (
+                      {/* Block 2B — exactly one primary next action here;
+                          share-all is a quiet secondary link under it, and
+                          the reminder (CliffhangerCard) / submit-a-question
+                          prompt moved down into the secondary zone. */}
+                      <DayDoneNextAction lang={lang} />
+
+                      {canShareAll && (
                         <TouchableOpacity
-                          style={styles.shareAllBtn}
+                          style={styles.shareAllLink}
                           onPress={handleShareAll}
                           disabled={shareAllBusy}
-                          activeOpacity={0.85}
+                          activeOpacity={0.7}
                         >
                           {shareAllBusy
-                            ? <ActivityIndicator size="small" color="#fff" />
-                            : <Text style={styles.shareBtnTxt}>📤 {t.share.shareAllBtn}</Text>}
+                            ? <ActivityIndicator size="small" color={Colors.sub} />
+                            : <Text style={styles.shareBtnTxtCompact}>📤 {t.share.shareAllBtn}</Text>}
                         </TouchableOpacity>
                       )}
                     </>
                   )}
                 </View>
-
-                {!hasMoreDaily && (
-                  <>
-                    <CliffhangerCard lang={lang} />
-                    <FeedDiscoverCard lang={lang} />
-                    <SubmitQuestionPrompt lang={lang} key={`sqp-${refreshKey}`} />
-                  </>
-                )}
               </View>
             )}
               </>
@@ -2698,7 +3131,35 @@ export default function HomeScreen() {
                 one hairline, per "keine unnötigen neuen Cards." */}
             <View style={styles.secondaryZoneDivider} />
 
+            {/* Block 2B — end-of-day extras, moved out of the done block so
+                that block keeps a single next action. */}
+            {isDayDone && (
+              <>
+                <CliffhangerCard lang={lang} />
+                <SubmitQuestionPrompt lang={lang} key={`sqp-${refreshKey}`} />
+              </>
+            )}
+
+            {/* Block 2B — Antwort/Kommentar des Tages + Wochenarchiv stay,
+                but fold away while the player is answering (collapsed by
+                default then, open otherwise); the toggle overrides. Folded
+                = display:none, not unmounted — no refetch on toggle and no
+                lost WeeklyArchive catch-up draft. */}
+            <TouchableOpacity
+              style={[styles.moreCommunityToggle, flexRow(isRtl)]}
+              onPress={() => setCommunityExpanded(!showCommunity)}
+              activeOpacity={0.7}
+              accessibilityRole="button"
+              accessibilityState={{ expanded: showCommunity }}
+            >
+              <Text style={[styles.moreCommunityToggleTxt, isRtl && styles.rtl]}>
+                {showCommunity ? t.home.moreCommunityHide : t.home.moreCommunityShow}
+              </Text>
+              <Text style={styles.moreCommunityChevron}>{showCommunity ? "▴" : "▾"}</Text>
+            </TouchableOpacity>
+
             {/* ── Community: yesterday's top-voted answer ──────────── */}
+            <View style={!showCommunity && styles.collapsed}>
             {answerOfTheDay && (() => {
               const aotdQuestionText = lang === "AR"
                 ? answerOfTheDay.question_text_ar
@@ -2774,8 +3235,11 @@ export default function HomeScreen() {
             })()}
 
             <WeeklyArchive lang={lang} />
+            </View>
 
-            <ProfileBanner lang={lang} />
+            {/* At the end of the day a guest's one primary action already is
+                "create a profile" (DayDoneNextAction) — no second banner. */}
+            {!isDayDone && <ProfileBanner lang={lang} />}
 
             {/* ── Companion progress: compact summary row ───────────── */}
             <TouchableOpacity
@@ -2812,17 +3276,6 @@ export default function HomeScreen() {
               <Text style={styles.companionRowChevron}>{isRtl ? "‹" : "›"}</Text>
             </TouchableOpacity>
 
-            {/* ── Frage vorschlagen: standalone slim row, end of screen ──
-                Used to be the 3rd tile in the "Mehr entdecken" section
-                alongside Zeitkapsel/Reisen (moved to the Party screen) —
-                already its own full-width horizontal layout (see
-                SubmitQuestionTile's header comment), so it needs no new
-                wrapper styling here, just its own top margin now that
-                nothing else groups it. */}
-            <View style={styles.submitQuestionRow}>
-              <SubmitQuestionTile lang={lang} key={`sqt-${refreshKey}`} />
-            </View>
-
             <CompanionShowcase
               visible={showcaseVisible}
               onClose={() => setShowcaseVisible(false)}
@@ -2831,6 +3284,7 @@ export default function HomeScreen() {
 
           </Animated.View>
         </ScrollView>
+        </View>
       </KeyboardAvoidingView>
 
       {/* ── EDGE GLOW: 3px screen-edge strips (on top of content) ──
@@ -2872,15 +3326,18 @@ export default function HomeScreen() {
           — only the container changed, from a full-screen View to a
           small bottom-anchored card (same positioning idiom as
           skipToastPosition/skipToast elsewhere in this file), so the
-          answer/XP badge stay visible underneath it the whole time. */}
-      {reactionVisible && companion && (
+          answer/XP badge stay visible underneath it the whole time.
+          Reward Step 0: the text used to praise the companion's own style
+          ("Mutige Wahl! 🔥"), implying the answer itself shaped it. It
+          doesn't — only other people's reactions do — so it now says that. */}
+      {reactionVisible && (
         <Animated.View
           pointerEvents="none"
           style={[
             styles.reactionToastPosition,
             // A higher offset than skipToast/streakToast (insets.bottom +
             // 24) — triggerStreakCelebration can fire from the same
-            // submitAnswer/handleTimeUp call as this, and both are brief,
+            // submitAnswer call as this, and both are brief,
             // independently-timed toasts; stacking them here instead of
             // sharing one slot keeps them from rendering on top of each
             // other if both happen to be visible at once.
@@ -2888,8 +3345,16 @@ export default function HomeScreen() {
           ]}
         >
           <View style={styles.reactionToast}>
-            <Companion ref={reactionCompanionRef} type={companion.id} stage={companionStage} size={56} />
-            <Text style={[styles.reactionToastTxt, isRtl && styles.centerRtl]}>{t.companion.reactions[companion.id]}</Text>
+            {companion ? (
+              <Companion ref={reactionCompanionRef} type={companion.id} stage={companionStage} size={56} />
+            ) : (
+              <CompanionEgg size={56} />
+            )}
+            <Text style={[styles.reactionToastTxt, isRtl && styles.centerRtl]}>
+              {companion
+                ? t.companion.answerToast(companion.names[lang.toLowerCase() as "de" | "ar" | "en"])
+                : t.companion.stillFormingToast}
+            </Text>
           </View>
         </Animated.View>
       )}
@@ -2964,11 +3429,10 @@ export default function HomeScreen() {
       )}
 
       {/* ── Share-all-3-as-image: DailySummaryShareCard rendered
-          off-screen, same rationale as the single ShareCard above.
-          Mounted once the player has actually reached results on every
-          daily question (dailySummaryItems is only complete then),
-          matching when the "Alle teilen" button itself is visible. ── */}
-      {!hasMoreDaily && dailySummaryItems.length === dailyQuestions.length && dailyQuestions.length > 0 && (
+          off-screen, same rationale as the single ShareCard above. Gated
+          on the same `canShareAll` the "Alle teilen" button uses, so the
+          two can never drift out of sync again. ── */}
+      {canShareAll && (
         <View style={styles.shareCardOffscreen} pointerEvents="none">
           <ViewShot
             ref={shareAllCardRef}
@@ -3051,6 +3515,16 @@ export default function HomeScreen() {
         answerId={reportingId}
         onClose={() => setReportingId(null)}
         onReported={(answerId) => setHiddenAnswerIds((prev) => new Set(prev).add(answerId))}
+        // Block entry point on answer cards (App Store readiness): hides
+        // that user's loaded answers right away; answer lists filter
+        // blocked users on every later fetch (getBlockedIds).
+        authorUserId={answers.find((a) => a.id === reportingId)?.userId ?? null}
+        authorUsername={answers.find((a) => a.id === reportingId)?.username ?? null}
+        onBlocked={(userId) => setHiddenAnswerIds((prev) => {
+          const next = new Set(prev);
+          answers.forEach((a) => { if (a.userId === userId) next.add(a.id); });
+          return next;
+        })}
       />
     </View>
   );
@@ -3271,53 +3745,65 @@ const cliffStyles = StyleSheet.create({
   remindTxtOn: { color: Colors.green },
 });
 
-// ── Feed discover card: the end-of-day (Heute → Feed) half of the
-// Phase 10 P1 core-loop connection — the other half is Feed's own
-// "unanswered Daily Question" banner (app/(tabs)/feed.tsx's
-// renderHeader). Placed alongside CliffhangerCard/SubmitQuestionPrompt,
-// the same "you're done for today, here's what else to do" moment.
-// Guest-aware by simply not rendering: Feed is entirely account-gated
-// (see feed.tsx's own guest empty-state), so routing a guest there from
-// here would be a dead end — the existing ProfileBanner further down
-// this same screen is already this screen's guest-facing CTA, no need
-// to duplicate it here. No new analytics: this direction isn't named in
-// the daily_question_cta_* events (those are specifically for the
-// Feed-side banner below), and Feed's own feed_opened event already
-// captures a visit regardless of entry point.
-function FeedDiscoverCard({ lang }: { lang: Lang }) {
+// ── End-of-day next action (Block 2B): the ONE primary next action once today's
+// questions are done (was: done card + "Alle teilen" button + reminder card
+// + feed row + submit-a-question prompt, all at similar weight). Signed in
+// -> discover the community Feed ("andere Antworten entdecken"); guest ->
+// create a profile (Feed is account-gated, so that's a guest's real next
+// step — the ProfileBanner further down is hidden in this state so the
+// signup hint doesn't appear twice). Waits for auth rehydration, same as
+// ProfileBanner, so a signed-in user never flashes the guest variant.
+function DayDoneNextAction({ lang }: { lang: Lang }) {
   const router = useRouter();
   const user = useAuthStore((s) => s.user);
+  const hasHydrated = useAuthStore((s) => s.hasHydrated);
   const t = translations[lang];
   const isRtl = lang === "AR";
-  if (!user) return null;
+  if (!hasHydrated) return null;
+  if (!user) {
+    return (
+      <View style={nextActionStyles.wrap}>
+        <Text style={[nextActionStyles.hint, isRtl && bannerStyles.centerRtl]}>{t.home.profileMsg}</Text>
+        <TouchableOpacity
+          style={nextActionStyles.btn}
+          onPress={() => router.push("/(tabs)/profile")}
+          activeOpacity={0.85}
+        >
+          <Text style={nextActionStyles.btnTxt}>{t.home.profileCta}</Text>
+        </TouchableOpacity>
+      </View>
+    );
+  }
   return (
-    <TouchableOpacity
-      style={[feedCtaStyles.card, flexRow(isRtl)]}
-      onPress={() => router.push("/(tabs)/feed")}
-      activeOpacity={0.85}
-    >
-      <Text style={feedCtaStyles.icon}>🧭</Text>
-      <Text style={[feedCtaStyles.txt, isRtl && styles.rtl]}>{t.home.discoverFeedCta}</Text>
-      <Text style={feedCtaStyles.chevron}>{isRtl ? "‹" : "›"}</Text>
-    </TouchableOpacity>
+    <View style={nextActionStyles.wrap}>
+      <TouchableOpacity
+        style={[nextActionStyles.btn, flexRow(isRtl)]}
+        onPress={() => router.push("/(tabs)/feed")}
+        activeOpacity={0.85}
+      >
+        <Text style={nextActionStyles.btnTxt}>🧭 {t.home.discoverFeedCta}</Text>
+      </TouchableOpacity>
+    </View>
   );
 }
 
-const feedCtaStyles = StyleSheet.create({
-  card: {
+const nextActionStyles = StyleSheet.create({
+  wrap: { marginTop: Spacing.md, gap: Spacing.sm },
+  hint: { ...Typography.body, color: Colors.sub, textAlign: "center", lineHeight: 22 },
+  btn: {
     alignItems: "center",
-    gap: Spacing.sm,
-    backgroundColor: Colors.surface,
-    borderRadius: BorderRadius.xl,
-    borderWidth: 1,
-    borderColor: Colors.border,
+    justifyContent: "center",
+    backgroundColor: Colors.accent,
+    borderRadius: BorderRadius.lg,
+    paddingVertical: 14,
     paddingHorizontal: Spacing.lg,
-    paddingVertical: Spacing.md,
-    marginTop: Spacing.sm,
+    shadowColor: Colors.accent,
+    shadowOffset: { width: 0, height: 6 },
+    shadowOpacity: 0.35,
+    shadowRadius: 14,
+    elevation: 6,
   },
-  icon: { fontSize: 18 },
-  txt: { ...Typography.body, fontWeight: "700", color: Colors.text, flex: 1 },
-  chevron: { fontSize: 18, color: Colors.muted },
+  btnTxt: { ...Typography.button, color: "#fff", textAlign: "center" },
 });
 
 // ── World Emotion Bar — % of today's RECEIVED reactions per companion
@@ -3332,6 +3818,8 @@ function WorldEmotionBar({ lang, stats }: { lang: Lang; stats: Record<Style, num
   return (
     <View style={emotionStyles.card}>
       <Text style={[emotionStyles.title, isRtl && styles.rtl]}>{t.home.worldMood}</Text>
+      {/* Block 2B — the percentages need their basis spelled out. */}
+      <Text style={[emotionStyles.hint, isRtl && styles.rtl]}>{t.home.worldMoodHint}</Text>
       {STYLE_META.map(({ key, emoji, color }) => (
         <View key={key} style={[emotionStyles.row, flexRow(isRtl)]}>
           <Text style={emotionStyles.emoji}>{emoji}</Text>
@@ -3364,7 +3852,8 @@ const emotionStyles = StyleSheet.create({
     shadowRadius: 12,
     elevation: 3,
   },
-  title: { ...Typography.label, color: Colors.muted, textTransform: "uppercase", letterSpacing: 1.2, marginBottom: Spacing.md },
+  title: { ...Typography.label, color: Colors.muted, textTransform: "uppercase", letterSpacing: 1.2, marginBottom: 4 },
+  hint:  { ...Typography.caption, color: Colors.muted, marginBottom: Spacing.md },
   row:   { flexDirection: "row", alignItems: "center", gap: Spacing.sm, marginBottom: 12 },
   emoji: { fontSize: 18, width: 26 },
   mid:   { flex: 1 },
@@ -3373,79 +3862,6 @@ const emotionStyles = StyleSheet.create({
   pct:   { ...Typography.caption, fontWeight: "700" },
   track: { height: 5, backgroundColor: Colors.border, borderRadius: BorderRadius.full, overflow: "hidden" },
   fill:  { height: "100%", borderRadius: BorderRadius.full },
-});
-
-// ── LIVE banner ────────────────────────────────────────────────
-function LiveBanner({ lang, onPress }: { lang: Lang; onPress: () => void }) {
-  const t = translations[lang];
-  const isRtl = lang === "AR";
-  const glowAnim = useRef(new Animated.Value(0.3)).current;
-
-  useEffect(() => {
-    const loop = Animated.loop(
-      Animated.sequence([
-        Animated.timing(glowAnim, { toValue: 0.75, duration: 900, useNativeDriver: false }),
-        Animated.timing(glowAnim, { toValue: 0.3,  duration: 900, useNativeDriver: false }),
-      ])
-    );
-    loop.start();
-    return () => loop.stop();
-  }, []);
-
-  return (
-    <TouchableOpacity onPress={onPress} activeOpacity={0.85}>
-      {/* shadowOpacity can never be bound to an AnimatedNode on an
-          Animated.View (see accentColorHex comment on the Today screen for
-          why) — the pulse is reproduced instead with a translucent overlay
-          layer whose plain `opacity` (a native-safe prop) pulses, sitting
-          under the static-shadow card below. */}
-      <View style={liveBannerStyles.cardShadow}>
-        <Animated.View
-          pointerEvents="none"
-          style={[StyleSheet.absoluteFillObject, liveBannerStyles.glowOverlay, { opacity: glowAnim }]}
-        />
-        <View style={[liveBannerStyles.card, flexRow(isRtl)]}>
-          <View style={liveBannerStyles.badge}>
-            <View style={liveBannerStyles.dot} />
-            <Text style={liveBannerStyles.badgeTxt}>LIVE</Text>
-          </View>
-          <Text style={[liveBannerStyles.msg, isRtl && liveBannerStyles.rtl]} numberOfLines={1}>
-            {t.home.liveBannerMsg}
-          </Text>
-          <Text style={liveBannerStyles.cta}>{t.home.liveBannerCta}</Text>
-        </View>
-      </View>
-    </TouchableOpacity>
-  );
-}
-
-const liveBannerStyles = StyleSheet.create({
-  cardShadow: {
-    borderRadius: BorderRadius.lg,
-    marginBottom: Spacing.md,
-    shadowColor: Colors.red,
-    shadowOffset: { width: 0, height: 0 },
-    shadowRadius: 14,
-    shadowOpacity: 0.5,
-    elevation: 6,
-  },
-  glowOverlay: { borderRadius: BorderRadius.lg, backgroundColor: "rgba(220,38,38,0.25)" },
-  card: {
-    alignItems: "center",
-    gap: Spacing.sm,
-    backgroundColor: "rgba(220,38,38,0.10)",
-    borderRadius: BorderRadius.lg,
-    borderWidth: 1,
-    borderColor: Colors.red,
-    paddingVertical: 10,
-    paddingHorizontal: Spacing.md,
-  },
-  badge: { flexDirection: "row", alignItems: "center", gap: 4, backgroundColor: Colors.red, borderRadius: BorderRadius.full, paddingHorizontal: 8, paddingVertical: 3 },
-  dot:      { width: 6, height: 6, borderRadius: 3, backgroundColor: "#fff" },
-  badgeTxt: { fontSize: 10, fontWeight: "900", color: "#fff", letterSpacing: 0.5 },
-  msg:      { flex: 1, ...Typography.caption, color: Colors.text, fontWeight: "600" },
-  cta:      { ...Typography.caption, color: Colors.red, fontWeight: "700" },
-  rtl:      { textAlign: "right", writingDirection: "rtl" },
 });
 
 // ── Profile Banner ─────────────────────────────────────────────
@@ -3538,10 +3954,6 @@ const styles = StyleSheet.create({
   topBar:     { flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginBottom: Spacing.sm },
   topBarLeft: { flexDirection: "row", alignItems: "center", gap: 8 },
   topBarRight: { flexDirection: "row", alignItems: "center", gap: 8 },
-  feedTopBtn: {
-    width: 34, height: 34, borderRadius: 17, backgroundColor: Colors.surface,
-    borderWidth: 1, borderColor: Colors.border, alignItems: "center", justifyContent: "center",
-  },
   wordmark:  { fontSize: 22, fontWeight: "800", color: Colors.text, letterSpacing: -0.5 },
   langPill:  { flexDirection: "row", backgroundColor: Colors.surface, borderRadius: BorderRadius.full, borderWidth: 1, borderColor: Colors.border, padding: 3, gap: 2 },
   langBtn:   { paddingHorizontal: 11, paddingVertical: 5, borderRadius: BorderRadius.full },
@@ -3625,10 +4037,6 @@ const styles = StyleSheet.create({
   // Animated.View/dividerScale entrance, smaller resting size only.
   sloganDivider: { alignSelf: "center", width: 36, height: 2, borderRadius: 1, marginBottom: Spacing.md, opacity: 0.5 },
 
-  // "Frage vorschlagen" — standalone slim row, end of screen (Zeitkapsel/
-  // Reisen, formerly grouped with it here under "Mehr entdecken", moved
-  // to the Party screen).
-  submitQuestionRow: { marginTop: Spacing.lg },
 
   // Redesign — marks the start of the secondary/discovery zone (see the
   // render comment above where this is used).
@@ -3878,47 +4286,73 @@ const styles = StyleSheet.create({
   xpBadge: { alignSelf: "center", backgroundColor: Colors.accent, borderRadius: BorderRadius.full, paddingHorizontal: 24, paddingVertical: 10, marginBottom: Spacing.lg, shadowColor: Colors.accent, shadowOffset: { width: 0, height: 8 }, shadowOpacity: 0.5, shadowRadius: 16, elevation: 8 },
   xpText:  { fontSize: 22, fontWeight: "900", color: "#fff", letterSpacing: -0.5 },
 
-  // Redesign — was full-width at submit-button-level padding, visually
-  // competing with the winner card right after it for "primary action in
-  // this state." Demoted to a compact centered pill (share is a nice-to-
-  // have utility post-answer, not the one primary action of the results
-  // state) — still its own sibling element, same ownAnswer gate, same
-  // onPress/handler, only the style values changed. shareAllBtn (the
-  // end-of-day "Alle teilen" CTA) is intentionally left at its original
-  // weight — that one IS the primary action of the end-of-day state.
+  // Per-answer share — a utility, never the primary action of the results
+  // state. Block 2B: lives as a compact pill in the own-answer card's
+  // footer row.
   shareBtn: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "center",
-    alignSelf: "center",
     backgroundColor: Colors.surfaceHigh,
     borderRadius: BorderRadius.full,
     borderWidth: 1,
     borderColor: Colors.accent + "80",
-    paddingVertical: 8,
+    paddingVertical: 6,
+    paddingHorizontal: Spacing.md,
+  },
+  shareBtnTxtCompact: { ...Typography.caption, color: Colors.sub, fontWeight: "700" },
+  // Block 2B: end-of-day "Alle teilen" — demoted from a full-width button
+  // to a quiet link under the single primary next action (DayDoneNextAction).
+  shareAllLink: {
+    alignSelf: "center",
+    paddingVertical: 10,
     paddingHorizontal: Spacing.lg,
+    marginTop: Spacing.xs,
+  },
+
+  // ── Block 2B ───────────────────────────────────────────────────
+  timeUpNote: {
+    backgroundColor: Colors.amber + "1F",
+    borderRadius: BorderRadius.lg,
+    borderWidth: 1,
+    borderColor: Colors.amber + "66",
+    paddingVertical: Spacing.sm,
+    paddingHorizontal: Spacing.md,
+    marginBottom: Spacing.sm,
+  },
+  timeUpNoteTxt: { ...Typography.caption, color: Colors.text, lineHeight: 18 },
+  starterRow: { flexWrap: "wrap", gap: Spacing.xs, marginBottom: Spacing.sm },
+  starterChip: {
+    backgroundColor: Colors.surface,
+    borderRadius: BorderRadius.full,
+    borderWidth: 1,
+    borderColor: Colors.accent + "55",
+    paddingVertical: 6,
+    paddingHorizontal: Spacing.md,
+  },
+  starterChipTxt: { ...Typography.caption, color: Colors.sub, fontWeight: "600" },
+  ownAnswerCard: {
+    backgroundColor: Colors.surface,
+    borderRadius: BorderRadius.xl,
+    borderWidth: 1.5,
+    borderColor: Colors.accent + "55",
+    padding: Spacing.md,
     marginBottom: Spacing.md,
   },
-  // Still used, unchanged, by shareAllBtn's own Text below — that end-of-
-  // day CTA is intentionally left at full weight (see shareBtn's comment
-  // above), so this style itself must stay exactly as it was.
-  shareBtnTxt: { ...Typography.button, color: Colors.text, fontWeight: "800" },
-  // The demoted per-answer share button (shareBtn above) gets its own,
-  // quieter text style instead of reusing shareBtnTxt, so shareAllBtn's
-  // text is never accidentally affected by this pass.
-  shareBtnTxtCompact: { ...Typography.caption, color: Colors.sub, fontWeight: "700" },
-
-  shareAllBtn: {
-    flexDirection: "row",
+  ownAnswerTitle: { ...Typography.label, color: Colors.muted, textTransform: "uppercase", letterSpacing: 1.2, marginBottom: 4 },
+  ownAnswerTxt: { ...Typography.body, color: Colors.text, fontWeight: "600" },
+  ownAnswerFooter: { alignItems: "center", justifyContent: "space-between", gap: Spacing.sm, marginTop: Spacing.sm },
+  ownAnswerReactions: { ...Typography.caption, color: Colors.sub, flex: 1 },
+  sectionHint: { ...Typography.caption, color: Colors.muted, marginTop: -4, marginBottom: Spacing.sm },
+  moreCommunityToggle: {
     alignItems: "center",
-    justifyContent: "center",
-    backgroundColor: Colors.surfaceHigh,
-    borderRadius: BorderRadius.full,
-    borderWidth: 1.5,
-    borderColor: Colors.accent,
-    paddingVertical: 13,
-    marginTop: Spacing.md,
+    justifyContent: "space-between",
+    paddingVertical: Spacing.sm,
+    marginBottom: Spacing.sm,
   },
+  moreCommunityToggleTxt: { ...Typography.caption, color: Colors.sub, fontWeight: "700", flex: 1 },
+  moreCommunityChevron: { fontSize: 14, color: Colors.muted },
+  collapsed: { display: "none" },
 
   winnerCard: {
     backgroundColor: Colors.surface,

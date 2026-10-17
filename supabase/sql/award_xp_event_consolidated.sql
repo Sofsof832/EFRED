@@ -1,5 +1,13 @@
 -- award_xp_event_consolidated.sql
 --
+-- SUPERSEDED by supabase/sql/reaction_xp_regression_fix.sql (2026-09-22)
+-- — this file's award_xp_event body has no 'reaction_received' branch
+-- (it predates reaction_companion_migration.sql's addition of one),
+-- which broke every reaction tap (insert -> XP call -> "Unknown XP event
+-- type" -> whole transaction rolled back). Re-running THIS file after
+-- that fix reintroduces the bug. If you need to re-apply anything here,
+-- re-apply reaction_xp_regression_fix.sql immediately after.
+--
 -- Two things in one file because both touch the exact same function:
 --
 -- 1. DRIFT FOUND, not introduced by this file: award_xp_event has been

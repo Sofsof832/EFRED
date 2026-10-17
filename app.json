@@ -3,6 +3,12 @@
     "name": "EFRED",
     "slug": "efred",
     "version": "1.0.0",
+    "runtimeVersion": {
+      "policy": "appVersion"
+    },
+    "updates": {
+      "url": "https://u.expo.dev/3690a293-48eb-48aa-a8a1-4f20e47cdc4c"
+    },
     "newArchEnabled": false,
     "orientation": "portrait",
     "icon": "./assets/icon.png",
@@ -45,10 +51,13 @@
       [
         "expo-image-picker",
         {
-          "photosPermission": "efred uses your photo library so you can set a profile picture."
+          "photosPermission": "efred uses your photo library so you can set a profile picture.",
+          "cameraPermission": false,
+          "microphonePermission": false
         }
       ],
-      "expo-font"
+      "expo-font",
+      "@sentry/react-native"
     ],
     "extra": {
       "router": {

@@ -31,6 +31,7 @@
 
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+import { reportEdgeError, withSentry } from "../_shared/sentry.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -81,7 +82,10 @@ async function fetchRandomQuestion(
   // deno-lint-ignore no-explicit-any
 ): Promise<any[]> {
   const { data, error } = await supabase.rpc("get_random_question", params);
-  if (error) console.error("get_random_question failed:", error);
+  if (error) {
+    console.error("get_random_question failed:", error);
+    reportEdgeError("room-actions", error, { step: "get_random_question" });
+  }
   if ((data?.length ?? 0) > 0) return data;
 
   if (params.p_category && !params.p_category.startsWith("couple_")) {
@@ -89,7 +93,10 @@ async function fetchRandomQuestion(
     const { data: fallbackData, error: fallbackError } = await supabase.rpc("get_random_question", {
       exclude_ids: params.exclude_ids,
     });
-    if (fallbackError) console.error("get_random_question fallback failed:", fallbackError);
+    if (fallbackError) {
+      console.error("get_random_question fallback failed:", fallbackError);
+      reportEdgeError("room-actions", fallbackError, { step: "get_random_question_fallback" });
+    }
     return fallbackData ?? [];
   }
 
@@ -204,7 +211,7 @@ async function isRoundTarget(
   return !!data && data.target_user_id === userId;
 }
 
-serve(async (req: Request) => {
+serve(withSentry("room-actions", async (req: Request) => {
   if (req.method === "OPTIONS") {
     return new Response("ok", { headers: corsHeaders });
   }
@@ -287,6 +294,7 @@ serve(async (req: Request) => {
         // Fail open — a broken rate-limit check shouldn't take down room
         // actions entirely; it just means this call goes unmetered.
         console.error("[room-actions] rate limit check failed:", rateLimitError);
+        reportEdgeError("room-actions", rateLimitError, { step: "rate_limit", action });
       } else if (!allowed) {
         return new Response(JSON.stringify({ error: "Too many requests" }), {
           status: 429,
@@ -696,6 +704,7 @@ serve(async (req: Request) => {
         });
         if (startRoundError) {
           console.error("[start_game] start_impostor_round failed:", startRoundError);
+          reportEdgeError("room-actions", startRoundError, { step: "start_game:start_impostor_round", room_id });
           return new Response(JSON.stringify({ error: "Failed to prepare the first round" }), {
             status: 500,
             headers: { ...corsHeaders, "Content-Type": "application/json" },
@@ -728,6 +737,7 @@ serve(async (req: Request) => {
         });
         if (startRoundError) {
           console.error("[start_game] start_guessme_round failed:", startRoundError);
+          reportEdgeError("room-actions", startRoundError, { step: "start_game:start_guessme_round", room_id });
           return new Response(JSON.stringify({ error: "Failed to prepare the first round" }), {
             status: 500,
             headers: { ...corsHeaders, "Content-Type": "application/json" },
@@ -831,6 +841,7 @@ serve(async (req: Request) => {
             });
             if (startRoundError) {
               console.error("[advance_round] start_impostor_round failed:", startRoundError);
+              reportEdgeError("room-actions", startRoundError, { step: "advance_round:start_impostor_round", room_id });
             }
           }
         }
@@ -860,6 +871,7 @@ serve(async (req: Request) => {
           });
           if (startRoundError) {
             console.error("[advance_round] start_guessme_round failed:", startRoundError);
+            reportEdgeError("room-actions", startRoundError, { step: "advance_round:start_guessme_round", room_id });
             return new Response(JSON.stringify({ error: "Failed to prepare the next round" }), {
               status: 500,
               headers: { ...corsHeaders, "Content-Type": "application/json" },
@@ -1188,6 +1200,7 @@ serve(async (req: Request) => {
         });
         if (startRoundError) {
           console.error("[host_force_skip_guessme_round] start_guessme_round failed:", startRoundError);
+          reportEdgeError("room-actions", startRoundError, { step: "host_force_skip_guessme_round:start_guessme_round", room_id });
           return new Response(JSON.stringify({ error: "Failed to prepare the next round" }), {
             status: 500,
             headers: { ...corsHeaders, "Content-Type": "application/json" },
@@ -1629,4 +1642,4 @@ serve(async (req: Request) => {
         headers: { ...corsHeaders, "Content-Type": "application/json" },
       });
   }
-});
+}));

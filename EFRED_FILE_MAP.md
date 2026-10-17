@@ -177,7 +177,7 @@ Hinweis: Mehrere ähnliche Dateien (z. B. die 5 Entwicklungsstufen-Grafiken eine
 | `supabase/sql/submission_flexible_language.sql` | Flexible Spracheingabe bei Fragenvorschlägen | NIEDRIG | MITTEL |
 | `supabase/sql/feed_fix.sql` | Korrektur an der Feed-Abfrage | NIEDRIG | MITTEL |
 | `supabase/sql/profile_bio.sql` | Bio-Textfeld im Nutzerprofil | NIEDRIG | MITTEL |
-| `app/(tabs)/play/starduell.tsx` | Star-Duell: Mock-Screen, nur über LiveBanner bei aktivem Live-Event erreichbar | NIEDRIG | NIEDRIG |
+| `app/(tabs)/play/starduell.tsx` | Star-Duell: Mock-Screen, aktuell nicht erreichbar (der einzige Einstieg, Heutes LiveBanner, war nie aktiv und wurde in Block 2B entfernt) | NIEDRIG | NIEDRIG |
 | `components/ComboBadge.tsx` | Anzeige für Gewinn-Streak-Kombo | NIEDRIG | NIEDRIG |
 | `lib/ranks.ts` | Level-zu-Rang-Titel-Mapping | NIEDRIG | NIEDRIG |
 | `supabase/sql/admin_daily_question.sql` | VERALTET: Einzel-Tagesfrage-System, abgelöst durch daily_slots.sql | NIEDRIG | NIEDRIG |

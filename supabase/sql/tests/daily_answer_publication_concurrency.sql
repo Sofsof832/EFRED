@@ -1,0 +1,48 @@
+-- daily_answer_publication_concurrency.sql — MANUAL two-session test for
+-- daily_answer_publication.sql. NOT for production: run against a local or
+-- staging Postgres/Supabase where the migration is applied. PGlite (the
+-- automated local test) is a single connection and cannot interleave two
+-- transactions, so this part is checked by hand.
+--
+-- What it proves: two concurrent inserts of the same (user, question,
+-- publication) cannot both commit — PostgreSQL's unique index makes the
+-- second wait for the first and then fail with 23505. At most one new row.
+--
+-- Setup (either session, once). Uses throwaway ids; cleaned up at the end.
+--   insert into public.questions (id, text_de, text_ar, text_en, tier, category, ai_generated, is_active, is_daily)
+--   values ('00000000-0000-0000-0000-00000000c0c0', 'zz conc', 'zz conc', 'zz conc', 'standard', 'mixed', false, false, false);
+--   insert into public.daily_question_log values ('00000000-0000-0000-0000-00000000c0c0', current_date);
+--   -- pick an existing test account id for :uid below (must exist in public.users)
+--
+-- ── Session A ─────────────────────────────────────────────────────
+--   begin;
+--   insert into public.answers (question_id, user_id, text, language)
+--   values ('00000000-0000-0000-0000-00000000c0c0', :uid, 'zz session A', 'de');
+--   -- do NOT commit yet
+--
+-- ── Session B (while A is still open) ─────────────────────────────
+--   begin;
+--   insert into public.answers (question_id, user_id, text, language, daily_date)
+--   values ('00000000-0000-0000-0000-00000000c0c0', :uid, 'zz session B', 'de', current_date);
+--   -- EXPECT: this statement BLOCKS (waits for A's uncommitted index entry)
+--
+-- ── Session A ─────────────────────────────────────────────────────
+--   commit;
+--
+-- ── Session B ─────────────────────────────────────────────────────
+--   -- EXPECT: the blocked insert now fails:
+--   --   ERROR: duplicate key value violates unique constraint
+--   --          "idx_answers_one_per_user_per_daily_publication"  (SQLSTATE 23505)
+--   rollback;
+--
+-- Variant: replace A's `commit` with `rollback` -> B's insert succeeds
+-- (exactly one row either way).
+--
+-- Check (either session):
+--   select count(*) from public.answers
+--   where question_id = '00000000-0000-0000-0000-00000000c0c0' and user_id = :uid;   -- EXPECT 1
+--
+-- Cleanup:
+--   delete from public.answers where question_id = '00000000-0000-0000-0000-00000000c0c0';
+--   delete from public.daily_question_log where question_id = '00000000-0000-0000-0000-00000000c0c0';
+--   delete from public.questions where id = '00000000-0000-0000-0000-00000000c0c0';

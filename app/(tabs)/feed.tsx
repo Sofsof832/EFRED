@@ -13,8 +13,9 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
 import { useFocusEffect } from "@react-navigation/native";
 import { Colors, Spacing, Typography, BorderRadius, StyleColors, type StyleKey } from "../../constants/design";
-import { social, notifications as notificationsApi, questions as questionsApi, type FeedCursor, type FeedRow } from "../../lib/supabase";
+import { social, questions as questionsApi, type FeedCursor, type FeedRow } from "../../lib/supabase";
 import { trackEvent } from "../../lib/analytics";
+import { hasAnsweredPublication } from "../../lib/dailyAnswerGuard";
 import { useLangStore, useAuthStore } from "../../store";
 import { translations } from "../../lib/i18n";
 import { flexRow } from "../../lib/rtl";
@@ -22,6 +23,9 @@ import { Avatar } from "../../components/Avatar";
 import { ReactionBar } from "../../components/ReactionBar";
 import { ReportModal } from "../../components/ReportModal";
 import { CommentSection } from "../../components/CommentSection";
+import { NotificationBell } from "../../components/NotificationBell";
+import { ActionMenu } from "../../components/ActionMenu";
+import { useBlockStore, isUserBlocked, canBlockUser, confirmAndBlockUser } from "../../lib/blocking";
 
 const STYLE_EMOJI: Record<StyleKey, string> = { funny: "😂", honest: "💙", brave: "🔥", empathy: "🤝" };
 
@@ -73,9 +77,12 @@ export default function FeedScreen() {
   const isRtl = lang === "AR";
   const user = useAuthStore((s) => s.user);
 
-  // Defaults to "following" — Phase 4 adds For You as an option, it does
-  // not change what a player sees by default (see this phase's report).
-  const [feedSource, setFeedSource] = useState<FeedSource>("following");
+  // Defaults to "for_you" (UX revision, 2026-09-23 — was "following").
+  // Feed ranking/pagination/session-snapshot/analytics behavior for
+  // either tab is untouched; only which one is selected when this screen
+  // first mounts changed. The segmented control below still lets a player
+  // switch to Following at any time.
+  const [feedSource, setFeedSource] = useState<FeedSource>("for_you");
   // Kept in sync with feedSource via the effect below, read (instead of
   // the state) inside the viewability callbacks — those callbacks have a
   // stable identity (empty useCallback deps, so
@@ -124,7 +131,6 @@ export default function FeedScreen() {
   // fresh snapshot/ranking — only done on refresh (and implicitly, since
   // this state resets alongside nextCursor whenever feedSource changes).
   const [rankingNow, setRankingNow] = useState<string | null>(null);
-  const [unreadCount, setUnreadCount] = useState(0);
 
   // Reported answers vanish from the feed immediately, client-side — no
   // refetch needed, and no wait for the admin queue to act (auto-hide only
@@ -137,6 +143,8 @@ export default function FeedScreen() {
   // NEXT fetch (see get_feed's redefinition in comments.sql), this is only
   // for what's already rendered in the current session.
   const [blockedUserIds, setBlockedUserIds] = useState<Set<string>>(new Set());
+  const sessionBlockedIds = useBlockStore((s) => s.blockedIds);
+  const sessionUnblockedIds = useBlockStore((s) => s.unblockedIds);
 
   // Guards a single in-flight "load next page" request — FlatList's
   // onEndReached can fire more than once before state updates land, and
@@ -165,12 +173,6 @@ export default function FeedScreen() {
     [user?.id, feedSource]
   );
 
-  const fetchUnread = useCallback(async (isCancelled: () => boolean = () => false) => {
-    if (!user) { setUnreadCount(0); return; }
-    const n = await notificationsApi.getUnreadCount();
-    if (!isCancelled()) setUnreadCount(n);
-  }, [user?.id]);
-
   // Phase 10 P1 — "you have an unanswered Daily Question" banner (see
   // renderHeader below). Reuses questions.getDaily() (the same RPC
   // Heute itself calls) rather than a new endpoint — there is no
@@ -191,7 +193,9 @@ export default function FeedScreen() {
       const daily = await questionsApi.getDaily();
       if (isCancelled()) return;
       const answered = useAuthStore.getState().answeredQuestionIds;
-      const unanswered = daily.length > 0 && daily.some((q) => !answered.includes(q.id));
+      // Per publication (lib/dailyAnswerGuard.ts): a question published again
+      // on a later day is open again.
+      const unanswered = daily.length > 0 && daily.some((q) => !hasAnsweredPublication(answered, q.id, q.daily_date));
       setHasUnansweredDaily(unanswered);
       if (unanswered && !ctaViewedFiredRef.current) {
         ctaViewedFiredRef.current = true;
@@ -278,7 +282,7 @@ export default function FeedScreen() {
       // guarantee no duplicate/stale items across a refresh + load-more
       // sequence, and the one deliberate point where re-ranking with
       // up-to-date recency/engagement numbers is supposed to happen.
-      const [page] = await Promise.all([fetchPage(null, null), fetchUnread()]);
+      const page = await fetchPage(null, null);
       setEntries(page.items);
       setNextCursor(page.nextCursor);
       setRankingNow(page.rankingNow);
@@ -287,7 +291,7 @@ export default function FeedScreen() {
     } finally {
       setRefreshing(false);
     }
-  }, [fetchPage, fetchUnread]);
+  }, [fetchPage]);
 
   const handleLoadMore = useCallback(async () => {
     if (loadingMoreRef.current || !nextCursor) return;
@@ -315,20 +319,18 @@ export default function FeedScreen() {
     }
   }, [fetchPage, nextCursor, rankingNow]);
 
-  // Bell badge count + a feed_opened analytics event — both fire on
-  // mount AND every time this tab regains focus (useFocusEffect covers
-  // both), so a badge cleared by visiting /notifications is picked back
-  // up to 0 the moment the player returns here. No realtime subscription
-  // for the badge in this v1, per spec — a plain poll is enough for a
-  // count that only changes on someone else's action.
+  // feed_opened analytics event, fires on mount AND every time this tab
+  // regains focus. The bell badge itself moved to components/
+  // NotificationBell.tsx (shared across all five main tabs, UX revision
+  // 2026-09-23) — it polls on its own via lib/useUnreadNotifications.ts's
+  // own useFocusEffect, so it no longer needs a local fetch here.
   useFocusEffect(
     useCallback(() => {
       let cancelled = false;
       void trackEvent("feed_opened", { source_tab: feedSource });
-      fetchUnread(() => cancelled).catch(() => { if (!cancelled) setUnreadCount(0); });
       checkDailyStatus(() => cancelled);
       return () => { cancelled = true; };
-    }, [fetchUnread, feedSource, checkDailyStatus])
+    }, [feedSource, checkDailyStatus])
   );
 
   // ── Feed view tracking ──────────────────────────────────────────
@@ -427,8 +429,11 @@ export default function FeedScreen() {
   ]).current;
 
   const visibleEntries = useMemo(
-    () => entries.filter((e) => !hiddenIds.has(e.id) && (!e.userId || !blockedUserIds.has(e.userId))),
-    [entries, hiddenIds, blockedUserIds]
+    // Blocks/unblocks made anywhere this session apply immediately
+    // (lib/blocking.ts), on top of the ids fetched at load.
+    () => entries.filter((e) => !hiddenIds.has(e.id)
+      && !isUserBlocked(e.userId, blockedUserIds, { blockedIds: sessionBlockedIds, unblockedIds: sessionUnblockedIds })),
+    [entries, hiddenIds, blockedUserIds, sessionBlockedIds, sessionUnblockedIds]
   );
 
   const handleOpenProfile = useCallback((userId: string) => {
@@ -456,20 +461,12 @@ export default function FeedScreen() {
       <View style={[styles.headerTop, flexRow(isRtl)]}>
         <Text style={[styles.title, isRtl && styles.rtl]} numberOfLines={1}>{t.tabs.feed}</Text>
         <View style={[styles.headerBtns, flexRow(isRtl)]}>
-          <TouchableOpacity
-            style={styles.iconBtn}
-            onPress={() => router.push("/notifications")}
-            activeOpacity={0.7}
-            accessibilityLabel={t.notificationCenter.title}
-            hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
-          >
-            <Text style={styles.iconBtnTxt}>🔔</Text>
-            {unreadCount > 0 && (
-              <View style={styles.badge}>
-                <Text style={styles.badgeTxt}>{unreadCount > 9 ? "9+" : unreadCount}</Text>
-              </View>
-            )}
-          </TouchableOpacity>
+          {/* Global notification entry point (UX revision, 2026-09-23) —
+              same shared component every other main tab's header uses now,
+              replacing this screen's own local unreadCount/badge. Default
+              (non-compact) size to match the adjacent 34px search
+              iconBtn below. */}
+          <NotificationBell lang={lang} />
           <TouchableOpacity
             style={styles.iconBtn}
             onPress={() => router.push("/search")}
@@ -600,15 +597,29 @@ export default function FeedScreen() {
             renamed here, not new functionality. */}
         {entry.userId !== user?.id && (
           <View style={[styles.secondaryRow, flexRow(isRtl)]}>
-            <TouchableOpacity
-              style={styles.reportBtn}
-              onPress={() => setReportingId(entry.id)}
-              activeOpacity={0.7}
-              accessibilityLabel={t.report.flagLabel}
-              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-            >
-              <Text style={styles.reportIcon}>🚩</Text>
-            </TouchableOpacity>
+            {/* ⋯ -> Report / Block user (App Store Guideline 1.2). */}
+            <ActionMenu
+              compact
+              isRtl={isRtl}
+              accessibilityLabel={t.safety.moreActionsLabel}
+              cancelLabel={t.safety.cancelAction}
+              items={[
+                { key: "report", label: `🚩 ${t.safety.reportAction}`, onPress: () => setReportingId(entry.id) },
+                ...(canBlockUser(user?.id, entry.userId)
+                  ? [{
+                      key: "block",
+                      label: `🚫 ${t.safety.blockUserBtn}`,
+                      destructive: true,
+                      onPress: () => confirmAndBlockUser({
+                        userId: entry.userId!,
+                        username: entry.username,
+                        t,
+                        onBlocked: (uid) => setBlockedUserIds((prev) => new Set(prev).add(uid)),
+                      }),
+                    }]
+                  : []),
+              ]}
+            />
           </View>
         )}
       </View>
@@ -728,6 +739,16 @@ export default function FeedScreen() {
         answerId={reportingId}
         onClose={() => setReportingId(null)}
         onReported={(answerId) => setHiddenIds((prev) => new Set(prev).add(answerId))}
+        // Block entry point on answer cards (App Store readiness). A block
+        // hides every loaded answer of that user right away; the next
+        // fetch excludes them server-side (get_feed / get_for_you_feed).
+        authorUserId={entries.find((e) => e.id === reportingId)?.userId ?? null}
+        authorUsername={entries.find((e) => e.id === reportingId)?.username ?? null}
+        onBlocked={(userId) => setHiddenIds((prev) => {
+          const next = new Set(prev);
+          entries.forEach((e) => { if (e.userId === userId) next.add(e.id); });
+          return next;
+        })}
       />
     </View>
   );
@@ -746,21 +767,6 @@ const styles = StyleSheet.create({
   headerBtns: { alignItems: "center", gap: Spacing.sm },
   iconBtn:    { width: 34, height: 34, borderRadius: 17, backgroundColor: Colors.surface, borderWidth: 1, borderColor: Colors.border, justifyContent: "center", alignItems: "center" },
   iconBtnTxt: { fontSize: 15 },
-  badge: {
-    position: "absolute",
-    top: -3,
-    right: -3,
-    minWidth: 17,
-    height: 17,
-    borderRadius: 9,
-    paddingHorizontal: 3,
-    backgroundColor: Colors.red,
-    borderWidth: 1.5,
-    borderColor: Colors.bg,
-    justifyContent: "center",
-    alignItems: "center",
-  },
-  badgeTxt: { fontSize: 10, fontWeight: "800", color: "#fff" },
 
   // Segmented control — one connected pill (not two loose buttons) so the
   // active source reads as a single, unambiguous choice.

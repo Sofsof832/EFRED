@@ -38,9 +38,14 @@ interface CompanionShowcaseProps {
 // Fixed 2x2 order — matches how COMPANIONS itself is declared.
 const ORDER: CompanionType[] = ["anka", "dschinn", "saqr", "layla"];
 
+// The reaction emoji that feeds each style's companion — must match
+// ReactionBar's REACTION_EMOJIS and get_style_counts' emoji -> style
+// mapping (reaction_companion_migration.sql). honest was 💙 here before,
+// which isn't a reaction anyone can give, so the card never told players
+// that 💯 is what grows Saqr.
 const STYLE_EMOJI: Record<StyleKey, string> = {
   funny: "😂",
-  honest: "💙",
+  honest: "💯",
   brave: "🔥",
   empathy: "🤝",
 };
@@ -220,6 +225,10 @@ export function CompanionShowcase({ visible, onClose, lang }: CompanionShowcaseP
                   {selectedState.unlocked ? selectedState.stageName : t.companion.locked}
                 </Text>
 
+                <Text style={[styles.detailFedBy, { color: selectedState.def.colors[1] }, isRtl && styles.rtl]}>
+                  {t.companion.fedBy(STYLE_EMOJI[selectedState.def.style], selectedState.def.names[langKey])}
+                </Text>
+
                 <Text style={[styles.detailStory, isRtl && styles.rtl]}>{selectedState.story}</Text>
 
                 {selectedState.unlocked && (
@@ -277,7 +286,21 @@ export function CompanionShowcase({ visible, onClose, lang }: CompanionShowcaseP
                     mechanic itself, reusing the same short sentence as
                     Profile's new companion card (growthHint) rather than
                     inventing separate copy. */}
+                {/* Strategic realignment Block 1 — no reactions received
+                    yet: say "still forming" instead of leaving the player
+                    with four "Locked" cards and no explanation. */}
+                {!dominantStyle && (
+                  <View style={styles.stillFormingPill}>
+                    <Text style={styles.stillFormingTxt}>🥚 {t.companion.stillFormingTitle}</Text>
+                  </View>
+                )}
                 <Text style={[styles.growthHint, isRtl && styles.centerRtl]}>{t.companion.growthHint}</Text>
+                {/* Reward Step 0 — the reaction -> companion key, spelled out
+                    once: which of the four reactions grows which companion.
+                    Emoji + name only, so it needs no extra copy per language. */}
+                <Text style={[styles.reactionKey, isRtl && styles.centerRtl]}>
+                  {ORDER.map((type) => `${STYLE_EMOJI[COMPANIONS[type].style]} ${COMPANIONS[type].names[langKey]}`).join("  ·  ")}
+                </Text>
                 <View style={styles.grid}>
                   {ORDER.map((type) => {
                     const { def, count, unlocked, stage, nextThreshold, stageName } = getCompanionState(type);
@@ -431,7 +454,10 @@ const styles = StyleSheet.create({
 
   body: { padding: Spacing.lg, paddingTop: Spacing.md },
 
-  growthHint: { ...Typography.caption, color: Colors.muted, textAlign: "center", marginBottom: Spacing.md, lineHeight: 17 },
+  growthHint: { ...Typography.caption, color: Colors.muted, textAlign: "center", marginBottom: Spacing.xs, lineHeight: 17 },
+  stillFormingPill: { alignSelf: "center", backgroundColor: Colors.accentDim, borderRadius: BorderRadius.full, paddingHorizontal: 12, paddingVertical: 4, marginBottom: Spacing.xs },
+  stillFormingTxt: { ...Typography.caption, fontWeight: "800", color: Colors.text },
+  reactionKey: { ...Typography.caption, color: Colors.sub, fontWeight: "700", textAlign: "center", marginBottom: Spacing.md },
 
   grid: { flexDirection: "row", flexWrap: "wrap", gap: Spacing.sm },
   card: {
@@ -524,6 +550,7 @@ const styles = StyleSheet.create({
   },
   detailName: { ...Typography.h2, fontWeight: "800" },
   detailStageName: { ...Typography.body, color: Colors.muted, marginTop: 2 },
+  detailFedBy: { ...Typography.caption, fontWeight: "700", textAlign: "center", marginTop: Spacing.sm },
   detailStory: {
     ...Typography.body,
     color: Colors.sub,

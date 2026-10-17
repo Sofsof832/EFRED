@@ -27,7 +27,10 @@ import { useAuthStore } from "../store";
 // funnel-exit reasons the Phase 6 audit found daily_question_opened alone
 // couldn't distinguish from silent abandonment (both fired from
 // app/(tabs)/index.tsx — handleSkipQuestion/handleNextDaily for the
-// former, submitAnswer/handleTimeUp for the latter).
+// former, submitAnswer for the latter). daily_answer_blocked_signup's
+// block_reason is always "explicit_submit" since Block 2B: timer expiry no
+// longer submits (lib/dailyTimer.ts), so the old "timer_expiry" value is no
+// longer emitted (historical rows may still carry it).
 export type AnalyticsEventName =
   | "session_started"
   | "feed_opened"
@@ -48,7 +51,40 @@ export type AnalyticsEventName =
   // the banner is determined to apply (not per render); clicked fires on
   // the tap itself.
   | "daily_question_cta_viewed"
-  | "daily_question_cta_clicked";
+  | "daily_question_cta_clicked"
+  // Strategic realignment Block 1 — first answer → social payoff. All
+  // three fire at most once per account per device, only from
+  // lib/firstAnswer.ts (exact definitions there). Names say what the
+  // client can observe: payoff_viewed = the AUTHOR saw the "it's live"
+  // card (not proof others saw the answer — real exposure comes from
+  // viewers' feed_item_viewed rows), reaction_seen = the author was SHOWN a
+  // reaction (Heute own-answer card measurably in view / visible
+  // notification row / opened push); the actual reaction stays evaluable
+  // from public.reactions.created_at.
+  // Block 2A — Heute answer funnel, all from lib/dailyFunnel.ts (exact
+  // definitions + dedupe there): started (first keystroke or starter chip
+  // of a round), timer_expired (with `empty`, `is_guest`; nothing is sent
+  // on expiry since Block 2B), submitted (row persisted; trigger always
+  // "manual" since Block 2B, plus `after_timer_expired`; older rows may
+  // carry trigger "timer" from the removed auto-submit). Same base
+  // properties as daily_question_opened.
+  | "daily_answer_started"
+  | "daily_answer_submitted"
+  | "daily_answer_timer_expired"
+  | "first_answer_completed"
+  | "first_answer_payoff_viewed"
+  | "first_answer_reaction_seen"
+  // Party → Daily handoff — all from lib/partyAnalytics.ts (guards and
+  // dedupe scope there). party_completed: user finished a room (reached
+  // "ended" after seeing it live), all five modes, property `mode`.
+  // party_connection_created: user newly followed ≥1 co-player in that
+  // room — only after a real new follow. Both deduped per (user, room) on
+  // this device only, not globally. Individual follows are follow_created
+  // (lib/follow.ts followUserTracked, one per successful follow mutation).
+  | "party_completed"
+  | "party_to_daily_cta_viewed"
+  | "party_to_daily_cta_clicked"
+  | "party_connection_created";
 
 // RFC-4122-v4-shaped id, good enough for a client-side correlation id —
 // this is not a security token, so Math.random is fine and avoids

@@ -28,7 +28,7 @@ import { translations, LANGS, type Lang } from "../lib/i18n";
 import { flexRow } from "../lib/rtl";
 import { requestPermissionAndEnable, setDailyReminderEnabled } from "../lib/notifications";
 import { showAlert, confirmAlert } from "../lib/alert";
-import { PRIVACY_POLICY_URL, TERMS_OF_SERVICE_URL } from "../lib/legal";
+import { PRIVACY_POLICY_URL, TERMS_OF_SERVICE_URL, SUPPORT_EMAIL } from "../lib/legal";
 
 export default function SettingsScreen() {
   const insets = useSafeAreaInsets();
@@ -243,6 +243,21 @@ export default function SettingsScreen() {
             activeOpacity={0.7}
           >
             <Text style={[styles.legalRowLabel, isRtl && styles.rtl]}>📋 {t.settings.termsOfServiceLabel}</Text>
+          </TouchableOpacity>
+          {/* Support contact — mailto when a mail app exists, otherwise the
+              address itself (review devices often have no mail account). */}
+          <TouchableOpacity
+            style={styles.legalRow}
+            onPress={() => {
+              const url = `mailto:${SUPPORT_EMAIL}?subject=EFRED%20Support`;
+              // openURL directly (not canOpenURL: on iOS that is false for
+              // any scheme not listed in LSApplicationQueriesSchemes).
+              Linking.openURL(url)
+                .catch(() => showAlert(t.safety.supportFallbackTitle, t.safety.supportFallbackMsg(SUPPORT_EMAIL)));
+            }}
+            activeOpacity={0.7}
+          >
+            <Text style={[styles.legalRowLabel, isRtl && styles.rtl]}>✉️ {t.safety.supportRowLabel}</Text>
           </TouchableOpacity>
         </View>
 

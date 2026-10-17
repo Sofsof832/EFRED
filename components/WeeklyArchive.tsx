@@ -30,6 +30,8 @@ import { Colors, Spacing, Typography, BorderRadius, StyleColors, textOn, type St
 import { translations, type Lang } from "../lib/i18n";
 import { flexRow } from "../lib/rtl";
 import { questions as questionsApi, answers as answersApi, auth, supabase } from "../lib/supabase";
+import { recordAnswerPersisted } from "../lib/firstAnswer";
+import { publicationKey, isDuplicateDailyAnswerError } from "../lib/dailyAnswerGuard";
 import type { Enums } from "../lib/database.types";
 import { useAuthStore, useProgressStore } from "../store";
 import { showAlert, confirmAlert } from "../lib/alert";
@@ -144,7 +146,10 @@ export function WeeklyArchive({ lang }: WeeklyArchiveProps) {
     if (!currentUser || rows.length === 0) return;
     const draft = useAuthStore.getState().pendingAnswerDraft;
     if (!draft) return;
-    const match = rows.find((r) => r.question_id === draft.questionId);
+    // Same question AND the same archived publication (a question can be
+    // published again on a later day); drafts from older app versions carry
+    // no day and match by question, as before.
+    const match = rows.find((r) => r.question_id === draft.questionId && (!draft.dailyDate || r.daily_date === draft.dailyDate));
     if (match) {
       setCatchUpTarget(match);
       setCatchUpStyle(draft.style as StyleKey);
@@ -165,6 +170,7 @@ export function WeeklyArchive({ lang }: WeeklyArchiveProps) {
     if (!currentUser) {
       useAuthStore.getState().setPendingAnswerDraft({
         questionId: catchUpTarget.question_id,
+        dailyDate: catchUpTarget.daily_date,
         text: catchUpInput,
         style: catchUpStyle,
       });
@@ -184,6 +190,17 @@ export function WeeklyArchive({ lang }: WeeklyArchiveProps) {
         text: catchUpInput.trim(),
         style: catchUpStyle,
         language: lang.toLowerCase() as Enums<"language_code">,
+        // The archived publication being caught up on — validated
+        // server-side (daily_answer_publication.sql: a real publication of
+        // this question within the archive window), one answer per day.
+        daily_date: catchUpTarget.daily_date,
+      });
+
+      // First-answer funnel (lib/firstAnswer.ts) — a catch-up answer can be
+      // an account's first non-room answer too. Fire-and-forget, never throws.
+      void recordAnswerPersisted(currentUser.id, real.id, "weekly_archive", {
+        question_id: catchUpTarget.question_id,
+        language: lang,
       });
 
       // Best-effort reduced-XP award + local device history — never blocks
@@ -204,7 +221,7 @@ export function WeeklyArchive({ lang }: WeeklyArchiveProps) {
       } catch {
         // Server XP sync is best-effort; the answer itself already saved.
       }
-      useAuthStore.getState().addAnsweredQuestionId(catchUpTarget.question_id);
+      useAuthStore.getState().addAnsweredQuestionId(publicationKey(catchUpTarget.question_id, catchUpTarget.daily_date));
       useAuthStore.getState().addAnswerToHistory({
         question: pickQuestionText(catchUpTarget, lang),
         answer: real.text,
@@ -218,13 +235,21 @@ export function WeeklyArchive({ lang }: WeeklyArchiveProps) {
       // derive from `rows` on every render, so this one update is enough —
       // no separate stats refetch/decrement to keep in sync.
       setRows((prev) => prev.map((r) => (
-        r.question_id === catchUpTarget.question_id
+        r.question_id === catchUpTarget.question_id && r.daily_date === catchUpTarget.daily_date
           ? { ...r, my_answer_id: real.id, my_answer_text: real.text, answer_count: r.answer_count + 1 }
           : r
       )));
       closeCatchUp();
-    } catch {
-      showAlert("", t.weeklyArchive.submitFailedMsg);
+    } catch (err) {
+      // Already answered this publication (e.g. on another device): the DB
+      // index rejected it — nothing saved, and no XP (awarded only after a
+      // successful save above). Say so instead of a generic failure.
+      if (isDuplicateDailyAnswerError(err)) {
+        showAlert("", t.home.alreadyAnsweredMsg);
+        closeCatchUp();
+      } else {
+        showAlert("", t.weeklyArchive.submitFailedMsg);
+      }
     } finally {
       setCatchUpSubmitting(false);
     }

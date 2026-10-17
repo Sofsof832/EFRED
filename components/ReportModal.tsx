@@ -28,6 +28,7 @@ import { translations } from "../lib/i18n";
 import { flexRow } from "../lib/rtl";
 import { reports as reportsApi, comments as commentsApi, type ReportReason } from "../lib/supabase";
 import { showAlert } from "../lib/alert";
+import { confirmAndBlockUser } from "../lib/blocking";
 import { maybeShowSignupNudge } from "../lib/signupNudge";
 
 const REASONS: ReportReason[] = ["spam", "offensive", "harassment", "inappropriate", "other"];
@@ -53,9 +54,18 @@ interface ReportModalProps {
   // same modal, same UX, different RPC target. Every pre-existing call
   // site omits this and keeps reporting answers.
   kind?: "answer" | "comment" | "question";
+  // App Store readiness (Guideline 1.2): the author of the reported content.
+  // When set (and not the viewer), the modal also offers "Block user" —
+  // the block entry point on answer cards. Guests/anonymous content: omit.
+  authorUserId?: string | null;
+  // Fired after a successful block, so the host screen can hide that
+  // user's content right away (the next fetch filters it server-side).
+  onBlocked?: (userId: string) => void;
+  // Shown in the block confirmation ("Block @name?").
+  authorUsername?: string | null;
 }
 
-export function ReportModal({ visible, answerId, onClose, onReported, kind = "answer" }: ReportModalProps) {
+export function ReportModal({ visible, answerId, onClose, onReported, kind = "answer", authorUserId, onBlocked, authorUsername }: ReportModalProps) {
   const { lang } = useLangStore();
   const t = translations[lang];
   const isRtl = lang === "AR";
@@ -101,6 +111,14 @@ export function ReportModal({ visible, answerId, onClose, onReported, kind = "an
     return () => clearTimeout(timeout);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [thanks]);
+
+  const canBlock = !!authorUserId && !!currentUser && authorUserId !== currentUser.id;
+  // Same block flow as every other entry point (lib/blocking.ts).
+  const handleBlock = () => {
+    if (!authorUserId || busy) return;
+    onClose();
+    confirmAndBlockUser({ userId: authorUserId, username: authorUsername ?? null, t, onBlocked });
+  };
 
   const handleSubmit = async () => {
     if (!answerId || busy) return;
@@ -168,6 +186,12 @@ export function ReportModal({ visible, answerId, onClose, onReported, kind = "an
                     : <Text style={styles.submitBtnTxt}>{t.report.submitBtn}</Text>}
                 </TouchableOpacity>
               </View>
+
+              {canBlock && (
+                <TouchableOpacity style={styles.blockBtn} onPress={handleBlock} activeOpacity={0.8} disabled={busy}>
+                  <Text style={styles.blockBtnTxt}>🚫 {t.safety.blockUserBtn}</Text>
+                </TouchableOpacity>
+              )}
             </>
           )}
         </TouchableOpacity>
@@ -187,6 +211,8 @@ const styles = StyleSheet.create({
   rtl: { textAlign: "right", writingDirection: "rtl" },
 
   title: { ...Typography.h3, color: Colors.text },
+  blockBtn: { alignSelf: "center", paddingVertical: Spacing.xs, paddingHorizontal: Spacing.md, minHeight: 44, justifyContent: "center" },
+  blockBtnTxt: { ...Typography.caption, color: Colors.red, fontWeight: "700" },
 
   reasonGrid: { flexDirection: "row", flexWrap: "wrap", gap: Spacing.xs },
   reasonGridRtl: { flexDirection: "row-reverse" },

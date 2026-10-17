@@ -14,6 +14,12 @@ import { useAuthStore, useProgressStore, type User } from "../store";
 import { recoveryLink } from "../lib/recoveryLink";
 import { TutorialOverlay } from "../components/TutorialOverlay";
 import { ensureSessionStarted } from "../lib/analytics";
+import { maybeReportFirstReaction } from "../lib/firstAnswer";
+import { Sentry, initSentry, navigationIntegration, setSentryUser } from "../lib/sentry";
+
+// Launch Readiness P0 #1 — before anything else can throw. No-op without
+// EXPO_PUBLIC_SENTRY_DSN or in __DEV__ (see lib/sentry.ts).
+initSentry();
 
 // Bug #7 fix — calibrate device clock vs. server clock once at startup
 // so all game timers compute elapsed time against the same reference.
@@ -81,6 +87,9 @@ class ErrorBoundary extends Component<{ children: ReactNode }, { error: Error | 
 
   componentDidCatch(error: Error, info: { componentStack: string }) {
     console.error("Startup error:", error, info.componentStack);
+    // This boundary swallows the error before Sentry's global handler would
+    // see it — report it explicitly. The fallback UI below is unchanged.
+    Sentry.captureException(error, { contexts: { react: { componentStack: info.componentStack } } });
   }
 
   render() {
@@ -153,6 +162,23 @@ function RootLayout() {
     return unsubscribe;
   }, []);
 
+  // Sentry: which route every event happened on (navigation breadcrumbs,
+  // plus a plain "route" tag that's there even when no performance trace
+  // was sampled) and the signed-in user id.
+  useEffect(() => {
+    navigationIntegration.registerNavigationContainer(navigationRef);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  useEffect(() => {
+    Sentry.setTag("route", pathname);
+  }, [pathname]);
+  useEffect(() => {
+    setSentryUser(useAuthStore.getState().user?.id ?? null);
+    return useAuthStore.subscribe((s, prev) => {
+      if (s.user?.id !== prev.user?.id) setSentryUser(s.user?.id ?? null);
+    });
+  }, []);
+
   // Bug #1 fix — warm-start recovery URL cache.
   // When the app is already running and the user taps the password-reset email
   // link, the OS delivers the URL and Expo Router navigates to /reset-password
@@ -213,7 +239,9 @@ function RootLayout() {
         useAuthStore.getState().setUser(data as User | null);
         if (data) {
           await waitForProgressHydration();
-          const prevLevel = useProgressStore.getState().level;
+          // setFromDB itself flags pendingEvolution when this finds a higher
+          // level than the device last knew (level gained between sessions)
+          // — Heute plays the catch-up "Level N!" for it.
           useProgressStore.getState().setFromDB(
             data.xp,
             data.level,
@@ -222,9 +250,6 @@ function RootLayout() {
             data.streak_last ?? null,
             data.win_streak ?? undefined
           );
-          // Player leveled up since this device last synced (typically:
-          // between app sessions) — profile.tsx's Companion reacts to this.
-          if (data.level > prevLevel) useProgressStore.getState().setPendingEvolution(true);
         }
       } catch {
         useAuthStore.getState().setUser(null);
@@ -285,10 +310,24 @@ function RootLayout() {
   // Payload shapes are exactly what the existing producers actually
   // send, not invented:
   //  - supabase/functions/notify-engagement/index.ts (follow/comment/
-  //    reaction/profile_question_answer pushes) sets data as either
-  //    { type: "engagement_follow", follower_id } or
+  //    reaction/profile_question_answer/comment_reaction pushes) sets
+  //    data as either { type: "engagement_follow", follower_id } or
   //    { type: "engagement_comment" | "engagement_reaction"
-  //        | "engagement_profile_question_answer", answer_id }.
+  //        | "engagement_profile_question_answer"
+  //        | "engagement_comment_reaction", answer_id } — the last one
+  //    also carries comment_id, unused here (same /answer/<id> landing
+  //    spot as comment/reaction; there's no in-thread scroll-to-comment
+  //    today for the in-app tap either, see app/notifications.tsx).
+  //    No push is ever sent for the new 'evolution' notification type
+  //    (engagement_notifications_v2.sql) — it's a server-detected event
+  //    with no reactor client positioned to call notify-engagement for
+  //    it; see that feature's report for why.
+  //    Also { type: "engagement_profile_question_published", owner_id }
+  //    (-> owner's profile) and { type: "engagement_answer_removed" |
+  //    "engagement_comment_removed" } with no target (removed content —
+  //    falls through to the default below).
+  //    engagement_profile_question_answer opens the recipient's own
+  //    profile, where their Profile Question lives.
   //  - lib/notifications.ts's standing 19:00 reminder and
   //    app/(tabs)/index.tsx's CliffhangerCard midnight reminder are both
   //    local notifications scheduled with NO `data` field at all — there
@@ -307,15 +346,28 @@ function RootLayout() {
       router.push(`/player/${data.follower_id}`);
       return;
     }
+    // A followed user's new Profile Question — their profile shows it.
+    if (data?.type === "engagement_profile_question_published" && typeof data.owner_id === "string") {
+      router.push(`/player/${data.owner_id}`);
+      return;
+    }
+    // Someone answered MY Profile Question — it lives on my own profile.
+    if (data?.type === "engagement_profile_question_answer") {
+      router.push("/(tabs)/profile");
+      return;
+    }
     if (
       (data?.type === "engagement_comment" ||
         data?.type === "engagement_reaction" ||
-        // Profile Daily Question (profile_daily_question.sql /
-        // supabase/functions/notify-engagement/index.ts) — explicit
-        // addition, not inferred from the presence of answer_id alone.
-        data?.type === "engagement_profile_question_answer") &&
+        // Comment reaction (engagement_notifications_v2.sql) — same
+        // /answer/<id> destination as comment/reaction above.
+        data?.type === "engagement_comment_reaction") &&
       typeof data.answer_id === "string"
     ) {
+      // first_answer_reaction_seen (lib/firstAnswer.ts) — an opened
+      // reaction push on the first answer. No-op for any other answer.
+      const uid = useAuthStore.getState().user?.id;
+      if (uid && data.type === "engagement_reaction") void maybeReportFirstReaction(uid, data.answer_id, 1, "push_opened");
       router.push(`/answer/${data.answer_id}`);
       return;
     }
@@ -376,10 +428,13 @@ function RootLayout() {
   );
 }
 
-export default function RootLayoutWithErrorBoundary() {
+function RootLayoutWithErrorBoundary() {
   return (
     <ErrorBoundary>
       <RootLayout />
     </ErrorBoundary>
   );
 }
+
+// Sentry.wrap: touch breadcrumbs + the root profiler around the whole app.
+export default Sentry.wrap(RootLayoutWithErrorBoundary);

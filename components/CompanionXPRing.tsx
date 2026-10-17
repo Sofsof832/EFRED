@@ -17,13 +17,17 @@ interface CompanionXPRingProps {
   companion: CompanionDef | null;
   stage: CompanionStage;
   level: number;
+  // Short "Level" prefix for the badge under the ring (e.g. "Lv") — the
+  // ring and badge measure PLAYER LEVEL, not companion growth, and a bare
+  // number under a companion portrait read like a companion stat.
+  levelPrefix: string;
   progress: number; // 0-1, fraction of the way to the next level
   size?: number;
 }
 
 const STROKE_WIDTH = 4;
 
-export function CompanionXPRing({ companion, stage, level, progress, size = 76 }: CompanionXPRingProps) {
+export function CompanionXPRing({ companion, stage, level, levelPrefix, progress, size = 76 }: CompanionXPRingProps) {
   const radius = (size - STROKE_WIDTH) / 2;
   const circumference = 2 * Math.PI * radius;
   const clamped = Math.max(0, Math.min(1, progress));
@@ -74,7 +78,7 @@ export function CompanionXPRing({ companion, stage, level, progress, size = 76 }
       </View>
       <View style={styles.levelBadgeWrap} pointerEvents="none">
         <View style={[styles.levelBadge, { borderColor: accent }]}>
-          <Text style={styles.levelBadgeTxt}>{level}</Text>
+          <Text style={styles.levelBadgeTxt}>{levelPrefix} {level}</Text>
         </View>
       </View>
     </View>

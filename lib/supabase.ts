@@ -2,9 +2,40 @@
 // Single source of truth for all Supabase interactions
 
 import AsyncStorage from "@react-native-async-storage/async-storage";
-import { createClient, type SupabaseClient } from "@supabase/supabase-js";
+import { createClient, type SupabaseClient, type RealtimeChannel } from "@supabase/supabase-js";
 import { decode } from "base64-arraybuffer";
 import type { Database, Enums } from "./database.types";
+import type { StyleKey } from "../constants/design";
+import { reportError } from "./sentry";
+import { isExpectedSafetyRejection } from "./ugcErrors";
+import { trackRoomChannel, breadcrumb, captureRealtimeProblem, type RoomResyncReason } from "./roomResync";
+import { shouldApplyRoomSnapshot } from "./roomGuards";
+import { DAILY_RESULTS_WINDOW, mergeOwnIntoWindow } from "./dailyResults";
+import { isMissingDailyDateColumnError } from "./dailyAnswerGuard";
+import { useRoomStore } from "../store";
+
+// Room resync (subscribeToRoom): does the freshly read row differ from the
+// room in the store? Column by column over the fresh row, since the store's
+// copy can come from a realtime payload or a room-actions response with a
+// different key order.
+function roomDiffers(fresh: Record<string, unknown>, current: Record<string, unknown> | null): boolean {
+  if (!current) return true;
+  return Object.keys(fresh).some((key) => JSON.stringify(fresh[key]) !== JSON.stringify(current[key]));
+}
+
+// Party create/join failures (Launch Readiness P0 #1) — the callers catch
+// and alert, so these never reach Sentry's global handler on their own.
+// Only failures that point at us rather than the player: network errors,
+// 5xx, and 429 (rate limit hit). A wrong/expired code (4xx) is not
+// reported. Message stays constant per action+status so Sentry groups a
+// spike into one issue; the response body goes into `extra`.
+function reportRoomActionFailure(action: string, status: number | "network", detail: unknown): void {
+  if (status !== "network" && status !== 429 && status < 500) return;
+  // A suspended account trying to create/join a room is an expected
+  // rejection (user_suspension_extend.sql), shown to the user — not a bug.
+  if (isExpectedSafetyRejection(detail)) return;
+  reportError(new Error(`room-actions ${action} failed (${status})`), { action, status, detail });
+}
 
 const SUPABASE_URL = process.env.EXPO_PUBLIC_SUPABASE_URL!;
 const SUPABASE_ANON_KEY = process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY!;
@@ -44,11 +75,19 @@ export const supabase = client as SupabaseClient<Database>;
 // ── AUTH ──────────────────────────────────────────────────────
 
 export const auth = {
-  signUp: async (email: string, password: string, username: string) => {
+  // termsVersion: the Terms/Privacy version the user explicitly accepted
+  // (signup checkbox). Recorded with the acceptance time in the auth
+  // user's metadata — auth.users.created_at is the server-side timestamp
+  // of that same signup.
+  signUp: async (email: string, password: string, username: string, termsVersion?: string) => {
     const { data, error } = await supabase.auth.signUp({
       email,
       password,
-      options: { data: { username } },
+      options: {
+        data: termsVersion
+          ? { username, terms_version: termsVersion, terms_accepted_at: new Date().toISOString() }
+          : { username },
+      },
     });
     if (error) throw error;
 
@@ -262,6 +301,35 @@ export const users = {
     }
   },
 
+  // Lifts a block (player profile's "Unblock") — blocked_users_delete_own
+  // only ever matches the caller's own rows.
+  unblock: async (userId: string): Promise<void> => {
+    const { data: { session } } = await supabase.auth.getSession();
+    const me = session?.user?.id;
+    if (!me) throw new Error("Must be signed in to unblock");
+    const { error } = await supabase
+      .from("blocked_users")
+      .delete()
+      .eq("blocker_user_id", me)
+      .eq("blocked_user_id", userId);
+    if (error) throw error;
+  },
+
+  // Has the signed-in caller blocked this user? (RLS only exposes the
+  // caller's own block rows — whether someone blocked YOU stays private.)
+  isBlocked: async (userId: string): Promise<boolean> => {
+    const { data: { session } } = await supabase.auth.getSession();
+    const me = session?.user?.id;
+    if (!me) return false;
+    const { count, error } = await supabase
+      .from("blocked_users")
+      .select("blocked_user_id", { count: "exact", head: true })
+      .eq("blocker_user_id", me)
+      .eq("blocked_user_id", userId);
+    if (error) return false;
+    return (count ?? 0) > 0;
+  },
+
   // Every user id the signed-in caller has blocked — empty set for guests.
   // Used client-side to filter blocked users' content out of
   // answers.getForQuestion/getRecent below, which are plain PostgREST
@@ -343,6 +411,9 @@ export const questions = {
     // Row type), so a direct `as` here sees zero structural overlap.
     return (data ?? []) as unknown as {
       id: string; text_de: string; text_ar: string; text_en: string | null; daily_slot: number;
+      // The publication day (= today here) — keys "already answered" and the
+      // one-answer-per-publication rule (lib/dailyAnswerGuard.ts).
+      daily_date: string;
       submitted_by_user_id: string | null; show_author: boolean;
       submitter: { username: string } | null;
       question_type: string;
@@ -488,11 +559,15 @@ export const profileQuestions = {
   // too long, or disallowed language (see the RPC's own checks) — callers
   // should surface error.message directly, it's already user-facing.
   publish: async (text: string, language: Enums<"language_code">): Promise<void> => {
-    const { error } = await (supabase as any).rpc("publish_profile_question", {
+    const { data, error } = await (supabase as any).rpc("publish_profile_question", {
       p_text: text,
       p_language: language,
     });
     if (error) throw error;
+    // Push to followers — the in-app rows come from the
+    // on_profile_question_published_notify trigger
+    // (profile_question_published_notify.sql). Fire-and-forget, never throws.
+    if (data?.id) void engagement.notifyProfileQuestionPublished(data.id);
   },
   // Throws on: not found, self-answer, question closed, already
   // answered, empty/too-long text, or disallowed language.
@@ -549,36 +624,42 @@ export const answers = {
     language: Enums<"language_code">;
     room_id?: string;
     guest_name?: string;
+    // Publication day of a daily answer (Heute: the question's daily_date,
+    // Weekly Archive: the archived day). The server validates it
+    // (daily_answer_publication.sql) and derives it when absent; party
+    // answers never send it.
+    daily_date?: string | null;
   }) => {
     const { data: { user } } = await supabase.auth.getUser();
 
-    const { data: answer, error } = await supabase
+    const { daily_date, ...rest } = params;
+    const row = {
+      ...rest,
+      user_id: user?.id ?? null,
+      guest_name: user ? null : params.guest_name ?? null,
+      moderated: false,
+    };
+    // `as any` — answers.daily_date isn't in the generated types yet.
+    const insert = (withDate: boolean) => (supabase as any)
       .from("answers")
-      .insert({
-        ...params,
-        user_id: user?.id ?? null,
-        guest_name: user ? null : params.guest_name ?? null,
-        moderated: false,
-      })
+      .insert(withDate && daily_date ? { ...row, daily_date } : row)
       .select()
       .single();
+    let { data: answer, error } = await insert(true);
+    // App released before the migration (or rolled back with the column
+    // dropped): save without the publication day rather than failing.
+    if (error && daily_date && isMissingDailyDateColumnError(error)) {
+      ({ data: answer, error } = await insert(false));
+    }
 
+    // Moderation happens server-side BEFORE this insert succeeds — the
+    // answer_content_filter.sql trigger (shared banned-words filter) raises
+    // "Answer contains disallowed language" and nothing is stored; callers
+    // map that via lib/ugcErrors.ts. The old fire-and-forget call to the
+    // moderate-answer edge function was removed: that function was never
+    // deployed, and deploying it would have sent every answer to a third
+    // party (Anthropic) without a privacy-policy basis.
     if (error) throw error;
-
-    // Trigger moderation (non-blocking)
-    fetch(`${SUPABASE_URL}/functions/v1/moderate-answer`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
-      },
-      body: JSON.stringify({
-        answer_id: answer.id,
-        text: params.text,
-        tier: "standard",
-        language: params.language,
-      }),
-    }).catch(() => {});
 
     return answer;
   },
@@ -625,6 +706,98 @@ export const answers = {
   // winner/near-miss/world-mood ranking (app/(tabs)/index.tsx) once voting
   // was removed; Party, which also calls this function, just ignores the
   // extra field.
+  // Pre-check against the same banned-words filter the answers trigger
+  // enforces (answer_content_filter.sql). For flows that commit local state
+  // before their insert (Heute). Fails OPEN on a network/RPC error — the
+  // server-side trigger still rejects disallowed text either way.
+  isTextAllowed: async (text: string): Promise<boolean> => {
+    try {
+      const { data, error } = await (supabase as any).rpc("is_answer_text_allowed", { p_text: text });
+      if (error) return true;
+      return data !== false;
+    } catch {
+      return true;
+    }
+  },
+
+  // Does the signed-in user already have an answer for this question in this
+  // room? Party's timeout fallback asks this before sending "(no answer)",
+  // so a timer that fires after the player's own (or a lost-response)
+  // submit never writes a second answer. Uses the cached session (no auth
+  // network round trip). Guests (no session) -> false: only the client-side
+  // one-submit-per-question guard applies to them.
+  hasOwnRoomAnswer: async (question_id: string, room_id: string): Promise<boolean> => {
+    const { data: { session } } = await supabase.auth.getSession();
+    const userId = session?.user?.id;
+    if (!userId) return false;
+    const { count, error } = await supabase
+      .from("answers")
+      .select("id", { count: "exact", head: true })
+      .eq("question_id", question_id)
+      .eq("room_id", room_id)
+      .eq("user_id", userId);
+    if (error) throw error;
+    return (count ?? 0) > 0;
+  },
+
+  // Heute's results for one daily question (Block 2A) — replaces
+  // getForQuestion(qid, undefined, 10) on that screen only. getForQuestion
+  // stays as it was for its other callers (Party/Couple/Whosaidit need
+  // their room's answers by vote_count; ProfileQuestionSection needs
+  // is_profile_question rows; app/question/[id].tsx is untouched).
+  //  - room_id IS NULL: no Party/Couple/Whosaidit room answers (RLS would
+  //    otherwise let a participant's own rooms' answers leak in whenever a
+  //    room happened to use today's question).
+  //  - is_profile_question = false: no Profile Daily Question answers.
+  //  - created_at DESC, id DESC: vote_count is always 0 for daily answers
+  //    since voting was removed, so the old ORDER BY was effectively none
+  //    and the 10 rows returned were arbitrary. id is the unique tie-breaker.
+  // Ranking by reactions happens client-side over this window — see
+  // lib/dailyResults.ts.
+  // daily_date: the publication shown — a question published again on a
+  // later day must not mix its two days' answers. null/absent, or the
+  // column not existing yet, falls back to all daily answers to the question.
+  getDailyResults: async (question_id: string, daily_date?: string | null, limit: number = DAILY_RESULTS_WINDOW) => {
+    // `(supabase as any)` — is_profile_question isn't in the generated
+    // Database type yet; same pattern as getOwnHistory below.
+    let useDate = !!daily_date;
+    const base = () => {
+      const q = baseAll();
+      return useDate ? q.eq("daily_date", daily_date) : q;
+    };
+    const baseAll = () => (supabase as any)
+      .from("answers")
+      .select(`
+        *,
+        users:user_id (username, avatar_url, level),
+        reactions(count)
+      `)
+      .eq("question_id", question_id)
+      .is("room_id", null)
+      .eq("is_profile_question", false)
+      .eq("is_flagged", false);
+    // The signed-in player's own answer, fetched alongside: an early
+    // answerer on a busy question is older than the newest-N window and
+    // would otherwise vanish from their own results on re-entry (no own
+    // card, no payoff card, no winner-card reaction_seen). Session is read
+    // locally (getSession), no extra auth round trip.
+    const { data: { session } } = await supabase.auth.getSession();
+    const ownUserId = session?.user?.id ?? null;
+    const fetchBoth = () => Promise.all([
+      base().order("created_at", { ascending: false }).order("id", { ascending: false }).limit(limit),
+      ownUserId ? base().eq("user_id", ownUserId).order("created_at", { ascending: false }).limit(1) : Promise.resolve({ data: [], error: null }),
+    ]);
+    let [windowRes, ownRes] = await fetchBoth();
+    if (windowRes.error && useDate && isMissingDailyDateColumnError(windowRes.error)) {
+      useDate = false;
+      [windowRes, ownRes] = await fetchBoth();
+    }
+    if (windowRes.error) throw windowRes.error;
+    const merged = mergeOwnIntoWindow(windowRes.data ?? [], ownRes.error ? null : ownRes.data?.[0]);
+    const blockedIds = await users.getBlockedIds();
+    return blockedIds.size === 0 ? merged : merged.filter((a: any) => !a.user_id || !blockedIds.has(a.user_id));
+  },
+
   getForQuestion: async (question_id: string, room_id?: string, limit?: number) => {
     let query = supabase
       .from("answers")
@@ -669,13 +842,41 @@ export const answers = {
     if (error) throw error;
     return data;
   },
+  // The signed-in account's answer to ONE publication of this daily
+  // question, if any — same scope as the one-answer-per-publication index
+  // (supabase/sql/daily_answer_publication.sql): not a room/party answer,
+  // not a profile-question answer, this daily_date only (a later
+  // re-publication is a new question to answer). Used by Heute before
+  // restoring a guest draft and right before saving (lib/dailyAnswerGuard
+  // .ts). Unlike getOwnForQuestion above, safe when the same question was
+  // also played in a Party room.
+  getOwnDailyAnswer: async (question_id: string, user_id: string, daily_date: string): Promise<{ id: string; text: string; style: string | null } | null> => {
+    // `(supabase as any)` — is_profile_question / daily_date aren't in the
+    // generated types yet (same cast as getDailyResults). Throws if the
+    // column doesn't exist yet — callers treat that as "unknown".
+    const { data, error } = await (supabase as any)
+      .from("answers")
+      .select("id, text, style")
+      .eq("question_id", question_id)
+      .eq("user_id", user_id)
+      .is("room_id", null)
+      .eq("is_profile_question", false)
+      .eq("daily_date", daily_date)
+      .limit(1)
+      .maybeSingle();
+    if (error) throw error;
+    return (data as { id: string; text: string; style: string | null } | null) ?? null;
+  },
+
 
   // 5 most recent answers for the daily question, excluding the answer the
   // player just submitted (by id, not user — works for guests too). Joins
   // the submitter's public username/avatar so results can reveal who
   // answered once voting is over (see app/player/[id].tsx).
-  getRecent: async (question_id: string, excludeAnswerId?: string, limit = 5) => {
-    let query = supabase
+  getRecent: async (question_id: string, excludeAnswerId?: string, limit = 5, daily_date?: string | null) => {
+    // `(supabase as any)` — see getDailyResults (is_profile_question).
+    const build = (withDate: boolean) => {
+    let query = (supabase as any)
       .from("answers")
       .select(`
         *,
@@ -683,13 +884,24 @@ export const answers = {
         reactions(count)
       `)
       .eq("question_id", question_id)
+      // Only caller is Heute's right-after-submit refresh (app/(tabs)/
+      // index.tsx) — same daily-only scope and stable order as
+      // getDailyResults above (Block 2A).
+      .is("room_id", null)
+      .eq("is_profile_question", false)
       .eq("is_flagged", false)
       .order("created_at", { ascending: false })
+      .order("id", { ascending: false })
       .limit(limit);
 
     if (excludeAnswerId) query = query.neq("id", excludeAnswerId);
+    // Same publication only (see getDailyResults).
+    if (withDate && daily_date) query = query.eq("daily_date", daily_date);
+    return query;
+    };
 
-    const { data, error } = await query;
+    let { data, error } = await build(true);
+    if (error && daily_date && isMissingDailyDateColumnError(error)) ({ data, error } = await build(false));
     if (error) throw error;
     // See the matching comment in getForQuestion above — client-side, not
     // a query filter, so guest (null user_id) answers are never dropped.
@@ -745,7 +957,15 @@ export const answers = {
   // room_id is null excludes Party/Couple room answers — see
   // getPublicForUser's comment above for why that's equivalent to
   // "answered via the Heute screen" in this schema.
-  getOwnHistory: async (limit = 20) => {
+  // `offset` added for app/my-answers.tsx's paginated full-history screen
+  // (UX pass, 2026-09-23 — Profile itself now only shows a compact summary
+  // card + a one-answer preview, see that screen and profile.tsx's own
+  // history section). Backward compatible: every existing caller passes
+  // just `limit`, offset defaults to 0, `.range(0, limit-1)` returns
+  // exactly what `.limit(limit)` used to. Not a new backend structure —
+  // same table, same columns, just PostgREST's own paging over a `range`
+  // instead of a flat `limit`.
+  getOwnHistory: async (limit = 20, offset = 0) => {
     const { data: { user } } = await supabase.auth.getUser();
     if (!user) return [];
     // `(supabase as any)` — see getPublicForUser's matching comment above.
@@ -761,9 +981,51 @@ export const answers = {
       // getPublicForUser's matching comment above.
       .eq("is_profile_question", false)
       .order("created_at", { ascending: false })
-      .limit(limit);
+      .range(offset, offset + limit - 1);
     if (error) throw error;
     return data;
+  },
+
+  // Total count behind profile.tsx's compact "N Antworten" summary card —
+  // same count-only header-request pattern already used elsewhere in this
+  // file (e.g. admin's questions count), not a new RPC/table. Same
+  // filters as getOwnHistory above (room_id null, not a profile question)
+  // so the number matches exactly what paging through getOwnHistory would
+  // eventually return.
+  getOwnHistoryCount: async (): Promise<number> => {
+    const { data: { user } } = await supabase.auth.getUser();
+    if (!user) return 0;
+    const { count, error } = await (supabase as any)
+      .from("answers")
+      .select("id", { count: "exact", head: true })
+      .eq("user_id", user.id)
+      .is("room_id", null)
+      .eq("is_profile_question", false);
+    if (error) throw error;
+    return count ?? 0;
+  },
+
+  // Id of the signed-in user's EARLIEST non-room answer (same filters as
+  // getOwnHistoryCount: room_id null — Heute and WeeklyArchive catch-up —
+  // and not a profile question). lib/firstAnswer.ts compares it with a
+  // just-persisted answer id: equal means that answer is the account's
+  // first. Unlike "count === 1" this stays correct when two answers are
+  // persisted before the check runs, and it never depends on device-local
+  // history. Read-only, existing table/columns/RLS — no SQL change.
+  getOwnEarliestAnswerId: async (): Promise<string | null> => {
+    const { data: { user } } = await supabase.auth.getUser();
+    if (!user) return null;
+    const { data, error } = await (supabase as any)
+      .from("answers")
+      .select("id")
+      .eq("user_id", user.id)
+      .is("room_id", null)
+      .eq("is_profile_question", false)
+      .order("created_at", { ascending: true })
+      .order("id", { ascending: true })
+      .limit(1);
+    if (error) throw error;
+    return (data?.[0]?.id as string | undefined) ?? null;
   },
 
   // Style breakdown for the style-identity percentage bar on a user's
@@ -864,12 +1126,14 @@ export const rooms = {
       });
     } catch (networkError) {
       console.error("[rooms.create] network error calling room-actions:", networkError);
+      reportRoomActionFailure("create_room", "network", String(networkError));
       throw networkError;
     }
 
     if (!res.ok) {
       const body = await res.text();
       console.error("[rooms.create] room-actions returned", res.status, body);
+      reportRoomActionFailure("create_room", res.status, body);
       throw new Error(`room-actions ${res.status}: ${body}`);
     }
     return (await res.json()).room;
@@ -904,6 +1168,7 @@ export const rooms = {
       });
     } catch (networkError) {
       console.error("[rooms.join] network error calling room-actions:", networkError);
+      reportRoomActionFailure("join_room", "network", String(networkError));
       throw networkError;
     }
 
@@ -917,6 +1182,7 @@ export const rooms = {
       } catch {
         // Body wasn't JSON (e.g. plain-text "Unauthorized") — use it as-is.
       }
+      reportRoomActionFailure("join_room", res.status, message);
       throw new Error(`room-actions ${res.status}: ${message}`);
     }
     return JSON.parse(bodyText).room;
@@ -989,45 +1255,219 @@ export const rooms = {
       onCoupleAgreementUpdate?: (payload: any) => void;
     }
   ) => {
-    return supabase
-      .channel(`room:${room_id}`)
-      .on("postgres_changes", {
-        event: "*",
-        schema: "public",
-        table: "couple_agreements",
-        filter: `room_id=eq.${room_id}`,
-      }, callbacks.onCoupleAgreementUpdate ?? (() => {}))
-      .on("postgres_changes", {
-        event: "INSERT",
-        schema: "public",
-        table: "room_participants",
-        filter: `room_id=eq.${room_id}`,
-      }, callbacks.onParticipantJoin ?? (() => {}))
-      .on("postgres_changes", {
-        event: "UPDATE",
-        schema: "public",
-        table: "room_participants",
-        filter: `room_id=eq.${room_id}`,
-      }, callbacks.onParticipantUpdate ?? (() => {}))
-      .on("postgres_changes", {
-        event: "INSERT",
-        schema: "public",
-        table: "answers",
-        filter: `room_id=eq.${room_id}`,
-      }, callbacks.onAnswerNew ?? (() => {}))
-      .on("postgres_changes", {
-        event: "UPDATE",
-        schema: "public",
-        table: "answers",
-        filter: `room_id=eq.${room_id}`,
-      }, callbacks.onVoteUpdate ?? (() => {}))
-      .on("postgres_changes", {
-        event: "UPDATE",
-        schema: "public",
-        table: "rooms",
-        filter: `id=eq.${room_id}`,
-      }, callbacks.onRoomUpdate ?? (() => {}))
-      .subscribe();
+    // ── Reconnect / background recovery (Launch Readiness P0 #3) ──
+    // lib/roomResync.ts decides WHEN (first SUBSCRIBED, rejoin after a
+    // drop, app back in the foreground); this decides WHAT: re-read the
+    // server's current room and push it through the very same callbacks
+    // the realtime events use, so every mode screen reacts exactly as if
+    // it had received the events it missed — no per-mode code. Read-only:
+    // a resync never writes anything, so it can't damage a room whose
+    // host is away.
+    // ── Shared-store gate ──
+    // Every game-mode screen writes into the same useRoomStore. A channel
+    // whose room is no longer the store's room (the player moved on to
+    // another room/mode without leaving this one) must never write into the
+    // store again — e.g. its rooms UPDATE overwriting the active game's room.
+    const gated = (cb?: (payload: any) => void) => (payload: any) => {
+      if (useRoomStore.getState().room?.id !== room_id) return;
+      cb?.(payload);
+    };
+    // The store's previous channel belongs to the room the player is moving
+    // away from (screens set the new room before subscribing) — close it so
+    // it doesn't keep a realtime connection/slot. A channel for THIS room's
+    // topic is left alone (closing it would race the new one on the socket).
+    const previousChannel = useRoomStore.getState().channel;
+    if (previousChannel && previousChannel.topic !== `realtime:room:${room_id}`) {
+      void previousChannel.unsubscribe();
+    }
+
+    let resyncing = false;
+    let resyncAgain = false;
+    // Count of realtime `rooms` UPDATEs delivered to the screen — lets a
+    // resync tell whether its REST snapshot was overtaken while in flight.
+    let realtimeRoomSeq = 0;
+    const resyncRoom = async (reason: RoomResyncReason): Promise<void> => {
+      if (tracker.isLeaving() || useRoomStore.getState().room?.id !== room_id) return;
+      if (resyncing) { resyncAgain = true; return; }
+      resyncing = true;
+      breadcrumb("resync", { reason });
+      // Realtime room updates delivered before this point are already in
+      // the store; any that land while the fetch below is in flight are
+      // NEWER than its snapshot.
+      const realtimeSeqAtStart = realtimeRoomSeq;
+      try {
+        // Refreshes an access token that expired while the app sat in the
+        // background (timers were frozen) before anything reads with it.
+        await supabase.auth.getSession();
+        const { data: fresh, error } = await supabase.from("rooms").select("*").eq("id", room_id).maybeSingle();
+        if (error) throw error;
+        const current = useRoomStore.getState().room;
+        // Left the room meanwhile, or no row (RLS/deleted) — never replace
+        // the local room with nothing.
+        if (tracker.isLeaving() || !fresh || current?.id !== room_id) return;
+        // Never roll the room back (e.g. round 4 -> 3): a snapshot older
+        // than a realtime update that arrived meanwhile, or behind the
+        // store's round, is discarded — the store already has newer state.
+        const snapshotIsCurrent = shouldApplyRoomSnapshot({
+          realtimeSeqAtStart,
+          realtimeSeqNow: realtimeRoomSeq,
+          snapshotRound: (fresh as { round_number?: number }).round_number,
+          storeRound: current?.round_number,
+        });
+        if (!snapshotIsCurrent) breadcrumb("resync snapshot discarded (stale)", { reason });
+        // Room first: refetchAnswers reads room.question_id from the store.
+        // Only when something actually differs — the screens' effects key
+        // on phase/round/question fields, so an identical room is a no-op.
+        if (snapshotIsCurrent && roomDiffers(fresh as Record<string, unknown>, current as unknown as Record<string, unknown>)) {
+          callbacks.onRoomUpdate?.({ eventType: "RESYNC", new: fresh });
+        }
+        // Participants, answers/votes, couple agreements: each screen's
+        // existing idempotent refetchers (the same ones every realtime
+        // event already triggers), each called once.
+        const refetchers = new Set(
+          [callbacks.onParticipantJoin, callbacks.onParticipantUpdate, callbacks.onAnswerNew, callbacks.onVoteUpdate, callbacks.onCoupleAgreementUpdate]
+            .filter((cb): cb is (payload: any) => void => !!cb)
+        );
+        refetchers.forEach((cb) => cb({ eventType: "RESYNC" }));
+      } catch (err: any) {
+        // Offline is expected here (the next SUBSCRIBED retries) — only
+        // anything else is worth an event.
+        const message = String(err?.message ?? err);
+        if (/network request failed|failed to fetch|network/i.test(message)) {
+          breadcrumb("resync failed (network)", { reason }, "warning");
+        } else {
+          captureRealtimeProblem("Party room resync failed", { reason, code: err?.code ?? null });
+        }
+      } finally {
+        resyncing = false;
+        if (resyncAgain) {
+          resyncAgain = false;
+          void resyncRoom(reason);
+        }
+      }
+    };
+    // ── Channel generations ──
+    // A channel that CLOSED unexpectedly never rejoins, so lib/roomResync.ts
+    // has it replaced (limited retries with backoff). `current` is always the
+    // live generation; the store's `channel` is kept pointing at it.
+    let current: RealtimeChannel | null = null;
+    // Each generation's original unsubscribe — closes a stale generation
+    // without that counting as leaving the room.
+    const rawUnsubscribe = new WeakMap<RealtimeChannel, (timeout?: number) => Promise<unknown>>();
+
+    const stillInRoom = () => !tracker.isLeaving() && useRoomStore.getState().room?.id === room_id;
+    const rebuild = async (): Promise<boolean> => {
+      if (!stillInRoom()) return true; // nothing to do — not a failed attempt
+      const old = current;
+      // Detach first: statuses from anything closed below must not reach
+      // the tracker (its CLOSED would schedule yet another rebuild).
+      current = null;
+      // supabase.channel() returns an existing channel with the same topic
+      // instead of creating one, and the socket drops channels by TOPIC on
+      // close — so the old generation must be fully off the socket before
+      // the new one exists, or the new listeners would pile onto the old
+      // object / the old one's late close would remove the new one.
+      // Normally the closed channel is already gone; this is the guard.
+      const topic = `realtime:room:${room_id}`;
+      const stale = supabase.getChannels().filter((c) => c.topic === topic);
+      await Promise.all(stale.map((c) => {
+        const raw = rawUnsubscribe.get(c);
+        return (raw ? raw() : supabase.removeChannel(c)).catch(() => null);
+      }));
+      // A close that came from an expired token would fail the join again —
+      // refresh it first (no-op when still valid).
+      await supabase.auth.getSession().catch(() => null);
+      // Left the room while waiting: current is null, so the leave had
+      // nothing to close — building now would resurrect a channel.
+      if (!stillInRoom()) return true;
+      if (supabase.getChannels().some((c) => c.topic === topic)) {
+        // current stays null: the closing generation's statuses stay
+        // detached; the tracker backs off and tries again.
+        breadcrumb("rebuild deferred (old channel still on socket)", {}, "warning");
+        return false;
+      }
+      const next = buildChannel();
+      current = next;
+      const store = useRoomStore.getState();
+      if (!store.channel || store.channel === old) store.setChannel(next);
+      breadcrumb("channel rebuilt");
+      return true;
+    };
+
+    const tracker = trackRoomChannel({
+      resync: (reason) => { void resyncRoom(reason); },
+      isSocketConnected: () => supabase.realtime.isConnected(),
+      rebuild,
+    });
+
+    const buildChannel = (): RealtimeChannel => {
+      const channel: RealtimeChannel = supabase
+        .channel(`room:${room_id}`)
+        .on("postgres_changes", {
+          event: "*",
+          schema: "public",
+          table: "couple_agreements",
+          filter: `room_id=eq.${room_id}`,
+        }, gated(callbacks.onCoupleAgreementUpdate))
+        .on("postgres_changes", {
+          event: "INSERT",
+          schema: "public",
+          table: "room_participants",
+          filter: `room_id=eq.${room_id}`,
+        }, gated(callbacks.onParticipantJoin))
+        .on("postgres_changes", {
+          event: "UPDATE",
+          schema: "public",
+          table: "room_participants",
+          filter: `room_id=eq.${room_id}`,
+        }, gated(callbacks.onParticipantUpdate))
+        .on("postgres_changes", {
+          event: "INSERT",
+          schema: "public",
+          table: "answers",
+          filter: `room_id=eq.${room_id}`,
+        }, gated(callbacks.onAnswerNew))
+        .on("postgres_changes", {
+          event: "UPDATE",
+          schema: "public",
+          table: "answers",
+          filter: `room_id=eq.${room_id}`,
+        }, gated(callbacks.onVoteUpdate))
+        .on("postgres_changes", {
+          event: "UPDATE",
+          schema: "public",
+          table: "rooms",
+          filter: `id=eq.${room_id}`,
+        }, gated((payload: any) => {
+          realtimeRoomSeq += 1;
+          callbacks.onRoomUpdate?.(payload);
+        }));
+      channel.subscribe((status, err) => {
+        // A replaced generation's late statuses must not drive the tracker.
+        if (channel !== current) return;
+        tracker.onStatus(status, err);
+      });
+
+      // Every screen leaves via channel.unsubscribe() (directly or through
+      // useRoomStore.leaveRoom) — mark that first, so the CLOSED it causes
+      // isn't mistaken for a dead channel: resyncs and rebuilds stop for
+      // good. Works through ANY generation's handle (a screen could still
+      // hold an older one): the live generation is closed along with it, so
+      // a rebuild can never leave a channel running after a leave.
+      const unsubscribe = channel.unsubscribe.bind(channel);
+      rawUnsubscribe.set(channel, unsubscribe);
+      channel.unsubscribe = ((...args: Parameters<typeof unsubscribe>) => {
+        tracker.markLeaving();
+        const live = current;
+        if (live && live !== channel) void rawUnsubscribe.get(live)?.();
+        return unsubscribe(...args);
+      }) as typeof channel.unsubscribe;
+
+      return channel;
+    };
+
+    current = buildChannel();
+    return current;
   },
 
   // Host-only: ends voting for the current round — picks the winner,
@@ -2305,6 +2745,48 @@ export const admin = {
     if (error) throw error;
   },
 
+  // ── Suspension management (admin UI, supabase/sql/user_suspension*.sql) ──
+  // All three RPCs check is_admin() server-side; anon can't execute them.
+  listSuspensions: async (): Promise<{ user_id: string; username: string; reason: string | null; created_at: string }[]> => {
+    const { data, error } = await (supabase as any).rpc("admin_list_suspensions");
+    if (error) throw error;
+    return data ?? [];
+  },
+  suspendUser: async (userId: string, reason?: string): Promise<void> => {
+    const { error } = await (supabase as any).rpc("admin_suspend_user", { p_user_id: userId, p_reason: reason ?? null });
+    if (error) throw error;
+  },
+  unsuspendUser: async (userId: string): Promise<void> => {
+    const { error } = await (supabase as any).rpc("admin_unsuspend_user", { p_user_id: userId });
+    if (error) throw error;
+  },
+  // Username lookup for the suspend panel (public.users is publicly
+  // readable — same data any profile screen shows).
+  searchUsers: async (query: string): Promise<{ id: string; username: string; display_name: string | null }[]> => {
+    const q = query.trim().replace(/[%_,()]/g, "");
+    if (q.length < 2) return [];
+    const { data, error } = await supabase
+      .from("users")
+      .select("id, username, display_name")
+      .ilike("username", `%${q}%`)
+      .order("username")
+      .limit(10);
+    if (error) throw error;
+    return (data ?? []) as { id: string; username: string; display_name: string | null }[];
+  },
+
+  // Admin-only — suspends the author of a reported answer
+  // (supabase/sql/user_suspension.sql). false = no account author (guest
+  // answer or already deleted account).
+  suspendReportAuthor: async (reportId: string, reason?: string): Promise<boolean> => {
+    const { data, error } = await (supabase as any).rpc("admin_suspend_report_author", {
+      p_report_id: reportId,
+      p_reason: reason ?? null,
+    });
+    if (error) throw error;
+    return data === true;
+  },
+
   // Admin-only — see get_pending_reports in supabase/sql/reports.sql.
   getPendingReports: async (): Promise<PendingReport[]> => {
     const { data, error } = await supabase.rpc("get_pending_reports");
@@ -2315,8 +2797,15 @@ export const admin = {
   // action: 'dismiss' (Verwerfen — no change to the answer) or 'remove'
   // (Entfernen — sets the answer's is_flagged=true, hiding it everywhere).
   reviewReport: async (reportId: string, action: "dismiss" | "remove"): Promise<void> => {
-    const { error } = await supabase.rpc("admin_review_report", { report_id: reportId, action });
+    const { data, error } = await supabase.rpc("admin_review_report", { report_id: reportId, action });
     if (error) throw error;
+    // true only when this "Entfernen" created the owner's 'answer_removed'
+    // notification (content_removed_notifications.sql) — push it too.
+    // Best-effort: a failed lookup never fails the moderation action.
+    if ((data as unknown) === true) {
+      const { data: report } = await supabase.from("reports").select("answer_id").eq("id", reportId).maybeSingle();
+      if (report?.answer_id) void engagement.notify(report.answer_id, "answer_removed");
+    }
   },
 
   // "📊 Übersicht" stat grid — see get_admin_stats in
@@ -2496,7 +2985,7 @@ export const pushRegistrationLog = {
 // would start failing/blocking the comment/reaction/follow itself over a
 // push hiccup.
 export const engagement = {
-  notify: async (answerId: string, type: "comment" | "reaction" | "profile_question_answer"): Promise<void> => {
+  notify: async (answerId: string, type: "comment" | "reaction" | "profile_question_answer" | "answer_removed"): Promise<void> => {
     try {
       const session = await supabase.auth.getSession();
       const token = session.data.session?.access_token;
@@ -2516,6 +3005,33 @@ export const engagement = {
       });
     } catch (err) {
       console.error("[engagement.notify] failed (non-fatal):", err);
+    }
+  },
+
+  // Same shape as notify() above, for a reaction on a COMMENT (not an
+  // answer) — components/CommentReactionBar.tsx calls this right after a
+  // fresh comment_reactions.toggle() add succeeds, mirroring how
+  // ReactionBar calls notify(answerId, "reaction"). Posts comment_id
+  // instead of answer_id — the edge function resolves the comment's
+  // parent answer itself (see notify-engagement/index.ts's
+  // "comment_reaction" branch), so no answerId plumbing is needed here.
+  notifyCommentReaction: async (commentId: string): Promise<void> => {
+    try {
+      const session = await supabase.auth.getSession();
+      const token = session.data.session?.access_token;
+      if (!token) return;
+      const url = `${SUPABASE_URL}/functions/v1/notify-engagement`;
+      await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        body: JSON.stringify({
+          comment_id: commentId,
+          user_id: session.data.session?.user?.id ?? null,
+          type: "comment_reaction",
+        }),
+      });
+    } catch (err) {
+      console.error("[engagement.notifyCommentReaction] failed (non-fatal):", err);
     }
   },
 
@@ -2542,6 +3058,40 @@ export const engagement = {
       console.error("[engagement.notifyFollow] failed (non-fatal):", err);
     }
   },
+
+  // Push half of comment_removed / profile_question_published — the in-app
+  // rows are created server-side (content_removed_notifications.sql,
+  // profile_question_published_notify.sql); the edge function pushes to
+  // exactly those rows' recipients. Same never-throw contract as above.
+  notifyCommentRemoved: async (commentId: string): Promise<void> => {
+    try {
+      const session = await supabase.auth.getSession();
+      const token = session.data.session?.access_token;
+      if (!token) return;
+      await fetch(`${SUPABASE_URL}/functions/v1/notify-engagement`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ comment_id: commentId, type: "comment_removed" }),
+      });
+    } catch (err) {
+      console.error("[engagement.notifyCommentRemoved] failed (non-fatal):", err);
+    }
+  },
+
+  notifyProfileQuestionPublished: async (questionId: string): Promise<void> => {
+    try {
+      const session = await supabase.auth.getSession();
+      const token = session.data.session?.access_token;
+      if (!token) return;
+      await fetch(`${SUPABASE_URL}/functions/v1/notify-engagement`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ question_id: questionId, type: "profile_question_published" }),
+      });
+    } catch (err) {
+      console.error("[engagement.notifyProfileQuestionPublished] failed (non-fatal):", err);
+    }
+  },
 };
 
 // ── REACTIONS ────────────────────────────────────────────────
@@ -2566,6 +3116,65 @@ export const reactions = {
     const { data, error } = await supabase.rpc("get_answer_reactions", { p_answer_id: answerId });
     if (error) throw error;
     return (data ?? []) as { emoji: string; count: number; reacted_by_me: boolean }[];
+  },
+};
+
+// ── COMMENT REACTIONS ───────────────────────────────────────────
+// Same fixed 4-emoji set and add/switch/remove shape as `reactions` above
+// (supabase/sql/engagement_notifications_v2.sql's toggle_comment_reaction/
+// get_comment_reactions), targeting a comment instead of an answer.
+// Deliberately a separate table/RPC pair, not a comment_id parameter
+// bolted onto toggle_reaction — see that SQL file's header for why this
+// can never feed get_style_counts/the companion chain.
+// components/CommentReactionBar.tsx is the only UI that calls these.
+export const commentReactions = {
+  // `(supabase as any)` — these two RPCs are new (engagement_notifications_
+  // v2.sql), not yet in the generated database.types.ts RPC union, same
+  // reason as every other new-RPC cast in this file (see e.g.
+  // get_profile_question above).
+  toggle: async (commentId: string, emoji: string): Promise<boolean> => {
+    const { data, error } = await (supabase as any).rpc("toggle_comment_reaction", { p_comment_id: commentId, p_emoji: emoji });
+    if (error) throw error;
+    return !!data;
+  },
+
+  getForComment: async (commentId: string) => {
+    const { data, error } = await (supabase as any).rpc("get_comment_reactions", { p_comment_id: commentId });
+    if (error) throw error;
+    return (data ?? []) as { emoji: string; count: number; reacted_by_me: boolean }[];
+  },
+};
+
+// ── COMPANION EVOLUTION ─────────────────────────────────────────
+// Durable evolution log (supabase/sql/engagement_notifications_v2.sql) —
+// detection and recording happen entirely server-side (a trigger on
+// public.reactions), this is just the read/acknowledge surface for the
+// affected player's own client. getPending returns at most one row (the
+// latest uncelebrated evolution, if any); markCelebrated clears the
+// caller's whole backlog at once — see that SQL file's companion_
+// evolutions comment for why a queue of popups was deliberately not built.
+export interface PendingCompanionEvolution {
+  id: string;
+  previous_style: StyleKey | null;
+  new_style: StyleKey | null;
+  previous_stage: number;
+  new_stage: number;
+  is_companion_change: boolean;
+  created_at: string;
+}
+
+export const companionEvolution = {
+  // `(supabase as any)` — same reason as commentReactions above.
+  getPending: async (): Promise<PendingCompanionEvolution | null> => {
+    const { data, error } = await (supabase as any).rpc("get_pending_companion_evolution");
+    if (error) throw error;
+    const row = (data as PendingCompanionEvolution[] | null)?.[0];
+    return row ?? null;
+  },
+
+  markCelebrated: async (): Promise<void> => {
+    const { error } = await (supabase as any).rpc("mark_companion_evolutions_celebrated");
+    if (error) throw error;
   },
 };
 
@@ -2639,24 +3248,47 @@ export const comments = {
   // report_comment treats a repeat report from the same user on the same
   // comment as a graceful no-op, same as reports.submit above.
   reportComment: async (commentId: string, reason: ReportReason, note?: string): Promise<void> => {
-    const { error } = await supabase.rpc("report_comment", {
+    const { data, error } = await supabase.rpc("report_comment", {
       p_comment_id: commentId,
       p_reason: reason,
       p_note: note?.trim() || null,
     });
     if (error) throw error;
+    // true only when THIS report removed the comment and created its
+    // 'comment_removed' notification (content_removed_notifications.sql) —
+    // push to the comment's owner, fire-and-forget.
+    if ((data as unknown) === true) void engagement.notifyCommentRemoved(commentId);
   },
 };
 
 // ── NOTIFICATION CENTER ──────────────────────────────────────────
 // In-app bell (app/(tabs)/feed.tsx) + list (app/notifications.tsx). See
 // supabase/sql/notifications.sql — every row is created by a DB trigger
-// on follows/comments/reactions insert; there is no insert policy at all,
-// so this is read/mark-read only, never a write path for a notification
-// itself.
+// on follows/comments/reactions insert (plus profile_daily_question.sql's
+// own answer-insert trigger, and engagement_notifications_v2.sql's
+// comment_reactions/reactions triggers); there is no insert policy at
+// all, so this is read/mark-read only, never a write path for a
+// notification itself.
+//
+// "profile_question_answer" was already live on the DB (profile_daily_
+// question.sql) before it was added to this union — the fix here also
+// closes that gap (the client previously mislabeled it via
+// app/notifications.tsx's fallback branch). "comment_reaction" and
+// "evolution" are new alongside it (engagement_notifications_v2.sql).
 export interface NotificationRow {
   id: string;
-  type: "follow" | "comment" | "reaction";
+  type:
+    | "follow"
+    | "comment"
+    | "reaction"
+    | "profile_question_answer"
+    | "comment_reaction"
+    | "evolution"
+    // notifications_check_fix.sql — actor_user_id is the recipient
+    // themself for the two *_removed types (never the admin/reporter).
+    | "answer_removed"
+    | "comment_removed"
+    | "profile_question_published";
   actor_user_id: string;
   actor_username: string | null;
   actor_avatar_url: string | null;

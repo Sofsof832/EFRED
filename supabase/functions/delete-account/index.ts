@@ -94,23 +94,18 @@ serve(async (req: Request) => {
       console.error("[delete-account] avatar removal failed:", avatarError);
     }
 
-    // Purely personal data — deleted entirely, not anonymised. All of
-    // these already cascade at the DB level; explicit here so erasure of
-    // personal-only data doesn't silently depend on schema config staying
-    // correct (see header comment).
-    await supabase.from("comments").delete().eq("user_id", userId);
-    await supabase.from("user_achievements").delete().eq("user_id", userId);
-    await supabase.from("xp_events").delete().eq("user_id", userId);
-    await supabase.from("user_badges").delete().eq("user_id", userId);
-    await supabase.from("time_capsule_entries").delete().eq("user_id", userId);
-    await supabase.from("journey_progress").delete().eq("user_id", userId);
-    await supabase.from("journey_answers").delete().eq("user_id", userId);
-    await supabase.from("follows").delete().eq("follower_id", userId);
-    await supabase.from("follows").delete().eq("following_id", userId);
-    await supabase.from("notifications").delete().eq("recipient_user_id", userId);
-    await supabase.from("notifications").delete().eq("actor_user_id", userId);
-    await supabase.from("push_tokens").delete().eq("user_id", userId);
-    await supabase.from("push_registration_log").delete().eq("user_id", userId);
+    // Purely personal data — deleted entirely, not anonymised — plus the
+    // user's Profile Questions anonymised (owner + date nulled, deactivated;
+    // other users' answers hang off them). ONE database transaction via
+    // delete_user_account_data (supabase/sql/account_deletion_profile_
+    // question_fix.sql) instead of ~13 separate requests, so a failure
+    // halfway can no longer leave a half-deleted account. Idempotent: a
+    // retry after a failure further down just succeeds again.
+    // Profile Questions were the reason deletion used to FAIL outright for
+    // their owners: questions.profile_owner_id is a NO ACTION FK (see that
+    // SQL file) — a trigger there now also covers any other deletion path.
+    const { error: dataError } = await supabase.rpc("delete_user_account_data", { p_user_id: userId });
+    if (dataError) throw dataError;
 
     // Everything else — answers, votes, room_participants, rooms, reports,
     // comment_reports, guessme_rounds, impostor_rounds, and public.users
