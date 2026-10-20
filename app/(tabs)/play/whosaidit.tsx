@@ -58,6 +58,15 @@ import { QuestionAttribution } from "../../../components/QuestionAttribution";
 import { ARENAS } from "../../../lib/arenas";
 import { showAlert, confirmAlert } from "../../../lib/alert";
 import { alertIfUgcError } from "../../../lib/ugcAlert";
+import { useRoomLive, useAutoStep } from "../../../lib/useRoomLive";
+import {
+  roomTimerSeconds, answerDeadline, waitingOn, toProgressMap, autoAdvanceKey,
+  AUTO_ADVANCE_GRACE_MS, TIMEOUT_GRACE_MS,
+} from "../../../lib/partyFlow";
+import { roomErrorKind, roomErrorText } from "../../../lib/roomErrors";
+import { WaitingOn } from "../../../components/WaitingOn";
+import { HostRescueBanner } from "../../../components/HostRescueBanner";
+import { TimerToggle } from "../../../components/TimerToggle";
 
 type Phase = "entry" | "lobby" | "answering" | "guessing" | "reveal" | "ended";
 type Style = "funny" | "honest" | "brave" | "empathy";
@@ -75,7 +84,9 @@ type Style = "funny" | "honest" | "brave" | "empathy";
 // that properly means redesigning this file's button treatment, which is
 // out of scope for a token-reconciliation pass — left as its own color.
 const WHOSAIDIT_COLOR = "#5DCAA5";
-const ANSWER_TIME = 45;
+// No fixed ANSWER_TIME anymore: a room is "entspannt" (no countdown) unless
+// the host switched "Mit Zeitdruck" on in the lobby — rooms.timer_seconds,
+// read via lib/partyFlow.ts roomTimerSeconds.
 const MIN_PLAYERS = 3;
 const MAX_PLAYERS = 8;
 const MAX_CARDS = 8;
@@ -155,7 +166,7 @@ export default function WhoSaidItScreen() {
   const langKey = lang.toLowerCase() as "de" | "ar" | "en";
   const isRtl = lang === "AR";
   const currentUser = useAuthStore((s) => s.user);
-  const { prefillCode } = useLocalSearchParams<{ prefillCode?: string }>();
+  const { prefillCode, autoJoin } = useLocalSearchParams<{ prefillCode?: string; autoJoin?: string }>();
 
   const { room, participants, isHost, setRoom, setParticipants, setChannel, setIsHost, leaveRoom } = useRoomStore();
   const { answers, setAnswers } = useGameStore();
@@ -167,7 +178,9 @@ export default function WhoSaidItScreen() {
   const [codeCopied, setCodeCopied] = useState(false);
 
   const [input, setInput] = useState("");
-  const [timeLeft, setTimeLeft] = useState(ANSWER_TIME);
+  const [timeLeft, setTimeLeft] = useState(0);
+  // Timed rooms only: this round's countdown reached zero on this device.
+  const [timeUp, setTimeUp] = useState(false);
   const [submitted, setSubmitted] = useState(false);
   const [questionText, setQuestionText] = useState("");
   const [questionCredit, setQuestionCredit] = useState<{
@@ -197,6 +210,14 @@ export default function WhoSaidItScreen() {
   // so a timeout firing while the answer is still being saved (busy/
   // submitted are stale in that closure) can never send it a second time.
   const submitLockRef = useRef<string | null>(null);
+  // Fresh values for the countdown's expiry callback — it was created when
+  // the round started, so reading `input`/`submitted` state there always
+  // saw the round's empty start values (the timeout never sent anything).
+  const inputRef = useRef("");
+  const submittedRef = useRef(false);
+  useEffect(() => { inputRef.current = input; }, [input]);
+  useEffect(() => { submittedRef.current = submitted; }, [submitted]);
+  const autoJoinDoneRef = useRef<string | null>(null);
 
   const fadeAnim = useRef(new Animated.Value(1)).current;
   const cardAnims = useRef(Array.from({ length: MAX_CARDS }, () => new Animated.Value(0))).current;
@@ -329,27 +350,20 @@ export default function WhoSaidItScreen() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [room?.phase, phase]);
 
-  // Anchored to room.round_advanced_at (+ANSWER_TIME) instead of counting
-  // down a local integer — a bare per-tick decrement drifts between
-  // devices (JS timer imprecision, worse under Android's more aggressive
-  // background/low-power throttling than iOS), and every client reading
-  // the same DB timestamp gives everyone the same countdown instead of
-  // each starting their own clock whenever their socket happened to
-  // receive the round-start update. Falls back to Date.now() when
-  // round_advanced_at isn't set yet (round 1 — start_game never writes
-  // it, see room-actions/index.ts). Unlike party.tsx, nothing here calls
-  // startTimer before its own server write lands (handleAdvanceRound just
-  // awaits roomsApi.advanceRound; the actual restart happens in the
-  // round-transition effect above, after room.round_advanced_at is
-  // already fresh), so no explicit-deadline override is needed.
+  // Countdown only in timed rooms ("Mit Zeitdruck"); relaxed rooms (the
+  // default) have none — the round moves on once everyone at the table is
+  // done, or the host taps. Anchored to room.round_advanced_at so every
+  // device shows the same countdown; lib/partyFlow.ts answerDeadline
+  // ignores an anchor that can't belong to this round (the previous
+  // round's stamp made new questions appear with their time already up).
   const startTimer = () => {
     stopTimer();
+    setTimeUp(false);
     if (!isOwn()) return;
     const currentRoom = useRoomStore.getState().room;
-    const anchorMs = currentRoom?.round_advanced_at
-      ? new Date(currentRoom.round_advanced_at).getTime()
-      : Date.now();
-    const deadline = anchorMs + ANSWER_TIME * 1000;
+    const seconds = roomTimerSeconds(currentRoom);
+    if (!seconds) return;
+    const deadline = answerDeadline({ anchorIso: currentRoom?.round_advanced_at, seconds, nowMs: Date.now() });
 
     // Handle exists before the first tick; expiry fires exactly once.
     let lastRemaining = Infinity;
@@ -373,10 +387,14 @@ export default function WhoSaidItScreen() {
     timerStopRef.current?.();
     timerStopRef.current = null;
   };
+  // Time's up: whatever was typed still counts (refs, not the stale state
+  // this callback was created with); the host's app moves the round on a
+  // moment later (auto step below).
   const handleTimeUp = () => {
     stopTimer();
     if (!isOwn()) return;
-    if (input.trim() && !submitted) submitAnswer();
+    setTimeUp(true);
+    if (inputRef.current.trim() && !submittedRef.current) void submitAnswer();
   };
 
   // ── Room actions ───────────────────────────────────────────────
@@ -395,11 +413,49 @@ export default function WhoSaidItScreen() {
     });
     setChannel(channel);
 
-    if (roomRow.phase === "playing") beginAnswering();
-    else if (roomRow.phase === "guessing") enterGuessing();
-    else if (roomRow.phase === "scoring") enterReveal();
+    if (roomRow.phase === "playing") {
+      beginAnswering();
+      // Back in a running round ("Zurück ins Spiel", app restart): an
+      // answer already sent counts — no second one, straight to waiting.
+      void restoreOwnAnswer();
+    } else if (roomRow.phase === "guessing") {
+      void enterGuessing().then(restoreOwnGuesses);
+    } else if (roomRow.phase === "scoring") enterReveal();
     else if (roomRow.phase === "ended") setPhase("ended");
     else setPhase("lobby");
+  };
+
+  const restoreOwnAnswer = async () => {
+    const me = currentUser?.id;
+    if (!me) return;
+    await refetchAnswers();
+    const currentRoom = useRoomStore.getState().room;
+    const mine = useGameStore.getState().answers.find((a) => a.user_id === me);
+    if (!mine || !currentRoom || !isOwn()) return;
+    mySubmittedAnswerId.current = mine.id;
+    submitLockRef.current = `${currentRoom.round_number}:${currentRoom.question_id}`;
+    stopTimer();
+    setSubmitted(true);
+  };
+
+  const restoreOwnGuesses = async () => {
+    const me = currentUser?.id;
+    const currentRoom = useRoomStore.getState().room;
+    if (!me || !currentRoom) return;
+    try {
+      const rows = await roomsApi.getRoundProgress(currentRoom.id);
+      if (isOwn() && rows.find((r) => r.user_id === me)?.acted) setGuessesSubmitted(true);
+    } catch {
+      // Older database without get_round_progress — they can just guess again
+      // (submit_guesses replaces their earlier picks).
+    }
+  };
+
+  // Plain-words create/join/start errors (lib/roomErrors.ts) instead of
+  // one generic "didn't work" for everything.
+  const explainRoomError = (err: unknown, fallbackTitle: string, fallbackMsg: string) => {
+    const text = roomErrorText(roomErrorKind(err), t.partyFlow.errors, err);
+    showAlert(text ? "" : fallbackTitle, text ?? fallbackMsg);
   };
 
   const handleCreate = async (arenaId: string) => {
@@ -421,15 +477,15 @@ export default function WhoSaidItScreen() {
     } catch (err) {
       if (alertIfUgcError(err, t)) return;
       console.error("[WhoSaidIt] handleCreate failed:", err instanceof Error ? err.message : err);
-      showAlert(t.whosaidit.createFailedTitle, t.whosaidit.createFailedMsg);
+      explainRoomError(err, t.whosaidit.createFailedTitle, t.whosaidit.createFailedMsg);
     } finally {
       setPendingArenaId(null);
       setBusy(false);
     }
   };
 
-  const handleJoin = async () => {
-    const code = joinInput.trim().toUpperCase();
+  const handleJoin = async (codeOverride?: string) => {
+    const code = (codeOverride ?? joinInput).trim().toUpperCase();
     if (code.length < 6) {
       showAlert(t.whosaidit.invalidCodeTitle, t.whosaidit.invalidCodeMsg);
       return;
@@ -458,7 +514,7 @@ export default function WhoSaidItScreen() {
         showAlert(t.whosaidit.notLoggedInTitle, t.whosaidit.notLoggedInMsg);
         return;
       }
-      showAlert(t.whosaidit.invalidCodeTitle, t.whosaidit.invalidCodeMsg);
+      explainRoomError(err, t.whosaidit.invalidCodeTitle, t.whosaidit.invalidCodeMsg);
     } finally {
       setBusy(false);
     }
@@ -542,7 +598,7 @@ export default function WhoSaidItScreen() {
       await roomsApi.startGame(room.id);
     } catch (err) {
       console.error("[WhoSaidIt] startGame failed:", err instanceof Error ? err.message : err);
-      showAlert(t.whosaidit.createFailedTitle, t.whosaidit.createFailedMsg);
+      if (roomErrorKind(err) !== "already_started") explainRoomError(err, t.whosaidit.createFailedTitle, t.whosaidit.createFailedMsg);
     } finally {
       setBusy(false);
     }
@@ -552,7 +608,9 @@ export default function WhoSaidItScreen() {
   const beginAnswering = () => {
     stopTimer();
     setInput("");
+    inputRef.current = "";
     mySubmittedAnswerId.current = null;
+    submittedRef.current = false;
     setSubmitted(false);
     setAnswers([]);
     setGuessOrder([]);
@@ -566,7 +624,8 @@ export default function WhoSaidItScreen() {
   const submitAnswer = async () => {
     if (!isOwn()) return;
     const currentRoom = useRoomStore.getState().room;
-    if (!input.trim() || busy || submitted || !currentRoom?.question_id) return;
+    const text = inputRef.current.trim();
+    if (!text || submittedRef.current || !currentRoom?.question_id) return;
     const submitKey = `${currentRoom.round_number}:${currentRoom.question_id}`;
     if (!canSubmitAnswer({ questionId: submitKey, submittedQuestionId: submitLockRef.current, timedOut: false, alreadyAnsweredOnServer: false })) return;
     submitLockRef.current = submitKey;
@@ -576,15 +635,17 @@ export default function WhoSaidItScreen() {
     try {
       const real = await answersApi.submit({
         question_id: currentRoom.question_id,
-        text: input.trim(),
+        text,
         style: null,
         language: lang.toLowerCase() as Enums<"language_code">,
         room_id: currentRoom.id,
       });
       mySubmittedAnswerId.current = real.id;
       stopTimer();
+      submittedRef.current = true;
       setSubmitted(true);
       await refetchAnswers();
+      live.refreshProgress();
     } catch (err) {
       console.error("[WhoSaidIt] submitAnswer failed:", err instanceof Error ? err.message : err);
       // Not saved — release the lock so the player can try again.
@@ -628,6 +689,9 @@ export default function WhoSaidItScreen() {
       }));
       setAnswers(mapped);
       ids = mapped.map((a) => a.id);
+      // Re-entered mid-round: recognise this player's own card again.
+      const mine = currentUser?.id ? mapped.find((a) => a.user_id === currentUser.id) : undefined;
+      if (mine) mySubmittedAnswerId.current = mine.id;
     } catch (err) {
       console.error("[WhoSaidIt] enterGuessing fetch failed:", err instanceof Error ? err.message : err);
       ids = useGameStore.getState().answers.map((a) => a.id);
@@ -658,6 +722,7 @@ export default function WhoSaidItScreen() {
       await roomsApi.submitGuesses(room.id, room.round_number, payload);
       safeNotification(Haptics.NotificationFeedbackType.Success);
       setGuessesSubmitted(true);
+      live.refreshProgress();
     } catch (err) {
       console.error("[WhoSaidIt] submitGuesses failed:", err instanceof Error ? err.message : err);
       showAlert(t.whosaidit.createFailedTitle, t.whosaidit.createFailedMsg);
@@ -775,6 +840,78 @@ export default function WhoSaidItScreen() {
     [participants]
   );
 
+  // ── Live table state: who's here, who's done (lib/useRoomLive.ts,
+  // supabase/sql/party_rescue.sql) ───────────────────────────────
+  const ownRoomNow = isOwnRoom(room?.id, ownRoomIdRef.current);
+  const inRoom = !!room && ownRoomNow && phase !== "entry" && phase !== "ended";
+  const live = useRoomLive(inRoom ? room?.id : null, {
+    presenceEnabled: inRoom,
+    progressEnabled: inRoom && (phase === "answering" || phase === "guessing"),
+    progressKey: room ? `${room.round_number}:${phase}` : null,
+  });
+  const playerIds = useMemo(
+    () => participants.map((p) => p.user_id).filter((id): id is string => !!id),
+    [participants]
+  );
+  const waitingPlayers = useMemo(
+    () => participants
+      .filter((p) => !!p.user_id)
+      .map((p) => ({ userId: p.user_id as string, name: p.username ?? "?", avatarUrl: p.avatar_url ?? null })),
+    [participants]
+  );
+  // "Answered" can also be read straight from the round's answers, which
+  // every participant already receives over realtime — used until the first
+  // get_round_progress reply (and on an older database without it).
+  const answeredFallback = useMemo(
+    () => toProgressMap(playerIds.map((id) => ({ user_id: id, answered: answers.some((a) => a.user_id === id), acted: false }))),
+    [playerIds, answers]
+  );
+  const answeringWait = phase === "answering"
+    ? waitingOn({ playerIds, progress: live.progress ?? answeredFallback, presence: live.presence, kind: "answered" })
+    : null;
+  const guessingWait = phase === "guessing" && live.progress
+    ? waitingOn({ playerIds, progress: live.progress, presence: live.presence, kind: "acted" })
+    : null;
+  const timerSeconds = roomTimerSeconds(room);
+  const hostName = participants.find((p) => !!room?.host_id && p.user_id === room.host_id)?.username ?? "?";
+  // A new answer arrived over realtime — re-read progress right away
+  // instead of waiting for the next poll.
+  useEffect(() => {
+    if (phase === "answering") live.refreshProgress();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [answers.length, phase]);
+
+  // The host's app moves the round on by itself — everyone at the table is
+  // done (after a short beat so the last check mark is seen), or, in a
+  // timed room, the countdown ran out. Once per round and step; the host's
+  // own buttons stay as the manual way.
+  const stepKey = (step: string) => (room && inRoom ? autoAdvanceKey(room.id, room.round_number, step) : null);
+  const autoCloseAnswering = () => {
+    const r = useRoomStore.getState().room;
+    if (r && isOwn()) roomsApi.closeAnswering(r.id).catch(() => undefined);
+  };
+  const autoCloseGuessing = () => {
+    const r = useRoomStore.getState().room;
+    if (r && isOwn()) roomsApi.closeGuessingRound(r.id, r.round_number).catch(() => undefined);
+  };
+  useAutoStep(
+    stepKey("answering-done"),
+    isHost && phase === "answering" && !!answeringWait?.allDone && answers.length >= 2,
+    AUTO_ADVANCE_GRACE_MS,
+    autoCloseAnswering,
+  );
+  useAutoStep(stepKey("answering-timeout"), isHost && phase === "answering" && timeUp, TIMEOUT_GRACE_MS, autoCloseAnswering);
+  useAutoStep(stepKey("guessing-done"), isHost && phase === "guessing" && !!guessingWait?.allDone, AUTO_ADVANCE_GRACE_MS, autoCloseGuessing);
+
+  // "Zurück ins Spiel" from the Party tab lands here with ?autoJoin=CODE.
+  useEffect(() => {
+    if (typeof autoJoin !== "string" || !autoJoin || autoJoinDoneRef.current === autoJoin) return;
+    if (phase !== "entry" || busy || !currentUser) return;
+    autoJoinDoneRef.current = autoJoin;
+    void handleJoin(autoJoin);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [autoJoin, phase, busy, currentUser?.id]);
+
   // ── GameHUD props — pure display mapping over already-existing state,
   // computed here once instead of duplicated across the phase branches
   // below. See components/GameHUD.tsx: never feed it anything this
@@ -787,10 +924,12 @@ export default function WhoSaidItScreen() {
     phase === "answering" && room ? t.whosaidit.roundLabel(room.round_number, room.total_rounds) : undefined;
   const hudRoundCompact =
     phase === "answering" && room ? `${room.round_number}/${room.total_rounds}` : undefined;
-  const hudTimerSeconds = phase === "answering" && !submitted ? timeLeft : undefined;
+  const hudTimerSeconds = phase === "answering" && !submitted && timerSeconds ? timeLeft : undefined;
   const hudPlayersLabel = phase === "lobby" ? `${participants.length}/${MAX_PLAYERS}` : undefined;
   const hudStatusLabel =
-    phase === "guessing" && !guessesSubmitted ? t.whosaidit.progressLabel(assignedCount, guessableIds.length) : undefined;
+    phase === "guessing" && !guessesSubmitted ? t.whosaidit.progressLabel(assignedCount, guessableIds.length) :
+    phase === "answering" && !timerSeconds ? t.partyFlow.relaxedBadge :
+    undefined;
 
   return (
     <KeyboardAvoidingView style={styles.root} behavior={Platform.OS === "ios" ? "padding" : "height"}>
@@ -823,6 +962,17 @@ export default function WhoSaidItScreen() {
             </View>
           }
         />
+
+        {inRoom && (
+          <HostRescueBanner
+            room={room}
+            myUserId={currentUser?.id ?? null}
+            presence={live.presence}
+            hostName={hostName}
+            isRtl={isRtl}
+            t={t.partyFlow}
+          />
+        )}
 
         <Animated.View style={{ opacity: fadeAnim }}>
 
@@ -881,7 +1031,7 @@ export default function WhoSaidItScreen() {
                 />
                 <TouchableOpacity
                   style={[styles.joinBtn, (joinInput.trim().length < 6 || busy) && styles.joinBtnOff]}
-                  onPress={handleJoin}
+                  onPress={() => handleJoin()}
                   disabled={joinInput.trim().length < 6 || busy}
                   activeOpacity={0.85}
                 >
@@ -924,6 +1074,8 @@ export default function WhoSaidItScreen() {
                 ))}
               </View>
 
+              <TimerToggle room={room} isHost={isHost} isRtl={isRtl} t={t.partyFlow} accentColor={WHOSAIDIT_COLOR} />
+
               {isHost ? (
                 <>
                   <TouchableOpacity
@@ -962,6 +1114,7 @@ export default function WhoSaidItScreen() {
 
               {!submitted ? (
                 <>
+                  {timeUp && <Text style={[styles.timeUpTxt, isRtl && styles.rtl]}>{t.partyFlow.timeUpMoveOn}</Text>}
                   <TextInput
                     style={[styles.answerInput, isRtl && styles.rtl]}
                     placeholder={t.whosaidit.placeholder}
@@ -983,15 +1136,16 @@ export default function WhoSaidItScreen() {
                 </>
               ) : (
                 <View style={styles.waitingCard}>
-                  <ActivityIndicator color={WHOSAIDIT_COLOR} />
-                  <Text style={[styles.waitingTxt, isRtl && styles.rtl]}>{t.whosaidit.waitingForOthers}</Text>
-                  {isHost && (
-                    <TouchableOpacity onPress={handleCloseAnswering} disabled={busy} activeOpacity={0.85}>
-                      <View style={[styles.hostBtn, { borderColor: WHOSAIDIT_COLOR }]}>
-                        <Text style={[styles.hostBtnTxt, { color: WHOSAIDIT_COLOR }]}>{t.whosaidit.startGuessingBtn}</Text>
-                      </View>
-                    </TouchableOpacity>
-                  )}
+                  {!answeringWait?.allDone && <ActivityIndicator color={WHOSAIDIT_COLOR} />}
+                  {!answeringWait && <Text style={[styles.waitingTxt, isRtl && styles.rtl]}>{t.whosaidit.waitingForOthers}</Text>}
+                  <WaitingOn
+                    isRtl={isRtl}
+                    t={t.partyFlow}
+                    players={waitingPlayers}
+                    result={answeringWait}
+                    accentColor={WHOSAIDIT_COLOR}
+                    hostAction={isHost ? { label: answeringWait && !answeringWait.allDone ? t.partyFlow.hostMoveOnBtn : t.whosaidit.startGuessingBtn, onPress: handleCloseAnswering, disabled: busy } : null}
+                  />
                 </View>
               )}
             </View>
@@ -1050,15 +1204,16 @@ export default function WhoSaidItScreen() {
                 </TouchableOpacity>
               ) : (
                 <View style={styles.waitingCard}>
-                  <ActivityIndicator color={WHOSAIDIT_COLOR} />
-                  <Text style={[styles.waitingTxt, isRtl && styles.rtl]}>{t.whosaidit.guessesSubmittedWaiting}</Text>
-                  {isHost && (
-                    <TouchableOpacity onPress={handleCloseGuessing} disabled={busy} activeOpacity={0.85}>
-                      <View style={[styles.hostBtn, { borderColor: WHOSAIDIT_COLOR }]}>
-                        <Text style={[styles.hostBtnTxt, { color: WHOSAIDIT_COLOR }]}>{t.whosaidit.closeGuessingBtn}</Text>
-                      </View>
-                    </TouchableOpacity>
-                  )}
+                  {!guessingWait?.allDone && <ActivityIndicator color={WHOSAIDIT_COLOR} />}
+                  {!guessingWait && <Text style={[styles.waitingTxt, isRtl && styles.rtl]}>{t.whosaidit.guessesSubmittedWaiting}</Text>}
+                  <WaitingOn
+                    isRtl={isRtl}
+                    t={t.partyFlow}
+                    players={waitingPlayers}
+                    result={guessingWait}
+                    accentColor={WHOSAIDIT_COLOR}
+                    hostAction={isHost ? { label: guessingWait && !guessingWait.allDone ? t.partyFlow.hostMoveOnBtn : t.whosaidit.closeGuessingBtn, onPress: handleCloseGuessing, disabled: busy } : null}
+                  />
                 </View>
               )}
             </View>
@@ -1258,6 +1413,7 @@ const styles = StyleSheet.create({
   playerName: { ...Typography.caption, color: Colors.text, fontWeight: "600" },
 
   minPlayersHint: { ...Typography.caption, color: Colors.muted, textAlign: "center", marginTop: Spacing.sm },
+  timeUpTxt: { ...Typography.caption, color: Colors.amber, fontWeight: "700", textAlign: "center", marginBottom: Spacing.sm },
   waitingCard: { alignItems: "center", gap: Spacing.sm, paddingVertical: Spacing.lg },
   waitingTxt: { ...Typography.body, color: Colors.sub, textAlign: "center" },
   hostBtn: { marginTop: Spacing.sm, borderWidth: 1.5, borderRadius: BorderRadius.full, paddingVertical: 8, paddingHorizontal: Spacing.lg },

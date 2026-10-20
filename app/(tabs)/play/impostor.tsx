@@ -57,6 +57,15 @@ import { QuestionAttribution } from "../../../components/QuestionAttribution";
 import { ARENAS } from "../../../lib/arenas";
 import { showAlert, confirmAlert } from "../../../lib/alert";
 import { alertIfUgcError } from "../../../lib/ugcAlert";
+import { useRoomLive, useAutoStep } from "../../../lib/useRoomLive";
+import {
+  roomTimerSeconds, answerDeadline, waitingOn, autoAdvanceKey,
+  AUTO_ADVANCE_GRACE_MS, TIMEOUT_GRACE_MS,
+} from "../../../lib/partyFlow";
+import { roomErrorKind, roomErrorText } from "../../../lib/roomErrors";
+import { WaitingOn } from "../../../components/WaitingOn";
+import { HostRescueBanner } from "../../../components/HostRescueBanner";
+import { TimerToggle } from "../../../components/TimerToggle";
 
 type Phase = "entry" | "lobby" | "answering" | "accusing" | "reveal" | "ended";
 
@@ -89,8 +98,11 @@ type RevealInfo = { impostorUserId: string | null; variantAText: string; variant
 const IMPOSTOR_COLOR = PartyModeColors.impostor.fill;
 const IMPOSTOR_COLOR_DARK = PartyModeColors.impostor.shadow; // gradient's dark stop, same source as the fill above
 const VARIANT_A_COLOR = "#5DCAA5";
-const ANSWER_TIME = 45;
-const MIN_PLAYERS = 4;
+// No fixed ANSWER_TIME anymore: relaxed (no countdown) unless the host
+// switched "Mit Zeitdruck" on — rooms.timer_seconds (lib/partyFlow.ts).
+// 3 players are enough: one impostor, two real answers to compare (was 4;
+// with the 3–4 people a round is usually played with, Start never worked).
+const MIN_PLAYERS = 3;
 const MAX_PLAYERS = 8;
 const MAX_CARDS = 8;
 const QUESTION_RETRY_ATTEMPTS = 6;
@@ -144,7 +156,7 @@ export default function ImpostorScreen() {
   const langKey = lang.toLowerCase() as "de" | "ar" | "en";
   const isRtl = lang === "AR";
   const currentUser = useAuthStore((s) => s.user);
-  const { prefillCode } = useLocalSearchParams<{ prefillCode?: string }>();
+  const { prefillCode, autoJoin } = useLocalSearchParams<{ prefillCode?: string; autoJoin?: string }>();
 
   const { room, participants, isHost, setRoom, setParticipants, setChannel, setIsHost, leaveRoom } = useRoomStore();
 
@@ -155,7 +167,9 @@ export default function ImpostorScreen() {
   const [codeCopied, setCodeCopied] = useState(false);
 
   const [input, setInput] = useState("");
-  const [timeLeft, setTimeLeft] = useState(ANSWER_TIME);
+  const [timeLeft, setTimeLeft] = useState(0);
+  // Timed rooms only: this round's countdown reached zero on this device.
+  const [timeUp, setTimeUp] = useState(false);
   const [submitted, setSubmitted] = useState(false);
   const [myQuestion, setMyQuestion] = useState<MyQuestion | null>(null);
   const [questionLoadFailed, setQuestionLoadFailed] = useState(false);
@@ -181,6 +195,16 @@ export default function ImpostorScreen() {
   // so a timeout firing while the answer is still being saved (busy/
   // submitted are stale in that closure) can never send it a second time.
   const submitLockRef = useRef<string | null>(null);
+  // Fresh values for the countdown's expiry callback (created when the
+  // round started — reading state there saw the round's start values, so
+  // a timeout never sent the typed answer).
+  const inputRef = useRef("");
+  const submittedRef = useRef(false);
+  const myQuestionRef = useRef<MyQuestion | null>(null);
+  useEffect(() => { inputRef.current = input; }, [input]);
+  useEffect(() => { submittedRef.current = submitted; }, [submitted]);
+  useEffect(() => { myQuestionRef.current = myQuestion; }, [myQuestion]);
+  const autoJoinDoneRef = useRef<string | null>(null);
 
   const fadeAnim = useRef(new Animated.Value(1)).current;
   const cardAnims = useRef(Array.from({ length: MAX_CARDS }, () => new Animated.Value(0))).current;
@@ -282,29 +306,21 @@ export default function ImpostorScreen() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [room?.phase, phase]);
 
-  // Anchored to room.round_advanced_at (+ANSWER_TIME) instead of counting
-  // down a local integer — a bare per-tick decrement drifts between
-  // devices (JS timer imprecision, worse under Android's more aggressive
-  // background/low-power throttling than iOS), and every client reading
-  // the same DB timestamp gives everyone the same countdown instead of
-  // each starting their own clock whenever their socket happened to
-  // receive the round-start update. Falls back to serverNow() when
-  // round_advanced_at isn't set yet (round 1 — start_game never writes
-  // it, see room-actions/index.ts). enterAnswering awaits
-  // fetchMyQuestionWithRetry before calling this — reading the deadline
-  // fresh here (not captured earlier) correctly reflects any time already
-  // lost to that retry loop, same as every other client's clock.
-  // Bug #7 fix: serverNow() instead of Date.now() so a device clock
-  // running ahead/behind the Supabase server doesn't give each player a
-  // different countdown.
+  // Countdown only in timed rooms ("Mit Zeitdruck"); relaxed rooms (the
+  // default) have none — the round moves on once everyone at the table
+  // has answered, or the host taps. Anchored to room.round_advanced_at
+  // (same countdown on every device; serverNow() so a skewed device clock
+  // doesn't shift it); lib/partyFlow.ts answerDeadline ignores an anchor
+  // that can't belong to this round (the previous round's stamp is what
+  // made new questions appear with their time already up).
   const startTimer = () => {
     stopTimer();
+    setTimeUp(false);
     if (!isOwn()) return;
     const currentRoom = useRoomStore.getState().room;
-    const anchorMs = currentRoom?.round_advanced_at
-      ? new Date(currentRoom.round_advanced_at).getTime()
-      : serverNow();
-    const deadline = anchorMs + ANSWER_TIME * 1000;
+    const seconds = roomTimerSeconds(currentRoom);
+    if (!seconds) return;
+    const deadline = answerDeadline({ anchorIso: currentRoom?.round_advanced_at, seconds, nowMs: serverNow() });
 
     // Handle exists before the first tick; expiry fires exactly once.
     let lastRemaining = Infinity;
@@ -328,10 +344,13 @@ export default function ImpostorScreen() {
     timerStopRef.current?.();
     timerStopRef.current = null;
   };
+  // Time's up: whatever was typed still counts; the host's app moves the
+  // round on a moment later (auto step below).
   const handleTimeUp = () => {
     stopTimer();
     if (!isOwn()) return;
-    if (input.trim() && !submitted) submitAnswer();
+    setTimeUp(true);
+    if (inputRef.current.trim() && !submittedRef.current) void submitAnswer();
   };
 
   // ── Room actions ───────────────────────────────────────────────
@@ -349,11 +368,38 @@ export default function ImpostorScreen() {
     });
     setChannel(channel);
 
-    if (roomRow.phase === "playing") enterAnswering();
-    else if (roomRow.phase === "accusing") enterAccusing();
+    if (roomRow.phase === "playing") void enterAnswering().then(restoreOwnProgress);
+    else if (roomRow.phase === "accusing") void enterAccusing().then(restoreOwnProgress);
     else if (roomRow.phase === "scoring") enterReveal();
     else if (roomRow.phase === "ended") setPhase("ended");
     else setPhase("lobby");
+  };
+
+  // Back in a running round ("Zurück ins Spiel", app restart): an answer or
+  // vote already sent counts — straight to waiting instead of a second one.
+  const restoreOwnProgress = async () => {
+    const me = currentUser?.id;
+    const currentRoom = useRoomStore.getState().room;
+    if (!me || !currentRoom) return;
+    try {
+      const rows = await roomsApi.getRoundProgress(currentRoom.id);
+      const mine = rows.find((r) => r.user_id === me);
+      if (!mine || !isOwn()) return;
+      if (currentRoom.phase === "playing" && mine.answered) {
+        submitLockRef.current = `${currentRoom.round_number}:${myQuestionRef.current?.question_id ?? ""}`;
+        stopTimer();
+        setSubmitted(true);
+      }
+      if (currentRoom.phase === "accusing" && mine.acted) setVoteSubmitted(true);
+    } catch {
+      // Older database without get_round_progress — nothing to restore.
+    }
+  };
+
+  // Plain-words create/join/start errors (lib/roomErrors.ts).
+  const explainRoomError = (err: unknown, fallbackTitle: string, fallbackMsg: string) => {
+    const text = roomErrorText(roomErrorKind(err), t.partyFlow.errors, err);
+    showAlert(text ? "" : fallbackTitle, text ?? fallbackMsg);
   };
 
   const handleCreate = async (arenaId: string) => {
@@ -375,15 +421,15 @@ export default function ImpostorScreen() {
     } catch (err) {
       if (alertIfUgcError(err, t)) return;
       console.error("[Impostor] handleCreate failed:", err instanceof Error ? err.message : err);
-      showAlert(t.impostor.createFailedTitle, t.impostor.createFailedMsg);
+      explainRoomError(err, t.impostor.createFailedTitle, t.impostor.createFailedMsg);
     } finally {
       setPendingArenaId(null);
       setBusy(false);
     }
   };
 
-  const handleJoin = async () => {
-    const code = joinInput.trim().toUpperCase();
+  const handleJoin = async (codeOverride?: string) => {
+    const code = (codeOverride ?? joinInput).trim().toUpperCase();
     if (code.length < 6) {
       showAlert(t.impostor.invalidCodeTitle, t.impostor.invalidCodeMsg);
       return;
@@ -412,7 +458,7 @@ export default function ImpostorScreen() {
         showAlert(t.impostor.notLoggedInTitle, t.impostor.notLoggedInMsg);
         return;
       }
-      showAlert(t.impostor.invalidCodeTitle, t.impostor.invalidCodeMsg);
+      explainRoomError(err, t.impostor.invalidCodeTitle, t.impostor.invalidCodeMsg);
     } finally {
       setBusy(false);
     }
@@ -499,7 +545,7 @@ export default function ImpostorScreen() {
       await roomsApi.startGame(room.id);
     } catch (err) {
       console.error("[Impostor] startGame failed:", err instanceof Error ? err.message : err);
-      showAlert(t.impostor.createFailedTitle, t.impostor.createFailedMsg);
+      if (roomErrorKind(err) !== "already_started") explainRoomError(err, t.impostor.createFailedTitle, t.impostor.createFailedMsg);
     } finally {
       setBusy(false);
     }
@@ -520,6 +566,7 @@ export default function ImpostorScreen() {
       try {
         const q = await roomsApi.getMyQuestion(currentRoom.id, currentRoom.round_number);
         if (q) {
+          myQuestionRef.current = q;
           setMyQuestion(q);
           setQuestionLoadFailed(false);
           return;
@@ -535,9 +582,12 @@ export default function ImpostorScreen() {
   const enterAnswering = async () => {
     stopTimer();
     setInput("");
+    inputRef.current = "";
     mySubmittedAnswerId.current = null;
+    submittedRef.current = false;
     setSubmitted(false);
     setMyQuestion(null);
+    myQuestionRef.current = null;
     setQuestionLoadFailed(false);
     setRoundAnswers([]);
     setMyVote(null);
@@ -551,8 +601,10 @@ export default function ImpostorScreen() {
   const submitAnswer = async () => {
     if (!isOwn()) return;
     const currentRoom = useRoomStore.getState().room;
-    if (!input.trim() || busy || submitted || !currentRoom || !myQuestion?.question_id) return;
-    const submitKey = `${currentRoom.round_number}:${myQuestion.question_id}`;
+    const question = myQuestionRef.current;
+    const text = inputRef.current.trim();
+    if (!text || submittedRef.current || !currentRoom || !question?.question_id) return;
+    const submitKey = `${currentRoom.round_number}:${question.question_id}`;
     if (!canSubmitAnswer({ questionId: submitKey, submittedQuestionId: submitLockRef.current, timedOut: false, alreadyAnsweredOnServer: false })) return;
     submitLockRef.current = submitKey;
     safeImpact(Haptics.ImpactFeedbackStyle.Medium);
@@ -560,8 +612,8 @@ export default function ImpostorScreen() {
     setBusy(true);
     try {
       const real = await answersApi.submit({
-        question_id: myQuestion.question_id,
-        text: input.trim(),
+        question_id: question.question_id,
+        text,
         // Impostor mode has no style-pick step — same as every other
         // Party/group mode now (see app/(tabs)/index.tsx's daily flow,
         // the first place this went null).
@@ -571,7 +623,9 @@ export default function ImpostorScreen() {
       });
       mySubmittedAnswerId.current = real.id;
       stopTimer();
+      submittedRef.current = true;
       setSubmitted(true);
+      live.refreshProgress();
     } catch (err) {
       console.error("[Impostor] submitAnswer failed:", err instanceof Error ? err.message : err);
       // Not saved — release the lock so the player can try again.
@@ -627,6 +681,7 @@ export default function ImpostorScreen() {
       await roomsApi.submitImpostorVote(room.id, room.round_number, myVote);
       safeNotification(Haptics.NotificationFeedbackType.Success);
       setVoteSubmitted(true);
+      live.refreshProgress();
     } catch (err) {
       console.error("[Impostor] submitImpostorVote failed:", err instanceof Error ? err.message : err);
       showAlert(t.impostor.createFailedTitle, t.impostor.createFailedMsg);
@@ -789,6 +844,65 @@ export default function ImpostorScreen() {
     () => roundAnswers.filter((a) => a.user_id !== currentUser?.id),
     [roundAnswers, currentUser?.id]
   );
+
+  // ── Live table state: who's here, who's done (lib/useRoomLive.ts,
+  // supabase/sql/party_rescue.sql) ───────────────────────────────
+  const ownRoomNow = isOwnRoom(room?.id, ownRoomIdRef.current);
+  const inRoom = !!room && ownRoomNow && phase !== "entry" && phase !== "ended";
+  const live = useRoomLive(inRoom ? room?.id : null, {
+    presenceEnabled: inRoom,
+    progressEnabled: inRoom && (phase === "answering" || phase === "accusing"),
+    progressKey: room ? `${room.round_number}:${phase}` : null,
+  });
+  const playerIds = useMemo(
+    () => participants.map((p) => p.user_id).filter((id): id is string => !!id),
+    [participants]
+  );
+  const waitingPlayers = useMemo(
+    () => participants
+      .filter((p) => !!p.user_id)
+      .map((p) => ({ userId: p.user_id as string, name: p.username ?? "?", avatarUrl: p.avatar_url ?? null })),
+    [participants]
+  );
+  const answeringWait = phase === "answering" && live.progress
+    ? waitingOn({ playerIds, progress: live.progress, presence: live.presence, kind: "answered" })
+    : null;
+  const accusingWait = phase === "accusing" && live.progress
+    ? waitingOn({ playerIds, progress: live.progress, presence: live.presence, kind: "acted" })
+    : null;
+  const timerSeconds = roomTimerSeconds(room);
+  const hostName = participants.find((p) => !!room?.host_id && p.user_id === room.host_id)?.username ?? "?";
+
+  // The host's app moves the round on by itself once everyone at the
+  // table is done (short beat so the last check mark is seen) or a timed
+  // round ran out. Once per round and step; the buttons stay as the
+  // manual way.
+  const stepKey = (step: string) => (room && inRoom ? autoAdvanceKey(room.id, room.round_number, step) : null);
+  const autoCloseAnswering = () => {
+    const r = useRoomStore.getState().room;
+    if (r && isOwn()) roomsApi.closeImpostorAnswering(r.id).catch(() => undefined);
+  };
+  const autoCloseAccusing = () => {
+    const r = useRoomStore.getState().room;
+    if (r && isOwn()) roomsApi.closeImpostorRound(r.id, r.round_number).catch(() => undefined);
+  };
+  useAutoStep(
+    stepKey("answering-done"),
+    isHost && phase === "answering" && !!answeringWait?.allDone && (answeringWait?.finished.length ?? 0) >= 2,
+    AUTO_ADVANCE_GRACE_MS,
+    autoCloseAnswering,
+  );
+  useAutoStep(stepKey("answering-timeout"), isHost && phase === "answering" && timeUp, TIMEOUT_GRACE_MS, autoCloseAnswering);
+  useAutoStep(stepKey("accusing-done"), isHost && phase === "accusing" && !!accusingWait?.allDone, AUTO_ADVANCE_GRACE_MS, autoCloseAccusing);
+
+  // "Zurück ins Spiel" from the Party tab lands here with ?autoJoin=CODE.
+  useEffect(() => {
+    if (typeof autoJoin !== "string" || !autoJoin || autoJoinDoneRef.current === autoJoin) return;
+    if (phase !== "entry" || busy || !currentUser) return;
+    autoJoinDoneRef.current = autoJoin;
+    void handleJoin(autoJoin);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [autoJoin, phase, busy, currentUser?.id]);
   const myOwnAnswer = useMemo(
     () => roundAnswers.find((a) => a.user_id === currentUser?.id) ?? null,
     [roundAnswers, currentUser?.id]
@@ -806,7 +920,8 @@ export default function ImpostorScreen() {
     phase === "answering" && room ? t.impostor.roundLabel(room.round_number, room.total_rounds) : undefined;
   const hudRoundCompact =
     phase === "answering" && room ? `${room.round_number}/${room.total_rounds}` : undefined;
-  const hudTimerSeconds = phase === "answering" && !!myQuestion && !submitted ? timeLeft : undefined;
+  const hudTimerSeconds = phase === "answering" && !!myQuestion && !submitted && timerSeconds ? timeLeft : undefined;
+  const hudStatusLabel = phase === "answering" && !timerSeconds ? t.partyFlow.relaxedBadge : undefined;
   const hudPlayersLabel = phase === "lobby" ? `${participants.length}/${MAX_PLAYERS}` : undefined;
 
   return (
@@ -826,6 +941,7 @@ export default function ImpostorScreen() {
           roundCompact={hudRoundCompact}
           timerSeconds={hudTimerSeconds}
           playersLabel={hudPlayersLabel}
+          statusLabel={hudStatusLabel}
           onExit={phase !== "entry" ? handleExitPress : undefined}
           accentColor={IMPOSTOR_COLOR}
           accessory={
@@ -839,6 +955,17 @@ export default function ImpostorScreen() {
             </View>
           }
         />
+
+        {inRoom && (
+          <HostRescueBanner
+            room={room}
+            myUserId={currentUser?.id ?? null}
+            presence={live.presence}
+            hostName={hostName}
+            isRtl={isRtl}
+            t={t.partyFlow}
+          />
+        )}
 
         <Animated.View style={{ opacity: fadeAnim }}>
 
@@ -897,7 +1024,7 @@ export default function ImpostorScreen() {
                 />
                 <TouchableOpacity
                   style={[styles.joinBtn, (joinInput.trim().length < 6 || busy) && styles.joinBtnOff]}
-                  onPress={handleJoin}
+                  onPress={() => handleJoin()}
                   disabled={joinInput.trim().length < 6 || busy}
                   activeOpacity={0.85}
                 >
@@ -940,6 +1067,8 @@ export default function ImpostorScreen() {
                 ))}
               </View>
 
+              <TimerToggle room={room} isHost={isHost} isRtl={isRtl} t={t.partyFlow} accentColor={IMPOSTOR_COLOR} />
+
               {isHost ? (
                 <>
                   <TouchableOpacity
@@ -970,7 +1099,14 @@ export default function ImpostorScreen() {
             <View style={styles.answerWrap}>
               {!myQuestion ? (
                 questionLoadFailed ? (
-                  <Text style={[styles.waitingTxt, isRtl && styles.rtl]}>{t.impostor.createFailedMsg}</Text>
+                  <View style={styles.waitingCard}>
+                    <Text style={[styles.waitingTxt, isRtl && styles.rtl]}>{t.impostor.createFailedMsg}</Text>
+                    <TouchableOpacity onPress={() => { setQuestionLoadFailed(false); void fetchMyQuestionWithRetry().then(() => startTimer()); }} activeOpacity={0.85}>
+                      <View style={[styles.hostBtn, { borderColor: IMPOSTOR_COLOR }]}>
+                        <Text style={[styles.hostBtnTxt, { color: IMPOSTOR_COLOR }]}>{t.partyFlow.retryBtn}</Text>
+                      </View>
+                    </TouchableOpacity>
+                  </View>
                 ) : (
                   <ActivityIndicator color={IMPOSTOR_COLOR} style={{ marginVertical: Spacing.lg }} />
                 )
@@ -986,6 +1122,7 @@ export default function ImpostorScreen() {
 
                   {!submitted ? (
                     <>
+                      {timeUp && <Text style={[styles.timeUpTxt, isRtl && styles.rtl]}>{t.partyFlow.timeUpMoveOn}</Text>}
                       <TextInput
                         style={[styles.answerInput, isRtl && styles.rtl]}
                         placeholder={t.impostor.placeholder}
@@ -1007,15 +1144,16 @@ export default function ImpostorScreen() {
                     </>
                   ) : (
                     <View style={styles.waitingCard}>
-                      <ActivityIndicator color={IMPOSTOR_COLOR} />
-                      <Text style={[styles.waitingTxt, isRtl && styles.rtl]}>{t.impostor.waitingForOthers}</Text>
-                      {isHost && (
-                        <TouchableOpacity onPress={handleCloseAnswering} disabled={busy} activeOpacity={0.85}>
-                          <View style={[styles.hostBtn, { borderColor: IMPOSTOR_COLOR }]}>
-                            <Text style={[styles.hostBtnTxt, { color: IMPOSTOR_COLOR }]}>{t.impostor.startAccusingBtn}</Text>
-                          </View>
-                        </TouchableOpacity>
-                      )}
+                      {!answeringWait?.allDone && <ActivityIndicator color={IMPOSTOR_COLOR} />}
+                      {!answeringWait && <Text style={[styles.waitingTxt, isRtl && styles.rtl]}>{t.impostor.waitingForOthers}</Text>}
+                      <WaitingOn
+                        isRtl={isRtl}
+                        t={t.partyFlow}
+                        players={waitingPlayers}
+                        result={answeringWait}
+                        accentColor={IMPOSTOR_COLOR}
+                        hostAction={isHost ? { label: answeringWait && !answeringWait.allDone ? t.partyFlow.hostMoveOnBtn : t.impostor.startAccusingBtn, onPress: handleCloseAnswering, disabled: busy } : null}
+                      />
                     </View>
                   )}
                 </>
@@ -1071,15 +1209,16 @@ export default function ImpostorScreen() {
                 </TouchableOpacity>
               ) : (
                 <View style={styles.waitingCard}>
-                  <ActivityIndicator color={IMPOSTOR_COLOR} />
-                  <Text style={[styles.waitingTxt, isRtl && styles.rtl]}>{t.impostor.voteSubmittedWaiting}</Text>
-                  {isHost && (
-                    <TouchableOpacity onPress={handleCloseAccusing} disabled={busy} activeOpacity={0.85}>
-                      <View style={[styles.hostBtn, { borderColor: IMPOSTOR_COLOR }]}>
-                        <Text style={[styles.hostBtnTxt, { color: IMPOSTOR_COLOR }]}>{t.impostor.closeAccusingBtn}</Text>
-                      </View>
-                    </TouchableOpacity>
-                  )}
+                  {!accusingWait?.allDone && <ActivityIndicator color={IMPOSTOR_COLOR} />}
+                  {!accusingWait && <Text style={[styles.waitingTxt, isRtl && styles.rtl]}>{t.impostor.voteSubmittedWaiting}</Text>}
+                  <WaitingOn
+                    isRtl={isRtl}
+                    t={t.partyFlow}
+                    players={waitingPlayers}
+                    result={accusingWait}
+                    accentColor={IMPOSTOR_COLOR}
+                    hostAction={isHost ? { label: accusingWait && !accusingWait.allDone ? t.partyFlow.hostMoveOnBtn : t.impostor.closeAccusingBtn, onPress: handleCloseAccusing, disabled: busy } : null}
+                  />
                 </View>
               )}
             </View>
@@ -1323,6 +1462,7 @@ const styles = StyleSheet.create({
   playerName: { ...Typography.caption, color: Colors.text, fontWeight: "600" },
 
   minPlayersHint: { ...Typography.caption, color: Colors.muted, textAlign: "center", marginTop: Spacing.sm },
+  timeUpTxt: { ...Typography.caption, color: Colors.amber, fontWeight: "700", textAlign: "center", marginBottom: Spacing.sm },
   waitingCard: { alignItems: "center", gap: Spacing.sm, paddingVertical: Spacing.lg },
   waitingTxt: { ...Typography.body, color: Colors.sub, textAlign: "center" },
   hostBtn: { marginTop: Spacing.sm, borderWidth: 1.5, borderRadius: BorderRadius.full, paddingVertical: 8, paddingHorizontal: Spacing.lg },

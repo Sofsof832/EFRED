@@ -3,14 +3,14 @@
 // style, evolving in appearance as the player levels up. Rendered by
 // components/Companion.tsx.
 
-import type { StyleKey } from "../constants/design";
+import type { CompanionStyleKey } from "../constants/design";
 
-export type CompanionType = "anka" | "dschinn" | "saqr" | "layla";
+export type CompanionType = "anka" | "dschinn" | "saqr" | "layla" | "fanak";
 export type CompanionStage = 1 | 2 | 3 | 4 | 5;
 
 export interface CompanionDef {
   id: CompanionType;
-  style: StyleKey;
+  style: CompanionStyleKey;
   names: { de: string; ar: string; en: string };
   // Gradient: [start, end] — see components/Companion.tsx's <LinearGradient>.
   colors: [string, string];
@@ -168,17 +168,68 @@ export const COMPANIONS: Record<CompanionType, CompanionDef> = {
       ],
     },
   },
+  // Fifth companion (😈 pass): a fennec fox (Arabic الفنك, al-fanak) with a
+  // mischievous streak — sly eyes, a smirk with one fang, little horns from
+  // stage 3, a cape and green fox-fire later. Fed only by 😈 reactions
+  // ("fies & frech"), so a cheeky or provocative answer grows a playful
+  // villain instead of being downvoted. Deliberately an animal with devilish
+  // traits, not the devil himself: a literal Shaitan as a pet would read as
+  // religiously loaded to much of the Arabic-speaking audience.
+  fanak: {
+    id: "fanak",
+    style: "cheeky",
+    names: { de: "Fanak", ar: "الفنك", en: "Fanak" },
+    colors: ["#9D174D", "#A3E635"],
+    stageNames: {
+      de: ["Schelmenwelpe", "Flüsterfuchs", "Spötter", "Fürst der Frechheit", "König der Streiche"],
+      ar: ["جرو المقالب", "ثعلب الهمس", "الساخر", "أمير المشاكسة", "ملك المقالب"],
+      en: ["Prank Pup", "Whisper Fox", "Mocker", "Prince of Mischief", "King of Pranks"],
+    },
+    stories: {
+      de: [
+        "Ein winziger Schelmenwelpe mit riesigen Ohren — er hört jedes Flüstern und kichert schon, bevor überhaupt jemand den Witz zu Ende erzählt hat. Wer ihn kennenlernt, merkt schnell: Er liebt Antworten, die ein bisschen piksen.",
+        "Der Flüsterfuchs schleicht um jede Antwort herum und raunt: „Trau dich, sag's frecher.“ Mit jeder 😈-Reaktion wird sein Grinsen breiter und sein Blick ein Stück verschlagener.",
+        "Als Spötter hat er gelernt, dass ein frecher Satz manchmal mehr Wahrheit enthält als zehn höfliche. Er stichelt — nie, um wehzutun, sondern um alle wachzurütteln.",
+        "Der Fürst der Frechheit trägt zwei Hörnchen wie eine Krone und zieht grünes Fuchsfeuer hinter sich her. Wo er auftaucht, wird diskutiert, gelacht und widersprochen.",
+        "Der König der Streiche thront auf einem Wirbel aus Schatten und grünem Feuer — jede freche, gewagte Antwort war ein Streich, den er der Langeweile gespielt hat.",
+      ],
+      ar: [
+        "جرو مقالب صغير بودان كبار أوي — بيسمع كل همسة وبيضحك قبل ما حد يكمّل النكتة أصلًا. اللي يعرفه بيكتشف بسرعة: هو بيحب الإجابات اللي فيها شوية شقاوة.",
+        "ثعلب الهمس بيلف حوالين كل إجابة ويوشوش: «اتجرّأ، قولها بشقاوة أكتر». مع كل تفاعل 😈 ضحكته بتوسع ونظرته بتبقى أمكر شوية.",
+        "الساخر اتعلّم إن جملة مشاكسة ساعات بيبقى فيها حقيقة أكتر من عشر جمل مؤدبة. بيناكف — عمره ما بيقصد يجرح، بيقصد يصحّي الكل.",
+        "أمير المشاكسة لابس قرنين صغيرين زي التاج وبيسيب وراه نار ثعلب خضرا. مكان ما يظهر، الناس بتتناقش وتضحك وتعترض.",
+        "ملك المقالب قاعد على دوامة من ضل ونار خضرا — كل إجابة مشاكسة وجريئة كانت مقلب عمله في الملل.",
+      ],
+      en: [
+        "A tiny Prank Pup with enormous ears — it hears every whisper and starts giggling before anyone has even finished the joke. Get to know it and you'll learn fast: it loves answers with a little bite.",
+        "The Whisper Fox circles every answer, murmuring: 'Go on, say it cheekier.' With every 😈 reaction its grin gets wider and its look a little slyer.",
+        "As the Mocker, it has learned that one cheeky line can hold more truth than ten polite ones. It teases — never to hurt, always to wake everyone up.",
+        "The Prince of Mischief wears two little horns like a crown and trails green fox-fire behind it. Wherever it shows up, people argue, laugh and talk back.",
+        "The King of Pranks sits enthroned on a swirl of shadow and green fire — every cheeky, daring answer was a prank it played on boredom.",
+      ],
+    },
+  },
 };
 
-const STYLE_TO_COMPANION: Record<StyleKey, CompanionType> = {
+const STYLE_TO_COMPANION: Record<CompanionStyleKey, CompanionType> = {
   brave: "anka",
   funny: "dschinn",
   honest: "saqr",
   empathy: "layla",
+  cheeky: "fanak",
 };
 
-export function companionForStyle(style: StyleKey): CompanionDef {
+export function companionForStyle(style: CompanionStyleKey): CompanionDef {
   return COMPANIONS[STYLE_TO_COMPANION[style]];
+}
+
+// Same lookup for a style that comes straight from the server (an
+// answer_style enum value) — null instead of a crash if this build doesn't
+// know it yet. The 😈/Fanak pass taught that lesson: a client one release
+// behind would otherwise blow up on the first companion it can't map.
+export function companionForStyleSafe(style: string | null | undefined): CompanionDef | null {
+  if (!style || !(style in STYLE_TO_COMPANION)) return null;
+  return COMPANIONS[STYLE_TO_COMPANION[style as CompanionStyleKey]];
 }
 
 // Each companion's own progression: counts of THAT companion's style
@@ -215,10 +266,13 @@ export function nextStyleCountThreshold(count: number): number | null {
 // not the unit). Ties break toward whichever style is checked first in
 // STYLE_ORDER below, so the result is deterministic. Returns null when
 // every count is 0 (no answers yet) — callers show the mystery-egg state.
-const STYLE_ORDER: StyleKey[] = ["funny", "honest", "brave", "empathy"];
+// "cheeky" (😈 → Fanak) is last: on a tie the four original companions win.
+// supabase/sql/cheeky_reaction.sql mirrors this order server-side
+// (compute_dominant_style_and_stage) — change both together.
+const STYLE_ORDER: CompanionStyleKey[] = ["funny", "honest", "brave", "empathy", "cheeky"];
 
-export function dominantStyleFromCounts(counts: Partial<Record<StyleKey, number>>): StyleKey | null {
-  let best: StyleKey | null = null;
+export function dominantStyleFromCounts(counts: Partial<Record<CompanionStyleKey, number>>): CompanionStyleKey | null {
+  let best: CompanionStyleKey | null = null;
   let bestCount = 0;
   for (const key of STYLE_ORDER) {
     const c = counts[key] ?? 0;

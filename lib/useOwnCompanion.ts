@@ -22,7 +22,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useAuthStore } from "../store";
 import { answers as answersApi } from "./supabase";
-import type { StyleKey } from "../constants/design";
+import type { StyleKey, CompanionStyleKey } from "../constants/design";
 import {
   companionForStyle,
   stageForStyleCount,
@@ -34,7 +34,7 @@ import {
 export function useOwnCompanion(): {
   companion: CompanionDef | null;
   companionStage: CompanionStage;
-  styleCounts: Partial<Record<StyleKey, number>>;
+  styleCounts: Partial<Record<CompanionStyleKey, number>>;
   refetch: () => void;
 } {
   const userId = useAuthStore((s) => s.user?.id ?? null);
@@ -46,7 +46,7 @@ export function useOwnCompanion(): {
   const refetch = useCallback(() => setRefreshNonce((n) => n + 1), []);
 
   const localCounts = useMemo(() => {
-    const c: Partial<Record<StyleKey, number>> = {};
+    const c: Partial<Record<CompanionStyleKey, number>> = {};
     for (const entry of answerHistory) {
       // Null for Heute answers since Phase 2 (no self-picked style) —
       // skip rather than let it collect under a bogus "null" bucket.
@@ -58,7 +58,7 @@ export function useOwnCompanion(): {
     return c;
   }, [answerHistory]);
 
-  const [dbCounts, setDbCounts] = useState<Partial<Record<StyleKey, number>> | null>(null);
+  const [dbCounts, setDbCounts] = useState<Partial<Record<CompanionStyleKey, number>> | null>(null);
 
   useEffect(() => {
     if (!userId) { setDbCounts(null); return; }
@@ -67,8 +67,8 @@ export function useOwnCompanion(): {
       try {
         const rows = await answersApi.getStyleCounts(userId);
         if (cancelled) return;
-        const next: Partial<Record<StyleKey, number>> = {};
-        (rows ?? []).forEach((r) => { if (r.style) next[r.style as StyleKey] = Number(r.count) || 0; });
+        const next: Partial<Record<CompanionStyleKey, number>> = {};
+        (rows ?? []).forEach((r) => { if (r.style) next[r.style as CompanionStyleKey] = Number(r.count) || 0; });
         setDbCounts(next);
       } catch {
         if (!cancelled) setDbCounts(null);

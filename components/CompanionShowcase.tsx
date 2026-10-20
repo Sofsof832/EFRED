@@ -15,7 +15,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { Modal, View, Text, TouchableOpacity, StyleSheet, Animated, Easing, Image, ScrollView, type ImageSourcePropType } from "react-native";
 import { LinearGradient } from "expo-linear-gradient";
-import { Colors, Spacing, Typography, BorderRadius, type StyleKey } from "../constants/design";
+import { Colors, Spacing, Typography, BorderRadius, type CompanionStyleKey } from "../constants/design";
 import { translations, type Lang } from "../lib/i18n";
 import { flexRow } from "../lib/rtl";
 import { useAuthStore } from "../store";
@@ -35,19 +35,24 @@ interface CompanionShowcaseProps {
   lang: Lang;
 }
 
-// Fixed 2x2 order — matches how COMPANIONS itself is declared.
-const ORDER: CompanionType[] = ["anka", "dschinn", "saqr", "layla"];
+// Fixed order — matches how COMPANIONS itself is declared. Five since the
+// 😈 pass: two rows of two, Fanak centered alone on the third.
+const ORDER: CompanionType[] = ["anka", "dschinn", "saqr", "layla", "fanak"];
+
+// Newest companion gets a small "Neu" badge in the grid until it's unlocked.
+const NEW_COMPANION: CompanionType = "fanak";
 
 // The reaction emoji that feeds each style's companion — must match
 // ReactionBar's REACTION_EMOJIS and get_style_counts' emoji -> style
 // mapping (reaction_companion_migration.sql). honest was 💙 here before,
 // which isn't a reaction anyone can give, so the card never told players
 // that 💯 is what grows Saqr.
-const STYLE_EMOJI: Record<StyleKey, string> = {
+const STYLE_EMOJI: Record<CompanionStyleKey, string> = {
   funny: "😂",
   honest: "💯",
   brave: "🔥",
   empathy: "🤝",
+  cheeky: "😈",
 };
 
 // ── Detail-view background art ──────────────────────────────────────────
@@ -63,6 +68,7 @@ const SHOWCASE_BG: Partial<Record<CompanionType, ImageSourcePropType>> = {
   anka: require("../assets/companions/anka_showcase_bg.png"),
   dschinn: require("../assets/companions/dschinn_showcase_bg.png"),
   saqr: require("../assets/companions/saqr_showcase_bg.png"),
+  fanak: require("../assets/companions/fanak_showcase_bg.png"),
 };
 
 const HERO_CROP_ZOOM = 2.4;
@@ -91,7 +97,7 @@ export function CompanionShowcase({ visible, onClose, lang }: CompanionShowcaseP
   const langKey = lang.toLowerCase() as "de" | "ar" | "en";
   const userId = useAuthStore((s) => s.user?.id);
 
-  const [counts, setCounts] = useState<Partial<Record<StyleKey, number>>>({});
+  const [counts, setCounts] = useState<Partial<Record<CompanionStyleKey, number>>>({});
   const [loading, setLoading] = useState(true);
   // Which companion's detail view is open, or null for the 2x2 grid. Reset
   // whenever the modal closes so reopening it always lands back on the
@@ -112,9 +118,9 @@ export function CompanionShowcase({ visible, onClose, lang }: CompanionShowcaseP
       try {
         const rows = await answersApi.getStyleCounts(userId);
         if (cancelled) return;
-        const next: Partial<Record<StyleKey, number>> = {};
+        const next: Partial<Record<CompanionStyleKey, number>> = {};
         (rows ?? []).forEach((r: { style: string | null; count: number | string }) => {
-          if (r.style) next[r.style as StyleKey] = Number(r.count) || 0;
+          if (r.style) next[r.style as CompanionStyleKey] = Number(r.count) || 0;
         });
         setCounts(next);
       } catch (err) {
@@ -333,6 +339,11 @@ export function CompanionShowcase({ visible, onClose, lang }: CompanionShowcaseP
                             but a text badge makes it "sofort verständlich"
                             (immediately clear) without requiring the
                             player to notice a subtle border color. */}
+                        {!unlocked && type === NEW_COMPANION && (
+                          <View style={[styles.newBadge, { backgroundColor: def.colors[1] }]}>
+                            <Text style={styles.newBadgeTxt} numberOfLines={1}>{t.companion.newBadge}</Text>
+                          </View>
+                        )}
                         {isCurrent && (
                           <View style={[styles.currentBadge, { backgroundColor: def.colors[1] + "26", borderColor: def.colors[1] }]}>
                             <Text style={[styles.currentBadgeTxt, { color: def.colors[1] }, isRtl && styles.centerRtl]} numberOfLines={1}>
@@ -459,10 +470,12 @@ const styles = StyleSheet.create({
   stillFormingTxt: { ...Typography.caption, fontWeight: "800", color: Colors.text },
   reactionKey: { ...Typography.caption, color: Colors.sub, fontWeight: "700", textAlign: "center", marginBottom: Spacing.md },
 
-  grid: { flexDirection: "row", flexWrap: "wrap", gap: Spacing.sm },
+  // Centered so the fifth card sits in the middle of its own row instead of
+  // stretching across it.
+  grid: { flexDirection: "row", flexWrap: "wrap", gap: Spacing.sm, justifyContent: "center" },
   card: {
     flexBasis: "47%",
-    flexGrow: 1,
+    flexGrow: 0,
     backgroundColor: Colors.surface,
     borderRadius: BorderRadius.lg,
     borderWidth: 1.5,
@@ -497,6 +510,15 @@ const styles = StyleSheet.create({
     marginTop: Spacing.xs,
   },
   currentBadgeTxt: { ...Typography.label, fontWeight: "800" },
+  newBadge: {
+    position: "absolute",
+    top: Spacing.sm,
+    right: Spacing.sm,
+    borderRadius: BorderRadius.full,
+    paddingHorizontal: Spacing.sm,
+    paddingVertical: 2,
+  },
+  newBadgeTxt: { ...Typography.label, fontWeight: "900", color: "#1A2E05", letterSpacing: 0.5 },
 
   name: { ...Typography.h3, fontWeight: "800", marginTop: Spacing.xs },
   stageName: { ...Typography.caption, color: Colors.muted, marginTop: 1 },

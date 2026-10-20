@@ -2,7 +2,7 @@ import React, { useEffect, useState } from "react";
 import { View, Text, ScrollView, TouchableOpacity, ActivityIndicator, StyleSheet, RefreshControl } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useLocalSearchParams, useRouter } from "expo-router";
-import { Colors, Spacing, Typography, BorderRadius, StyleColors, type StyleKey } from "../../constants/design";
+import { Colors, Spacing, Typography, BorderRadius, StyleColors, CompanionStyleColors, type StyleKey, type CompanionStyleKey } from "../../constants/design";
 import { auth, answers as answersApi, social, users as usersApi } from "../../lib/supabase";
 import { ActionMenu } from "../../components/ActionMenu";
 import { confirmAndBlockUser, unblockUser } from "../../lib/blocking";
@@ -17,7 +17,9 @@ import { ProfileQuestionSection } from "../../components/ProfileQuestionSection"
 import { companionForStyle, stageForStyleCount, dominantStyleFromCounts } from "../../lib/companions";
 import { rankForLevel } from "../../lib/ranks";
 
-const STYLE_ORDER: StyleKey[] = ["funny", "honest", "brave", "empathy"];
+// Received-reaction styles, incl. 😈 → "cheeky" (Fanak) — this screen's
+// identity bar and companion read get_style_counts, not answers.style.
+const STYLE_ORDER: CompanionStyleKey[] = ["funny", "honest", "brave", "empathy", "cheeky"];
 const STYLE_EMOJI: Record<StyleKey, string> = { funny: "😂", honest: "💙", brave: "🔥", empathy: "🤝" };
 
 interface PublicProfile {
@@ -44,19 +46,21 @@ interface PublicAnswer {
 // get_style_counts (supabase/sql/feed_optimization.sql) returns one row per
 // style already grouped/counted server-side — one row per style, not one
 // per answer — so this sums counts per bucket instead of counting rows.
-function sumStyleCounts(rows: { style: string | null; count: number }[]): Record<StyleKey, number> {
-  const counts: Record<StyleKey, number> = { funny: 0, honest: 0, brave: 0, empathy: 0 };
+const EMPTY_STYLE_COUNTS: Record<CompanionStyleKey, number> = { funny: 0, honest: 0, brave: 0, empathy: 0, cheeky: 0 };
+
+function sumStyleCounts(rows: { style: string | null; count: number }[]): Record<CompanionStyleKey, number> {
+  const counts: Record<CompanionStyleKey, number> = { ...EMPTY_STYLE_COUNTS };
   rows.forEach((r) => {
-    if (r.style && (r.style as StyleKey) in counts) {
-      counts[r.style as StyleKey] += Number(r.count) || 0;
+    if (r.style && (r.style as CompanionStyleKey) in counts) {
+      counts[r.style as CompanionStyleKey] += Number(r.count) || 0;
     }
   });
   return counts;
 }
 
-function percentsFromCounts(counts: Record<StyleKey, number>): Record<StyleKey, number> {
+function percentsFromCounts(counts: Record<CompanionStyleKey, number>): Record<CompanionStyleKey, number> {
   const total = STYLE_ORDER.reduce((sum, k) => sum + counts[k], 0);
-  const pct: Record<StyleKey, number> = { funny: 0, honest: 0, brave: 0, empathy: 0 };
+  const pct: Record<CompanionStyleKey, number> = { ...EMPTY_STYLE_COUNTS };
   if (total === 0) return pct;
   STYLE_ORDER.forEach((k) => { pct[k] = Math.round((counts[k] / total) * 100); });
   return pct;
@@ -75,8 +79,8 @@ export default function PlayerProfileScreen() {
   const [loading, setLoading]   = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [profile, setProfile]   = useState<PublicProfile | null>(null);
-  const [stylePct, setStylePct] = useState<Record<StyleKey, number>>({ funny: 0, honest: 0, brave: 0, empathy: 0 });
-  const [styleCounts, setStyleCounts] = useState<Record<StyleKey, number>>({ funny: 0, honest: 0, brave: 0, empathy: 0 });
+  const [stylePct, setStylePct] = useState<Record<CompanionStyleKey, number>>({ ...EMPTY_STYLE_COUNTS });
+  const [styleCounts, setStyleCounts] = useState<Record<CompanionStyleKey, number>>({ ...EMPTY_STYLE_COUNTS });
   const [history, setHistory]   = useState<PublicAnswer[]>([]);
 
   const [followerCount, setFollowerCount]   = useState(0);
@@ -407,13 +411,13 @@ export default function PlayerProfileScreen() {
           <View style={styles.identityCard}>
             <View style={[styles.identityTrack, flexRow(isRtl)]}>
               {STYLE_ORDER.map((k) => stylePct[k] > 0 && (
-                <View key={k} style={{ width: `${stylePct[k]}%`, backgroundColor: StyleColors[k] }} />
+                <View key={k} style={{ width: `${stylePct[k]}%`, backgroundColor: CompanionStyleColors[k] }} />
               ))}
             </View>
             <View style={styles.identityLegend}>
               {STYLE_ORDER.map((k) => (
                 <View key={k} style={[styles.legendItem, flexRow(isRtl)]}>
-                  <View style={[styles.legendDot, { backgroundColor: StyleColors[k] }]} />
+                  <View style={[styles.legendDot, { backgroundColor: CompanionStyleColors[k] }]} />
                   <Text style={[styles.legendTxt, isRtl && styles.rtl]}>
                     {stylePct[k]}% {t.common.styles[k]}
                   </Text>

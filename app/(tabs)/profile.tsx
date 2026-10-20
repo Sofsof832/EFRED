@@ -42,6 +42,7 @@ import { RESET_PASSWORD_REDIRECT_URL } from "../../lib/deepLinks";
 import { PRIVACY_POLICY_URL, TERMS_OF_SERVICE_URL, TERMS_VERSION } from "../../lib/legal";
 import { CompanionEvolutionOverlay } from "../../components/CompanionEvolutionOverlay";
 import { NotificationBell } from "../../components/NotificationBell";
+import { CharacterCard } from "../../components/CharacterCard";
 
 // Sammlung tiles + stat cards restyle (2026-08 "bring color back" pass) —
 // one fixed color per tile, matching the Heute Zeitkapsel/Reisen tile
@@ -1079,6 +1080,9 @@ export default function ProfileScreen() {
           </Text>
         </LinearGradient>
       </View>
+
+      {/* ── Dein Charakter (+ KI-Zwilling, opt-in) — app/character.tsx ── */}
+      <CharacterCard t={t} lang={lang} isRtl={isRtl} refreshKey={refreshKey} />
 
       {/* ── Sammlung: Begleiter / Abzeichen / Rangliste ─────────── */}
       <View style={styles.sammlungSection}>

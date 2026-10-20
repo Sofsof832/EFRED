@@ -68,6 +68,9 @@ export interface Room {
   tier: string;
   round_number: number;
   total_rounds: number;
+  // Room capacity (8 for Crew/whosaidit/impostor/guessme, 100 for Big
+  // Party, 2 for Couple) — a column every room row already carries.
+  max_players?: number;
   is_active: boolean;
   is_live_event: boolean;
   creator_handle: string | null;
@@ -109,6 +112,12 @@ export interface Room {
   // is used, a mismatch (new round) means a fresh skip is available again.
   // null/undefined means never skipped at all this game.
   question_skipped_round?: number | null;
+  // Answering countdown per room (supabase/sql/party_rescue.sql): null/
+  // absent = "entspannt", no countdown — the default for every new room;
+  // a number = "mit Zeitdruck", seconds per answer. The host sets it in
+  // the lobby (rooms.setRoomTimer). Read via lib/partyFlow.ts
+  // roomTimerSeconds, never directly.
+  timer_seconds?: number | null;
 }
 
 export interface Participant {
@@ -457,11 +466,15 @@ interface ProgressState {
   // same reasoning as xp/level/streakDays elsewhere in this store).
   winStreak: number;
   // Local calendar date (todayStr()) of the last daily-question skip, or
-  // null — caps skipping a daily question at 1/day (see Heute's
-  // "Überspringen" button in app/(tabs)/index.tsx). Device-local only,
-  // same as streakLastDate: there's no server-side skip record, a skip
-  // never touches the `answers` table at all.
+  // null — caps skipping daily questions per day (see Heute's "Karte
+  // abwerfen" in app/(tabs)/index.tsx). Device-local only, same as
+  // streakLastDate: there's no server-side skip record, a skip never
+  // touches the `answers` table at all.
   lastSkipDate: string | null;
+  // How many skips were used on lastSkipDate (5-card day: 2 allowed, see
+  // lib/dailyFive.ts skipsPerDay). Missing in state persisted before the
+  // 5-card day -> a skip on lastSkipDate counts as 1.
+  skipsOnLastSkipDate?: number;
 
   addXP: (amount: number) => AddXPResult;
   recordAnswerSubmitted: () => { days: number; changed: boolean };
@@ -471,11 +484,10 @@ interface ProgressState {
   // callers can immediately compute this round's XP multiplier without a
   // second read (state updates aren't visible synchronously via get()).
   recordRoundResult: (won: boolean) => { streak: number };
-  // True until the player has already used today's one daily-question
-  // skip (lastSkipDate === todayStr()).
-  canSkipToday: () => boolean;
-  // Marks today's skip as used — call once, when the player actually
-  // taps "Überspringen", not just when the button renders.
+  // True while today's skips (default 1, 2 on a 5-card day) aren't used up.
+  canSkipToday: (maxPerDay?: number) => boolean;
+  // Counts one of today's skips — call once, when the player actually
+  // taps "Karte abwerfen", not just when the button renders.
   recordSkip: () => void;
   // Supabase is the single source of truth for xp/level/streak/total
   // answers — called on login and after every XP-awarding action so this
@@ -520,6 +532,7 @@ export const useProgressStore = create<ProgressState>()(
       pendingWin: false,
       winStreak: 0,
       lastSkipDate: null,
+      skipsOnLastSkipDate: 0,
 
       addXP: (amount) => {
         const prevLevel = get().level;
@@ -558,8 +571,19 @@ export const useProgressStore = create<ProgressState>()(
         return { streak };
       },
 
-      canSkipToday: () => get().lastSkipDate !== todayStr(),
-      recordSkip: () => set({ lastSkipDate: todayStr() }),
+      canSkipToday: (maxPerDay = 1) => {
+        const { lastSkipDate, skipsOnLastSkipDate } = get();
+        if (lastSkipDate !== todayStr()) return true;
+        return (skipsOnLastSkipDate ?? 1) < Math.max(1, maxPerDay);
+      },
+      recordSkip: () => {
+        const today = todayStr();
+        const { lastSkipDate, skipsOnLastSkipDate } = get();
+        set({
+          lastSkipDate: today,
+          skipsOnLastSkipDate: lastSkipDate === today ? (skipsOnLastSkipDate ?? 1) + 1 : 1,
+        });
+      },
 
       setFromDB: (xp, level, streakDays, totalAnswers, streakLastDate, winStreak) =>
         set((state) => ({
@@ -583,7 +607,7 @@ export const useProgressStore = create<ProgressState>()(
               : state.pendingEvolution,
         })),
 
-      reset: () => set({ xp: 0, level: 1, streakDays: 0, streakLastDate: null, totalAnswers: 0, winStreak: 0, lastSkipDate: null }),
+      reset: () => set({ xp: 0, level: 1, streakDays: 0, streakLastDate: null, totalAnswers: 0, winStreak: 0, lastSkipDate: null, skipsOnLastSkipDate: 0 }),
       setPendingEvolution: (pendingEvolution) => set({ pendingEvolution }),
       setPendingWin: (pendingWin) => set({ pendingWin }),
     }),
@@ -598,6 +622,7 @@ export const useProgressStore = create<ProgressState>()(
         totalAnswers: state.totalAnswers,
         winStreak: state.winStreak,
         lastSkipDate: state.lastSkipDate,
+        skipsOnLastSkipDate: state.skipsOnLastSkipDate,
       }),
     }
   )
@@ -636,7 +661,16 @@ export const useRoomStore = create<RoomState>()((set, get) => ({
   isHost: false,
   hostToken: null,
 
-  setRoom: (room) => set({ room }),
+  // isHost follows the room row: once someone takes the game over
+  // ("Spielleitung übernehmen", room-actions' claim_host), every client
+  // gets the rooms UPDATE with the new host_id and its host controls
+  // appear/disappear by themselves. Rooms without a host_id (historical
+  // guest-hosted duels) keep whatever enterRoom set.
+  setRoom: (room) => set((state) => {
+    if (!room?.host_id) return { room };
+    const me = useAuthStore.getState().user?.id ?? null;
+    return { room, isHost: me ? room.host_id === me : state.isHost };
+  }),
   setParticipants: (participants) => set({ participants }),
   addParticipant: (p) =>
     set((state) => ({
@@ -659,6 +693,57 @@ export const useRoomStore = create<RoomState>()((set, get) => ({
     set({ room: null, participants: [], channel: null, isHost: false, hostToken: null });
   },
 }));
+
+// ── Last room ("Zurück ins Spiel") ──────────────────────────
+// The one room this device was last playing in, persisted so an app
+// restart, a crash or a closed tab doesn't throw the player out of a
+// running game: the Party tab offers to go straight back in (checked
+// against the server first — see party.tsx's resume card). Kept up to date
+// centrally by lib/useRoomHeartbeat.ts (set while in a running room,
+// cleared when the room ends/closes or the player leaves); guestName is
+// only for guests, who rejoin under their nickname.
+export interface LastRoom {
+  code: string;
+  mode: string;
+  roomId: string;
+  savedAt: number;
+  guestName?: string | null;
+}
+
+interface LastRoomState {
+  last: LastRoom | null;
+  remember: (r: Omit<LastRoom, "savedAt" | "guestName"> & { guestName?: string | null }) => void;
+  setGuestName: (roomId: string, guestName: string | null) => void;
+  forget: (roomId?: string) => void;
+}
+
+export const useLastRoomStore = create<LastRoomState>()(
+  persist(
+    (set) => ({
+      last: null,
+      remember: (r) => set((state) => ({
+        last: {
+          code: r.code,
+          mode: r.mode,
+          roomId: r.roomId,
+          savedAt: Date.now(),
+          // keep a guest name already known for this same room
+          guestName: r.guestName !== undefined ? r.guestName : (state.last?.roomId === r.roomId ? state.last.guestName ?? null : null),
+        },
+      })),
+      setGuestName: (roomId, guestName) => set((state) => (
+        state.last?.roomId === roomId ? { last: { ...state.last, guestName } } : state
+      )),
+      forget: (roomId) => set((state) => (
+        !roomId || state.last?.roomId === roomId ? { last: null } : state
+      )),
+    }),
+    {
+      name: "efred-last-room",
+      storage: createJSONStorage(() => AsyncStorage),
+    }
+  )
+);
 
 // ── Notifications Store (local daily reminder + one-time pre-prompt) ──
 // See lib/notifications.ts for the actual expo-notifications scheduling

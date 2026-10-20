@@ -85,10 +85,19 @@ describe("timer: expiry keeps the draft, never publishes", () => {
   });
 
   it("after expiry the input stays editable and the note explains it", () => {
-    expect(idx).toContain("{phase === \"answering\" && !!supaQuestion && timerExpired && (");
+    // Kartentisch: the note sits under the card, inside the answering block.
+    const below = between("{/* ── Under the card while answering: one primary action ── */}", "PHASE: RESULTS");
+    expect(below).toContain("{phase === \"answering\" && !!supaQuestion && (");
+    expect(below).toContain("{timerExpired && (");
     expect(idx).toContain("input.trim() ? t.home.timeUpDraftKept(ANSWER_TIME) : t.home.timeUpEmpty(ANSWER_TIME)");
-    // the answering block (input + send button) is not gated on the timer
-    expect(idx).toContain("{phase === \"answering\" && !!supaQuestion && (\n              <View>\n                <View style={styles.inputWrap}>");
+    // the writing area on the card (input) and the send button are not gated
+    // on the timer (5-card day: an opinion card's side chips come first)
+    const writing = between("{phase === \"answering\" && !!supaQuestion && (\n                        <>", "{/* PHASE: RESULTS");
+    expect(writing).toContain("<View style={[styles.writeDivider");
+    expect(writing).toContain("onChangeText={handleInputChange}");
+    expect(writing).not.toMatch(/timerExpired/);
+    expect(below).toContain("onPress={submitAnswer}");
+    expect(below).not.toMatch(/disabled=\{[^}]*timerExpired/);
   });
 
   it("the note says it plainly in DE/EN/AR: the 90 s are over, the answer stays, edit and send yourself, nothing auto-sent", () => {
@@ -117,9 +126,10 @@ describe("manual send: the one publish path", () => {
     expect(canSubmitAnswer("hi", true)).toBe(false); // concurrent second tap
   });
 
-  it("the send button calls submitAnswer, disabled only for empty text", () => {
+  it("the send button calls submitAnswer, disabled only for empty text (or a missing side on an opinion card)", () => {
     expect(idx).toContain("onPress={submitAnswer}");
-    expect(idx).toContain("disabled={!input.trim()}");
+    expect(idx).toContain("disabled={!canPlay}");
+    expect(idx).toContain("const canPlay = !!input.trim() && !needsChoice;");
     expect(submitAnswer).not.toContain("timerExpired)"); // expiry never blocks sending
   });
 
@@ -155,7 +165,7 @@ describe("peek → answer keeps the draft for the same question", () => {
   it("a genuinely new question and a language switch still reset the input (unchanged)", () => {
     const fresh = between("const enterFreshRound = async (questionId: string, dailyDate: string | null | undefined) => {", "const handleAnswerNow = () => {");
     expect(fresh).toContain('setInput("");');
-    const langReset = between("// ── Reset when global lang changes", "// ── Lang switch");
+    const langReset = between("// ── Reset when global lang changes", "}, [lang]);");
     expect(langReset).toContain('setInput("");');
   });
 });
@@ -182,8 +192,9 @@ describe("signup gate keeps the draft", () => {
 
   it("the signup hint is not shown twice: no focus nudge on Heute's input", () => {
     expect(idx).not.toContain("maybeShowSignupNudge(");
-    // guest end-of-day: one profile CTA (DayDoneNextAction), banner hidden then
-    expect(idx).toContain("{!isDayDone && <ProfileBanner lang={lang} />}");
+    // guest end-of-day: one profile CTA (DayDoneNextAction), banner hidden
+    // then (Kartentisch: and while a card is in play — the send gate is the prompt)
+    expect(idx).toContain("{phase === \"results\" && !isDayDone && <ProfileBanner lang={lang} />}");
   });
 });
 
@@ -201,7 +212,7 @@ describe("analytics fire at most once", () => {
     expect(track).toHaveBeenCalledTimes(1);
     expect((idx.match(/trackDailyAnswerStarted\(/g) ?? []).length).toBe(1);
     expect(idx).toContain("onChangeText={handleInputChange}");
-    expect(idx).toContain("onPress={() => handleInputChange(applyStarter(input, s, ANSWER_MAX_LENGTH))}");
+    expect(idx).toContain("onPress={() => handleInputChange(applyStarter(input, s, answerMax))}");
   });
 
   it("each event has exactly one call site on Heute", () => {
@@ -252,7 +263,8 @@ describe("results stay understandable: own answer, payoff, counts", () => {
   });
 
   it("own answer card with its reaction count in words, plus the social payoff and companion moment", () => {
-    expect(idx).toContain("<Text style={[styles.ownAnswerTitle, isRtl && styles.rtl]}>{t.home.yourAnswerTitle}</Text>");
+    // Kartentisch: the own answer is written on the played card
+    expect(idx).toContain("<Text style={[styles.playedLabel, { color: cardSuit.ink }, isRtl && styles.rtl]}>{t.home.yourAnswerTitle}</Text>");
     expect(idx).toContain("? `❤️ ${t.home.reactionsCount(ownAnswer.reactionCount)}`");
     expect(idx).toContain(": t.home.ownNoReactionsYet}");
     expect(idx).toContain("<SocialPayoffCard");

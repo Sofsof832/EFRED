@@ -53,6 +53,8 @@ import { QuestionAttribution } from "../../../components/QuestionAttribution";
 import { CoupleCompatibilityShareCard } from "../../../components/CoupleCompatibilityShareCard";
 import { showAlert, confirmAlert } from "../../../lib/alert";
 import { alertIfUgcError } from "../../../lib/ugcAlert";
+import { roomTimerSeconds } from "../../../lib/partyFlow";
+import { roomErrorKind, roomErrorText } from "../../../lib/roomErrors";
 import {
   COUPLE_LEVELS,
   coupleLevelIndexForRound,
@@ -64,6 +66,9 @@ import {
 
 type Phase = "entry" | "lobby" | "levelup" | "answering" | "revealing" | "ended";
 
+// The countdown is gone by default ("entspannt"): a couple answers at
+// their own pace — it never did anything when it hit zero anyway, it only
+// added pressure. Shown again only for a room with rooms.timer_seconds set.
 const ANSWER_TIME = 45;
 const HEART_COUNT = 6;
 const LEVEL_EMOJI = ["👀", "🦋", "✨", "🔥", "💬", "🤝", "🕊️", "💫"];
@@ -244,7 +249,7 @@ async function refetchAnswers() {
 
 export default function CoupleScreen() {
   const insets = useSafeAreaInsets();
-  const { prefillCode, coupleMode: coupleModeParamRaw } = useLocalSearchParams<{ prefillCode?: string; coupleMode?: string }>();
+  const { prefillCode, coupleMode: coupleModeParamRaw, autoJoin } = useLocalSearchParams<{ prefillCode?: string; coupleMode?: string; autoJoin?: string }>();
   // Only "new"/"deep" are ever meaningful — anything else (missing param,
   // a stray value) falls back to undefined, which is the pre-existing
   // "all 8 sub-levels" behavior everywhere below.
@@ -295,6 +300,7 @@ export default function CoupleScreen() {
   // "new"/"deep" room is secretly carved out of.
   const gameStartRoundRef = useRef<number | null>(null);
   const autoStartedRef = useRef(false);
+  const autoJoinDoneRef = useRef<string | null>(null);
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   // The room THIS screen entered — every game-mode tab stays mounted and
   // shares useRoomStore.room (and isHost), so effects/actions here must
@@ -563,7 +569,13 @@ export default function CoupleScreen() {
     setPartnerChoice(null);
     setAnswers([]);
     setPhase("answering");
-    startTimer();
+    const seconds = roomTimerSeconds(useRoomStore.getState().room);
+    if (seconds) {
+      setTimeLeft(seconds);
+      startTimer();
+    } else {
+      stopTimer();
+    }
   };
 
   // Reads both partners' agree/disagree choices for the CURRENT round from
@@ -615,11 +627,30 @@ export default function CoupleScreen() {
 
     if (roomRow.phase === "playing") {
       beginAnswering();
+      // Back in a running round ("Zurück ins Spiel"): an answer already
+      // sent counts — the reveal opens as soon as the partner's is in.
+      void restoreOwnAnswer();
     } else if (roomRow.phase === "ended") {
       setPhase("ended");
     } else {
       setPhase("lobby");
     }
+  };
+
+  const restoreOwnAnswer = async () => {
+    const me = currentUser?.id;
+    if (!me) return;
+    await refetchAnswers();
+    const mine = useGameStore.getState().answers.find((a) => a.user_id === me);
+    if (!mine || !isOwn()) return;
+    mySubmittedAnswerId.current = mine.id;
+    setSubmitted(true);
+  };
+
+  // Plain-words create/join errors (lib/roomErrors.ts).
+  const explainRoomError = (err: unknown, fallbackTitle: string, fallbackMsg: string) => {
+    const text = roomErrorText(roomErrorKind(err), t.partyFlow.errors, err);
+    showAlert(text ? "" : fallbackTitle, text ?? fallbackMsg);
   };
 
   const handleCreate = async () => {
@@ -651,16 +682,16 @@ export default function CoupleScreen() {
       enterRoom(roomRow as Room, true);
     } catch (err) {
       if (alertIfUgcError(err, t)) return;
-      showAlert(t.couple.createFailedTitle, t.couple.createFailedMsg);
+      explainRoomError(err, t.couple.createFailedTitle, t.couple.createFailedMsg);
     } finally {
       setBusy(false);
     }
   };
 
-  const handleJoin = async () => {
+  const handleJoin = async (codeOverride?: string) => {
     // Bug #8 fix — see enterRoom's comment.
     autoStartedRef.current = false;
-    const code = joinInput.trim().toUpperCase();
+    const code = (codeOverride ?? joinInput).trim().toUpperCase();
     const trimmedGuestName = guestName.trim();
     if (code.length < 6) {
       showAlert(t.couple.invalidCodeTitle, t.couple.invalidCodeMsg);
@@ -703,7 +734,7 @@ export default function CoupleScreen() {
         showAlert(t.couple.notLoggedInTitle, t.couple.notLoggedInMsg);
         return;
       }
-      showAlert(t.couple.invalidCodeTitle, t.couple.invalidCodeMsg);
+      explainRoomError(err, t.couple.invalidCodeTitle, t.couple.invalidCodeMsg);
     } finally {
       setBusy(false);
     }
@@ -942,7 +973,16 @@ export default function CoupleScreen() {
   // other four modes) — onExit/roomCode/timer are the only overlap.
   const hudRoundLabel = phase === "answering" ? t.couple.roundLabel(relativeRoundNumber, relativeTotalRounds) : undefined;
   const hudRoundCompact = phase === "answering" ? `${relativeRoundNumber}/${relativeTotalRounds}` : undefined;
-  const hudTimerSeconds = phase === "answering" && !submitted ? timeLeft : undefined;
+  const hudTimerSeconds = phase === "answering" && !submitted && roomTimerSeconds(room) ? timeLeft : undefined;
+
+  // "Zurück ins Spiel" from the Party tab lands here with ?autoJoin=CODE.
+  useEffect(() => {
+    if (typeof autoJoin !== "string" || !autoJoin || autoJoinDoneRef.current === autoJoin) return;
+    if (phase !== "entry" || busy || !currentUser) return;
+    autoJoinDoneRef.current = autoJoin;
+    void handleJoin(autoJoin);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [autoJoin, phase, busy, currentUser?.id]);
   const hudPlayersLabel = phase === "lobby" ? `${participants.length}/2` : undefined;
 
   return (
@@ -1061,7 +1101,7 @@ export default function CoupleScreen() {
                     styles.joinBtn,
                     (joinInput.trim().length < 6 || busy || (!currentUser && !guestName.trim())) && styles.joinBtnOff,
                   ]}
-                  onPress={handleJoin}
+                  onPress={() => handleJoin()}
                   disabled={joinInput.trim().length < 6 || busy || (!currentUser && !guestName.trim())}
                   activeOpacity={0.85}
                 >

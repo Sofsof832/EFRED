@@ -19,16 +19,17 @@
 import React from "react";
 import { View, Text, TouchableOpacity, StyleSheet } from "react-native";
 import { useRouter } from "expo-router";
-import { Colors, Spacing, Typography, BorderRadius, type StyleKey } from "../constants/design";
+import { Colors, Spacing, Typography, BorderRadius, type CompanionStyleKey } from "../constants/design";
 import { translations, type Lang } from "../lib/i18n";
 import { companionForStyle } from "../lib/companions";
 import { flexRow } from "../lib/rtl";
 
-const REACTION_LEGEND: { emoji: string; style: StyleKey }[] = [
+const REACTION_LEGEND: { emoji: string; style: CompanionStyleKey }[] = [
   { emoji: "😂", style: "funny" },
   { emoji: "💯", style: "honest" },
   { emoji: "🔥", style: "brave" },
   { emoji: "🤝", style: "empathy" },
+  { emoji: "😈", style: "cheeky" },
 ];
 
 interface SocialPayoffCardProps {

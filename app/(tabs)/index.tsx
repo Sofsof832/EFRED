@@ -13,23 +13,26 @@ import {
   ActivityIndicator,
   RefreshControl,
   Share,
+  useWindowDimensions,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
 import * as Haptics from "expo-haptics";
 import { safeImpact, safeNotification } from "../../lib/haptics";
 import { playSound } from "../../lib/sound";
-import { Colors, Spacing, Typography, BorderRadius } from "../../constants/design";
+import { Colors, Spacing, Typography, BorderRadius, CompanionStyleColors, TextOnGold, type CompanionStyleKey } from "../../constants/design";
 import { useIsFocused } from "@react-navigation/native";
 import { useLangStore, useProgressStore, useAuthStore, useNotificationStore } from "../../store";
-import { translations, LANGS, type Lang } from "../../lib/i18n";
+import { translations, type Lang } from "../../lib/i18n";
 import { flexRow } from "../../lib/rtl";
 import { useAccentColor } from "../../lib/useAccentColor";
 import { supabase, auth, questions as questionsApi, answers as answersApi, stats as statsApi, social } from "../../lib/supabase";
 import type { Enums } from "../../lib/database.types";
 import { Avatar } from "../../components/Avatar";
 import { ComboBadge } from "../../components/ComboBadge";
-import { Companion, CompanionEgg, type CompanionHandle } from "../../components/Companion";
+import { Companion, CompanionEgg, type CompanionHandle, type CompanionMood } from "../../components/Companion";
+import { CompanionBubble } from "../../components/CompanionBubble";
+import { Shimmer } from "../../components/Shimmer";
 import { CompanionShowcase } from "../../components/CompanionShowcase";
 import { useOwnCompanion } from "../../lib/useOwnCompanion";
 import { nextStyleCountThreshold, STYLE_COUNT_THRESHOLDS } from "../../lib/companions";
@@ -38,7 +41,7 @@ import { ShareCard } from "../../components/ShareCard";
 import {
   DailySummaryShareCard,
   CARD_WIDTH as SUMMARY_CARD_WIDTH,
-  CARD_HEIGHT as SUMMARY_CARD_HEIGHT,
+  summaryCardHeight,
   type DailyQA,
 } from "../../components/DailySummaryShareCard";
 import { captureAndShare, CAPTURE_TIMEOUT_MS_SUMMARY, answerDeepLink, profileDeepLink } from "../../lib/share";
@@ -71,9 +74,16 @@ import { NotificationBell } from "../../components/NotificationBell";
 import { ActionMenu, type ActionMenuItem } from "../../components/ActionMenu";
 import { useBlockStore, isUserBlocked, canBlockUser, confirmAndBlockUser } from "../../lib/blocking";
 import { LinearGradient } from "expo-linear-gradient";
-
-// Wrap once at module level
-const AnimatedTouchable = Animated.createAnimatedComponent(TouchableOpacity);
+import {
+  CardBack, CardFace, CardFan, CardStamp, DealtCard, DeckProgress, TableCard,
+  CARD_PAPER, suitForCard, type DealtCardHandle,
+} from "../../components/PlayingCard";
+import {
+  cardKindFor, parseAnswerOptions, answerLimitFor, usesTimer, skipsPerDay, choiceSplit, pickOtherSide,
+  contextFor, sourceFor, isCurrentQuestion, laneForTopic, type CardKind,
+} from "../../lib/dailyFive";
+import { CurrentBadge, NewsContext, ChoiceChips, PlayedChoice, ChoiceTag, ChoiceSplitView } from "../../components/TodayCardExtras";
+import { TwinGuess } from "../../components/TwinGuess";
 
 // ── Types ──────────────────────────────────────────────────────
 // Phase 2: style picker and voting removed — answering now starts
@@ -107,7 +117,30 @@ interface Answer {
   // Guest's own display name (answers.guest_name) — null/undefined for a
   // registered user's answer.
   guestName?: string | null;
+  // Picked answer option on an opinion card (answers.choice, supabase/sql/
+  // daily_five.sql) — null for open questions and every older answer.
+  choice?: number | null;
 }
+
+// One of today's daily questions as getDaily() returns it. The fields from
+// daily_five.sql are optional: absent until it runs.
+type DailyQuestionRow = {
+  id: string; text_de: string; text_ar: string; text_en: string | null;
+  submitted_by_user_id?: string | null; show_author?: boolean; submitter?: { username: string } | null;
+  question_type?: string;
+  // Publication day (questions.daily_date = today for Heute) — the key for
+  // "already answered" (one answer per publication, lib/dailyAnswerGuard.ts).
+  daily_date?: string | null;
+  daily_slot?: number;
+  topic?: string | null;
+  answer_options?: unknown;
+  news_context_de?: string | null;
+  news_context_ar?: string | null;
+  news_context_en?: string | null;
+  news_source_name?: string | null;
+  news_source_url?: string | null;
+  valid_until?: string | null;
+};
 
 // ── Static content ─────────────────────────────────────────────
 const STYLE_META: { key: Style; emoji: string; color: string }[] = [
@@ -117,16 +150,14 @@ const STYLE_META: { key: Style; emoji: string; color: string }[] = [
   { key: "empathy", emoji: "🤝", color: Colors.accent },
 ];
 
-// Daily question card — the app-wide questionCardGradient token (3-stop
-// bold purple diagonal), not a locally-invented gradient. Text painted
-// directly on this gradient is hardcoded white (see qText/typeBadgeTxt
-// below) rather than Colors.text — same value today, but this gradient is
-// always dark purple regardless of theme, so it shouldn't follow a token
-// that could mean "dark text for a light card" elsewhere. One flourish
-// emoji per questions.question_type (supabase/sql/question_types.sql).
-// Emoji only; the label text is looked up per-render via t.home.typeX
-// (see questionTypeLabel below) since it needs the active language.
-const QUESTION_CARD_GRADIENT = Colors.questionCardGradient;
+// World-mood rows: the four style rows plus 😈 (reaction-only "cheeky",
+// Fanak). STYLE_META itself stays four — it also drives the style badges
+// of historical answers, which can never be "cheeky".
+const MOOD_META: { key: CompanionStyleKey; emoji: string; color: string }[] = [
+  ...STYLE_META,
+  { key: "cheeky", emoji: "😈", color: CompanionStyleColors.cheeky },
+];
+
 // "Antwort des Tages" card background — diagonal amber -> bg, same
 // tinted-toward-surface idiom as WeeklyArchive.tsx's own ANSWERED_GRADIENT.
 const AOTD_GRADIENT: [string, string] = [Colors.amber + "35", Colors.bg];
@@ -134,27 +165,19 @@ const AOTD_GRADIENT: [string, string] = [Colors.amber + "35", Colors.bg];
 // black), painted behind everything as the root's first child (see the
 // JSX below) instead of styles.root's flat backgroundColor fallback.
 const SCREEN_BG_GRADIENT: [string, string, string] = [Colors.bgGradientStart, Colors.bgGradientMid, Colors.bgGradientEnd];
-const QUESTION_TYPE_EMOJI: Record<string, string> = {
-  hypothetical: "💭",
-  confession:   "🤫",
-  memory:       "📸",
-  dilemma:      "⚖️",
-  hot_take:     "🔥",
-  prediction:   "🔮",
-  persuade:     "🗣️",
-  superlative:  "🏆",
-  // ⚖️ is already dilemma's — judgment gets 🧭 (moral compass) instead of
-  // the user-suggested ⚖️ to avoid a duplicate icon on the type pill.
-  judgment:     "🧭",
-  perspective:  "🫂",
-};
 
 // ANSWER_TIME (90 s, Phase 9) lives in lib/dailyTimer.ts together with the
 // Block 2B expiry rule: running out never sends anything, the draft stays.
 
-// Daily Question answer cap — 150 (was 80). Single source of truth for
-// the input's hard cap, its counter, and the shake-at-limit trigger below.
-const ANSWER_MAX_LENGTH = 150;
+// Warning inks printed on the ivory card (timer, char counter) — darker
+// than Colors.red/amber, which are made for the purple surfaces.
+const CARD_RED = "#B91C1C";
+const CARD_AMBER = "#B45309";
+
+// Daily Question answer cap — 150 (was 80); story cards (memory /
+// confession, 5-card day) allow 500 — see answerLimitFor in lib/dailyFive
+// .ts, which the input's hard cap, its counter and the shake-at-limit
+// trigger below all read (answerMax).
 
 // World Pulse Teaser count formatting — "23.4k" above 1000, plain digits
 // below (no point abbreviating "340").
@@ -184,6 +207,7 @@ function mapAnswerRow(r: any, isOwn: boolean): Answer {
     username: r.users?.username ?? null,
     avatarUrl: r.users?.avatar_url ?? null,
     guestName: r.guest_name ?? null,
+    choice: typeof r.choice === "number" ? r.choice : null,
   };
 }
 
@@ -191,8 +215,9 @@ function mapAnswerRow(r: any, isOwn: boolean): Answer {
 export default function HomeScreen() {
   const insets = useSafeAreaInsets();
   const router = useRouter();
-  const { lang, setLang } = useLangStore();
+  const { lang } = useLangStore();
   const t = translations[lang];
+  const { width: windowWidth } = useWindowDimensions();
 
   const [phase,    setPhase]    = useState<Phase>("answering");
   const [input,    setInput]    = useState("");
@@ -301,6 +326,27 @@ export default function HomeScreen() {
     if (reactionVisible) reactionCompanionRef.current?.triggerReaction("win");
   }, [reactionVisible]);
   const [levelUpValue, setLevelUpValue] = useState<number | null>(null);
+  // "Lebendige Begleiter" — the companion jumps into the level-up moment
+  // too and fires its element (it cheers; a level-up is still not the
+  // companion growing — see pendingEvolution's comment in profile.tsx).
+  const levelUpCompanionRef = useRef<CompanionHandle>(null);
+  useEffect(() => {
+    if (levelUpValue === null) return;
+    const timer = setTimeout(() => levelUpCompanionRef.current?.triggerReaction("win"), 120);
+    return () => clearTimeout(timer);
+  }, [levelUpValue]);
+
+  // Typing pulse for the card companion's mood: true while keystrokes keep
+  // coming, false ~1.4 s after the last one (so it hypes up with the player
+  // instead of for the whole 90 s).
+  const [isTyping, setIsTyping] = useState(false);
+  const typingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pulseTyping = () => {
+    setIsTyping(true);
+    if (typingTimerRef.current) clearTimeout(typingTimerRef.current);
+    typingTimerRef.current = setTimeout(() => setIsTyping(false), 1400);
+  };
+  useEffect(() => () => { if (typingTimerRef.current) clearTimeout(typingTimerRef.current); }, []);
   const [streakBrokenVisible, setStreakBrokenVisible] = useState(false);
   const goldFlashAnim = useRef(new Animated.Value(0)).current;
   const goldTextOpacity = useRef(new Animated.Value(0)).current;
@@ -315,33 +361,18 @@ export default function HomeScreen() {
   // supaQuestion holds the raw row (both languages) so switching lang just
   // re-derives questionText below — it never triggers a second fetch, so
   // toggling DE/AR/EN doesn't change which question is on screen.
-  const [supaQuestion, setSupaQuestion] = useState<{
-    id: string; text_de: string; text_ar: string; text_en: string | null;
-    submitted_by_user_id?: string | null; show_author?: boolean; submitter?: { username: string } | null;
-    question_type?: string;
-    // Publication day (questions.daily_date = today for Heute) — the key for
-    // "already answered" (one answer per publication, lib/dailyAnswerGuard.ts).
-    daily_date?: string | null;
-  } | null>(null);
+  const [supaQuestion, setSupaQuestion] = useState<DailyQuestionRow | null>(null);
   const [questionLoading, setQuestionLoading] = useState(true);
   const backendLiveRef = useRef(false);
 
-  // ── Daily questions: exactly 3 per day, admin-confirmed (see
-  // supabase/sql/daily_confirm.sql) — the player steps through them in
-  // sequence (dailyIndex 0→1→2), then lands on the end-of-day state.
-  // Empty array means the admin hasn't confirmed today's 3 questions yet
-  // — this screen then shows the "coming soon" state instead of a
-  // question (see the dailyNotConfigured render branch and the
-  // mount-fetch effect below). There is no other question source anymore
-  // — no random/bonus fallback.
-  const [dailyQuestions, setDailyQuestions] = useState<
-    {
-      id: string; text_de: string; text_ar: string; text_en: string | null;
-      submitted_by_user_id?: string | null; show_author?: boolean; submitter?: { username: string } | null;
-      question_type?: string;
-      daily_date?: string | null;
-    }[]
-  >([]);
+  // ── Daily questions: 3 per day, or 5 once the 5-card switch is on
+  // (supabase/sql/daily_five.sql) — the player steps through them in
+  // sequence (dailyIndex 0→1→…), then lands on the end-of-day state.
+  // Empty array means nothing is published for today yet — this screen
+  // then shows the "coming soon" state instead of a question (see the
+  // dailyNotConfigured render branch and the mount-fetch effect below).
+  // There is no other question source — no random/bonus fallback.
+  const [dailyQuestions, setDailyQuestions] = useState<DailyQuestionRow[]>([]);
   const [dailyIndex, setDailyIndex] = useState(0);
   // Accumulates the player's own answer (text + style) for each daily
   // question they've reached results on, keyed by question id — filled by
@@ -430,7 +461,7 @@ export default function HomeScreen() {
     return () => { cancelled = true; };
   }, []);
 
-  const [worldStats, setWorldStats] = useState<Record<Style, number> | null>(null);
+  const [worldStats, setWorldStats] = useState<Partial<Record<CompanionStyleKey, number>> | null>(null);
   // World Pulse Teaser (pre-answer FOMO strip) — today's total_answers from
   // daily_stats, independent of worldStats above (which is the style-mix
   // bar and only loads once results are shown). Null/0 hides the teaser
@@ -450,9 +481,9 @@ export default function HomeScreen() {
   };
 
   const questionText = pickQuestionText(supaQuestion, lang) ?? t.home.question;
-  // Question-type pill badge on the card — see QUESTION_TYPE_EMOJI above
-  // for the emoji half; this is the language-dependent label half, so it
-  // has to live inside the component (needs `t`), not next to that const.
+  // The card's ribbon (question type) — the suit glyph/ink half lives in
+  // components/PlayingCard.tsx (suitForCard / suitForType); this is the language-dependent
+  // label half, so it has to live inside the component (needs `t`).
   const questionTypeLabel = (qt: string | null | undefined): string => {
     switch (qt) {
       case "hypothetical": return t.home.typeHypothetical;
@@ -468,9 +499,24 @@ export default function HomeScreen() {
       default:                    return t.home.typeHypothetical;
     }
   };
-  // Block 2B — type-specific placeholder + optional starters
-  // (lib/answerStarters.ts, copy in t.home.answerPrompts).
-  const answerPrompt = answerPromptFor(t.home.answerPrompts, supaQuestion?.question_type, t.home.placeholder);
+  // 5-card day ribbon: the card's name, then what kind of question it is —
+  // "Welt heute · Krieg & Frieden", "Deine Meinung · Dilemma". A 3-card day
+  // keeps the plain type label.
+  const topicLabel = (topic: string | null | undefined): string | null =>
+    topic && topic in t.today5.topics ? t.today5.topics[topic as keyof typeof t.today5.topics] : null;
+  const kindLabel = (kind: CardKind): string =>
+    kind === "world" ? t.today5.laneWorld
+      : kind === "sport" ? t.today5.laneSport
+      : kind === "ai" ? t.today5.laneAi
+      : kind === "story" ? t.today5.story
+      : t.today5.opinion;
+  const ribbonFor = (q: DailyQuestionRow | null): string | null => {
+    if (!q) return null;
+    const kind = cardKindFor(q, cardsToday);
+    if (!kind) return q.question_type ? questionTypeLabel(q.question_type) : null;
+    const sub = laneForTopic(q.topic) ? topicLabel(q.topic) : q.question_type ? questionTypeLabel(q.question_type) : null;
+    return sub ? `${kindLabel(kind)} · ${sub}` : kindLabel(kind);
+  };
   // The question flow (style/answering/voting/results) only ever renders
   // once supaQuestion is set (see the dailyNotConfigured render branch
   // below), so "" here is an unreachable-in-practice placeholder, not a
@@ -480,6 +526,37 @@ export default function HomeScreen() {
   // day and is then answerable again, so "answered" is always per
   // (question, daily_date) — never per question id alone.
   const effectiveDailyDate = supaQuestion?.daily_date ?? null;
+
+  // ── 5-card day (lib/dailyFive.ts): what this card is and how it plays.
+  // All derived from the question itself, never from the slot number.
+  const cardsToday = dailyQuestions.length;
+  const skipLimit = skipsPerDay(cardsToday);
+  const cardKind: CardKind | null = cardKindFor(supaQuestion, cardsToday);
+  const answerOptions = parseAnswerOptions(supaQuestion?.answer_options);
+  const answerMax = answerLimitFor(supaQuestion);
+  const timerOn = usesTimer(supaQuestion);
+  const newsContext = contextFor(supaQuestion, lang);
+  const newsSource = sourceFor(supaQuestion);
+  const isCurrent = isCurrentQuestion(supaQuestion);
+  // Picked side per question (opinion cards) — kept per question id so a
+  // peek, a language switch or the trip to sign-up never loses it.
+  const [choiceByQuestion, setChoiceByQuestion] = useState<Record<string, number>>({});
+  const currentChoice: number | null = effectiveQuestionId ? choiceByQuestion[effectiveQuestionId] ?? null : null;
+  const needsChoice = !!answerOptions && currentChoice === null;
+  const selectChoice = (i: number) => {
+    if (!effectiveQuestionId) return;
+    safeImpact(Haptics.ImpactFeedbackStyle.Light);
+    setChoiceByQuestion((prev) => ({ ...prev, [effectiveQuestionId]: i }));
+  };
+  // Block 2B — type-specific placeholder + optional starters
+  // (lib/answerStarters.ts, copy in t.home.answerPrompts). Opinion cards ask
+  // "why?", story cards say how much room there is.
+  const basePrompt = answerPromptFor(t.home.answerPrompts, supaQuestion?.question_type, t.home.placeholder);
+  const answerPrompt = answerOptions
+    ? { ...basePrompt, placeholder: t.today5.whyPlaceholder }
+    : !timerOn
+    ? { ...basePrompt, placeholder: t.today5.storyPlaceholder(answerMax) }
+    : basePrompt;
 
   // Phase 6 P0 — daily_question_opened, fired exactly once per distinct
   // question id shown this app session, not once per render. Keyed on
@@ -635,7 +712,6 @@ export default function HomeScreen() {
   const progressAnim = useRef(new Animated.Value(1)).current;
   const xpAnim       = useRef(new Animated.Value(0)).current;
   const xpSlide      = useRef(new Animated.Value(30)).current;
-  const fadeAnim     = useRef(new Animated.Value(1)).current;
   const urgencyAnim  = useRef(new Animated.Value(0)).current; // red overlay on timer bar
 
   // ── Urgency animation values ──
@@ -657,24 +733,11 @@ export default function HomeScreen() {
   const inputRef       = useRef("");
   const lastCharLenRef = useRef(0);
 
-  // ── Hero staging: slogan → divider → question card → world pulse ──
-  // All transform/opacity only, native driver — no shadow/border/color
-  // animation (see the shadowColor crash comment above). Plays once on
-  // mount; the ambient glow and live-dot pulse loops it also starts keep
-  // running for the lifetime of the screen.
-  const sloganOpacity      = useRef(new Animated.Value(0)).current;
-  const sloganTranslateY   = useRef(new Animated.Value(10)).current;
-  const dividerScale       = useRef(new Animated.Value(0)).current;
-  const cardEntranceOpacity    = useRef(new Animated.Value(0)).current;
-  const cardEntranceTranslateY = useRef(new Animated.Value(24)).current;
-  const worldPulseOpacity  = useRef(new Animated.Value(0)).current;
-  // Ambient "star of the show" glow — always-on gentle breathing, distinct
-  // from cardBorderAnim above (that one only pulses when timeLeft≤10).
-  const ambientGlowAnim = useRef(new Animated.Value(0.15)).current;
-  // Broadcast-style pulsing dot next to the "🌍 HEUTE" badge.
-  const liveDotAnim = useRef(new Animated.Value(0.4)).current;
-  const ambientGlowLoopRef = useRef<Animated.CompositeAnimation | null>(null);
-  const liveDotLoopRef     = useRef<Animated.CompositeAnimation | null>(null);
+  // Kartentisch pass — the card itself (components/PlayingCard.tsx's
+  // DealtCard) owns its entrance now: dealt face-down, turned over. The
+  // old slogan → divider → card → world-pulse staging and the always-on
+  // glow / live-dot loops went with the old card.
+  const dealtCardRef = useRef<DealtCardHandle>(null);
 
   // ── Emotional color theming (JS driver) ──
   // Phase 2: always called with null now that the style picker is gone
@@ -780,17 +843,20 @@ export default function HomeScreen() {
   // last question skipped): drives the single next action + where the
   // end-of-day extras render.
   const isDayDone = !dailyNotConfigured && (dailySkippedDone || (phase === "results" && !hasMoreDaily));
-  // Secondary zone fold: null = automatic (folded while answering, open
-  // otherwise); a tap on the toggle pins it until the app restarts.
+  // Kartentisch pass — the extras (cliffhanger, community, archive) only
+  // appear once the day's cards are played or there's no game today; while
+  // a card is in play the screen is the card. isDayDone: skipping the last
+  // question leaves phase on "answering".
+  const showExtras = isDayDone || dailyNotConfigured;
+  // "More from the community" fold inside the extras: null = automatic
+  // (folded, open only when there's no game today); a tap on the toggle
+  // pins it until the app restarts.
   const [communityExpanded, setCommunityExpanded] = useState<boolean | null>(null);
-  // isDayDone: skipping the last question leaves phase on "answering".
-  const showCommunity = communityExpanded ?? (phase !== "answering" || dailyNotConfigured || isDayDone);
+  const showCommunity = communityExpanded ?? dailyNotConfigured;
   // Most-reacted answer over the whole fetched window (getDailyResults —
   // newest DAILY_RESULTS_WINDOW daily answers), ties to the newest. See
   // lib/dailyResults.ts.
   const winner   = rankByReactions(answers)[0];
-  // Results-list bar scale (Block 2B): the most-reacted answer fills it.
-  const maxReactionCount = winner?.reactionCount ?? 0;
   const isUrgent = timeLeft <= 10 && timeLeft > 0;
   // Near-miss: how many reactions the player's own (non-winning) answer
   // fell short by — null when there's no own answer yet, or it won
@@ -884,86 +950,9 @@ export default function HomeScreen() {
   useEffect(() => {
     if (!checkStreakOnOpen().broken) return;
     streakBrokenGateRef.current = true;
+    // 1200 ms: after the card has been dealt and turned over (~850 ms).
     const timeout = setTimeout(() => setStreakBrokenVisible(true), 1200);
     return () => clearTimeout(timeout);
-  }, []);
-
-  // ── Hero staging sequence: slogan → divider → question card → world
-  // pulse — independent, overlapping tracks (each its own delay) rather
-  // than one long Animated.sequence, so the card lands at the spec'd
-  // ~400ms instead of only starting after the slogan+divider fully finish
-  // (which would push it past ~950ms — dead air before "the star" appears
-  // is exactly wrong for a staged game-event reveal). Plays once, on mount.
-  useEffect(() => {
-    Animated.parallel([
-      // Slogan: immediate.
-      Animated.parallel([
-        Animated.timing(sloganOpacity, { toValue: 1, duration: 350, useNativeDriver: true }),
-        Animated.spring(sloganTranslateY, { toValue: 0, useNativeDriver: true, bounciness: 6, speed: 12 }),
-      ]),
-      // Divider: draws in slightly after the slogan starts, not after it finishes.
-      Animated.sequence([
-        Animated.delay(150),
-        Animated.timing(dividerScale, { toValue: 1, duration: 300, useNativeDriver: true }),
-      ]),
-      // Question card: the star — lands at ~400ms as specced.
-      Animated.sequence([
-        Animated.delay(400),
-        Animated.parallel([
-          Animated.timing(cardEntranceOpacity, { toValue: 1, duration: 400, useNativeDriver: true }),
-          Animated.spring(cardEntranceTranslateY, { toValue: 0, useNativeDriver: true, bounciness: 8, speed: 10 }),
-        ]),
-      ]),
-      // World pulse: right after the card settles.
-      Animated.sequence([
-        Animated.delay(700),
-        Animated.timing(worldPulseOpacity, { toValue: 1, duration: 350, useNativeDriver: true }),
-      ]),
-    ]).start();
-
-    // Safety net — the whole sequence above lands by ~1050ms (700ms delay +
-    // 350ms duration on the last leg) in the normal case. If the native
-    // animation driver never fires for any reason (e.g. unavailable on a
-    // given device/build), every one of these values would otherwise stay
-    // stuck at its hidden initial state (opacity/scale 0) forever — the
-    // slogan, question card, and world-pulse teaser just never appear, with
-    // no visible error. Content must never be permanently invisible because
-    // an animation didn't run, so force-snap everything to its resting
-    // value well after the sequence should have finished. A no-op when the
-    // animation already got there on its own.
-    const failSafe = setTimeout(() => {
-      sloganOpacity.setValue(1);
-      sloganTranslateY.setValue(0);
-      dividerScale.setValue(1);
-      cardEntranceOpacity.setValue(1);
-      cardEntranceTranslateY.setValue(0);
-      worldPulseOpacity.setValue(1);
-    }, 1200);
-
-    // Ambient card glow — gentle breathing loop, independent of urgency.
-    ambientGlowLoopRef.current = Animated.loop(
-      Animated.sequence([
-        Animated.timing(ambientGlowAnim, { toValue: 0.5, duration: 1600, useNativeDriver: true }),
-        Animated.timing(ambientGlowAnim, { toValue: 0.15, duration: 1600, useNativeDriver: true }),
-      ])
-    );
-    ambientGlowLoopRef.current.start();
-
-    // Broadcast-badge dot — quicker pulse, like a recording indicator.
-    liveDotLoopRef.current = Animated.loop(
-      Animated.sequence([
-        Animated.timing(liveDotAnim, { toValue: 1, duration: 700, useNativeDriver: true }),
-        Animated.timing(liveDotAnim, { toValue: 0.4, duration: 700, useNativeDriver: true }),
-      ])
-    );
-    liveDotLoopRef.current.start();
-
-    return () => {
-      clearTimeout(failSafe);
-      ambientGlowLoopRef.current?.stop();
-      liveDotLoopRef.current?.stop();
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // ── World Pulse Teaser count — today's total_answers, best-effort ──
@@ -996,7 +985,9 @@ export default function HomeScreen() {
       try {
         const dailyRows = await questionsApi.getDaily();
         if (isCancelled()) return;
-        if (dailyRows.length === 3) {
+        // 3 or 5 (or anything in between while the admin switches) — the
+        // flow below never assumes a count.
+        if (dailyRows.length > 0) {
           // Resume at the first not-yet-answered slot (e.g. the player
           // answered question 1 earlier today, closed the app, and is
           // back) instead of always restarting at slot 1 — falls back to
@@ -1095,7 +1086,7 @@ export default function HomeScreen() {
     if (phase !== "results") return;
     let cancelled = false;
     (async () => {
-      let derived: Record<Style, number> | null = null;
+      let derived: Partial<Record<CompanionStyleKey, number>> | null = null;
       try {
         const row = supaQuestion ? await statsApi.getTodayReactionStats() : null;
         if (row && row.total_reactions > 0) {
@@ -1106,6 +1097,9 @@ export default function HomeScreen() {
             brave:   Math.round((row.brave_count   / total) * 100),
             empathy: Math.round((row.empathy_count / total) * 100),
           };
+          // Present only once supabase/sql/cheeky_reaction.sql is live; until
+          // then the 😈 row stays hidden rather than showing a fake 0 %.
+          if (row.cheeky_count != null) derived.cheeky = Math.round((row.cheeky_count / total) * 100);
         }
       } catch {
         derived = null;
@@ -1395,6 +1389,8 @@ export default function HomeScreen() {
         style: null,
         language: lang.toLowerCase() as Enums<"language_code">,
         daily_date: dailyDate,
+        // Opinion cards only (answers.choice, daily_five.sql).
+        choice: localAnswer.choice ?? null,
       });
     } catch (err) {
       console.error("[Home] answer persistence failed:", err);
@@ -1568,6 +1564,39 @@ export default function HomeScreen() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pendingLevelUp, isFocused, streakBrokenVisible]);
 
+  // ── "Lebendige Begleiter": the card companion's mood + speech bubble ──
+  // Purely visual, derived from state this screen already owns — nothing
+  // here touches the timer, the funnel events or submission.
+  const answeringLive = phase === "answering" && timerStarted && !timerExpired;
+  const cardCompanionMood: CompanionMood = answeringLive && isUrgent
+    ? "urgent"
+    : phase === "answering" && isTyping ? "hype" : "idle";
+  const voiceKey = companion?.id ?? "egg";
+  const [companionBubble, setCompanionBubble] = useState<{ text: string; key: number } | null>(null);
+  // One greeting per question (when it opens) and one nudge per question
+  // (when the last 10 s start) — keyed by question id so re-renders, the
+  // results round-trip or a focus change never repeat them.
+  const greetedQuestionRef = useRef<string | null>(null);
+  const urgedQuestionRef = useRef<string | null>(null);
+  const currentQuestionId = supaQuestion?.id ?? null;
+  useEffect(() => {
+    if (!isFocused || phase !== "answering" || questionLoading || !currentQuestionId) return;
+    if (greetedQuestionRef.current === currentQuestionId) return;
+    const timer = setTimeout(() => {
+      greetedQuestionRef.current = currentQuestionId;
+      setCompanionBubble({ text: t.companion.voice[voiceKey].greet, key: Date.now() });
+    }, 900);
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isFocused, phase, questionLoading, currentQuestionId]);
+  useEffect(() => {
+    if (!answeringLive || !isUrgent || !currentQuestionId) return;
+    if (urgedQuestionRef.current === currentQuestionId) return;
+    urgedQuestionRef.current = currentQuestionId;
+    setCompanionBubble({ text: t.companion.voice[voiceKey].urgent, key: Date.now() });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [answeringLive, isUrgent, currentQuestionId]);
+
   // first_answer_reaction_seen (lib/firstAnswer.ts) — only when the author
   // actually SEES a reaction count: the "Deine Antwort" card (which shows
   // the own count in words, "❤️ N Reaktionen" — their own ReactionBar
@@ -1708,7 +1737,7 @@ export default function HomeScreen() {
 
   // ── CHAR COUNTER: color change + shake at limit ────────────────
   useEffect(() => {
-    if (input.length === ANSWER_MAX_LENGTH && lastCharLenRef.current < ANSWER_MAX_LENGTH) {
+    if (input.length === answerMax && lastCharLenRef.current < answerMax) {
       charShakeAnim.setValue(0);
       Animated.sequence([
         Animated.timing(charShakeAnim, { toValue: 3,  duration: 50, useNativeDriver: true }),
@@ -1721,14 +1750,14 @@ export default function HomeScreen() {
       ]).start();
     }
     lastCharLenRef.current = input.length;
-  }, [input]);
+  }, [input, answerMax]);
 
-  // Same proportions as the old 80-char cap (amber at 75%, red at 93.75%),
-  // rescaled to 150.
+  // Same proportions as the old 80-char cap (amber at ~75%, red at ~93%),
+  // of whatever this card allows. Printed on the ivory card, so card-ink shades.
   const charCountColor =
-    input.length >= 140 ? Colors.red :
-    input.length >= 110 ? Colors.amber :
-    Colors.muted;
+    input.length >= Math.round(answerMax * 0.93) ? CARD_RED :
+    input.length >= Math.round(answerMax * 0.73) ? CARD_AMBER :
+    CARD_PAPER.muted;
 
   // ── Stop loops + fade edge glow ───────────────────────────────
   const stopLoops = () => {
@@ -1782,16 +1811,18 @@ export default function HomeScreen() {
   // empty and retyping doesn't restart it (and after expiry the draft can
   // be edited freely without a new countdown).
   const handleInputChange = (text: string) => {
-    const next = text.slice(0, ANSWER_MAX_LENGTH);
+    const next = text.slice(0, answerMax);
     draftQuestionIdRef.current = effectiveQuestionId;
     if (!timerStarted && next.length > 0) {
       setTimerStarted(true);
-      startTimer();
+      // Story cards (lib/dailyFive.ts usesTimer) take as long as they take.
+      if (timerOn) startTimer();
     }
     if (next.length > 0) {
       // Once per round — guarded inside (lib/dailyFunnel.ts).
       trackDailyAnswerStarted(funnelRoundRef.current, dailyFunnelContext(), !currentUser);
     }
+    pulseTyping();
     setInput(next);
   };
 
@@ -1870,17 +1901,6 @@ export default function HomeScreen() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [lang]);
 
-  // ── Lang switch ───────────────────────────────────────────────
-  const switchLang = (l: Lang) => {
-    if (l === lang) return;
-    stopTimer();
-    Animated.sequence([
-      Animated.timing(fadeAnim, { toValue: 0, duration: 100, useNativeDriver: true }),
-      Animated.timing(fadeAnim, { toValue: 1, duration: 200, useNativeDriver: true }),
-    ]).start();
-    setLang(l);
-  };
-
   // Shows the "🌍 Willst du erinnert werden..." pre-prompt exactly once
   // per account/device, right after the player's first-ever answer (not
   // first-of-the-day) — "they've experienced the value" before being
@@ -1921,6 +1941,8 @@ export default function HomeScreen() {
   // rare case they reach send without ever triggering it.
   const submitAnswer = async () => {
     if (!input.trim()) return;
+    // Opinion card: pick a side first (the button is disabled until then).
+    if (needsChoice) return;
     if (!currentUser) {
       useAuthStore.getState().setPendingAnswerDraft({
         questionId: effectiveQuestionId,
@@ -1989,6 +2011,7 @@ export default function HomeScreen() {
       style: null,
       reactionCount: 0,
       isOwn: true,
+      choice: answerOptions ? currentChoice : null,
     };
     setAnswers((prev) => [newAnswer, ...prev]);
     setInput("");
@@ -2274,7 +2297,7 @@ export default function HomeScreen() {
     const currentDailyDate = dailyQuestions.find((q) => q.id === currentQid)?.daily_date ?? effectiveDailyDate;
     const alreadyAnswered = hasAnsweredPublication(useAuthStore.getState().answeredQuestionIds, currentQid, currentDailyDate);
     if (!alreadyAnswered) {
-      if (!canSkipToday()) {
+      if (!canSkipToday(skipLimit)) {
         showAlert("", t.home.skipLimitReachedMsg);
         return;
       }
@@ -2313,7 +2336,7 @@ export default function HomeScreen() {
   // this in-session id bookkeeping — nothing worse than "the skip didn't
   // survive a restart" comes from it.
   const handleSkipQuestion = () => {
-    if (!canSkipToday() || !effectiveQuestionId) return;
+    if (!canSkipToday(skipLimit) || !effectiveQuestionId) return;
     safeImpact(Haptics.ImpactFeedbackStyle.Light);
     stopTimer();
     // P1.10 — both toasts share the same bottom position (styles.
@@ -2365,6 +2388,169 @@ export default function HomeScreen() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pendingAnswersReset]);
 
+  // ── Opinion cards: votes per option for this publication ─────────
+  // Re-fetched when results open and once the own answer is saved (its id
+  // switches from local- to the real one). Null = not loaded / not
+  // available — see `split` below for the fallback.
+  const [choiceRows, setChoiceRows] = useState<{ choice: number; votes: number }[] | null>(null);
+  const hasAnswerOptions = !!answerOptions;
+  useEffect(() => {
+    setChoiceRows(null);
+    if (phase !== "results" || !hasAnswerOptions || !effectiveQuestionId) return;
+    let cancelled = false;
+    const qid = effectiveQuestionId;
+    answersApi.getChoiceSplit(qid, effectiveDailyDate).then((rows) => {
+      if (!cancelled && activeQuestionIdRef.current === qid) setChoiceRows(rows);
+    });
+    return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [phase, effectiveQuestionId, ownAnswerId, hasAnswerOptions]);
+
+  // ── Kartentisch: what the card and the table show ─────────────
+  // All derived from state this screen already owns; nothing below writes
+  // anything or changes a rule.
+  //
+  // The day's hand (DeckProgress): every card before the current one is
+  // done (answered or skipped — both count as played for the hand), the
+  // current one too once its results are on screen for an answer.
+  const deckMarks = dailyQuestions.map((_, i) =>
+    i < dailyIndex || (i === dailyIndex && phase === "results" && hasAnsweredCurrent) ? "✓" : null
+  );
+  // End-of-day fan: each of today's cards by its suit glyph (lane glyph on
+  // the 5-card day's world cards).
+  const dayFanMarks = dailyQuestions.length > 0
+    ? dailyQuestions.map((q) => suitForCard(cardKindFor(q, cardsToday), q.question_type).glyph)
+    : ["✓", "✓", "✓"];
+  const cardSuit = suitForCard(cardKind, supaQuestion?.question_type);
+  // A playing card is taller than wide; while writing, the card keeps that
+  // shape even for a short question (content can still grow it).
+  const cardMinHeight = Math.round(Math.min(windowWidth - Spacing.md * 2, 440) * 1.22);
+  const stageCompanionMood: CompanionMood = phase === "results"
+    ? (ownAnswer && ownAnswer.reactionCount > 0 ? "hype" : "idle")
+    : cardCompanionMood;
+  // The table: same ranking as before (selectDailyResultsList over the
+  // visible answers, real ranks), minus the player's own card — that one is
+  // the played card on top.
+  const rankedVisible = selectDailyResultsList(answers.filter((a) => !hiddenAnswerIds.has(a.id) && !isUserBlocked(a.userId, blockedUserIds, blockSession)));
+  const tableEntries = rankedVisible.filter((e) => !e.item.isOwn);
+  const ownRanked = rankedVisible.find((e) => e.item.isOwn);
+  // Own card is the trump: #1 with at least one reaction, ahead of others.
+  const ownIsTrump = !!ownRanked && ownRanked.rank === 1 && ownRanked.item.reactionCount > 0 && tableEntries.length > 0;
+
+  // ── Opinion cards (5-card day): "So sieht's die Welt" + "Die andere Seite".
+  // The split comes from get_daily_choice_split (all answers of this
+  // publication); until that answers — or if it can't — it is counted from
+  // the answers on the table. The player's own vote counts right away, even
+  // while its insert is still in flight.
+  const ownChoice = ownAnswer?.choice ?? null;
+  const split = answerOptions
+    ? (() => {
+        const rows = choiceRows
+          ? [...choiceRows]
+          : answers.filter((a) => isRealAnswerId(a.id) && typeof a.choice === "number").map((a) => ({ choice: a.choice as number, votes: 1 }));
+        if (ownAnswer && ownChoice !== null && !isRealAnswerId(ownAnswer.id)) rows.push({ choice: ownChoice, votes: 1 });
+        return choiceSplit(rows, answerOptions.length);
+      })()
+    : null;
+  // The best answer from someone who picked differently — its own card at
+  // the top of the table, so the discussion starts across the divide.
+  const otherSide = answerOptions && hasAnsweredCurrent ? pickOtherSide(tableEntries.map((e) => e.item), ownChoice) : null;
+  const listEntries = otherSide ? tableEntries.filter((e) => e.item.id !== otherSide.id) : tableEntries;
+  const otherSideRank = otherSide ? tableEntries.find((e) => e.item.id === otherSide.id)?.rank ?? 1 : 1;
+  const canPlay = !!input.trim() && !needsChoice;
+
+  // "Karte abwerfen" — the same 1/day skip (handleSkipQuestion, guards
+  // unchanged), plus the card being tossed off the table while the
+  // "Übersprungen" toast runs.
+  const handleDiscardCard = () => {
+    if (!canSkipToday(skipLimit) || !effectiveQuestionId) return;
+    dealtCardRef.current?.discard();
+    handleSkipQuestion();
+  };
+
+  // Footer printed on the card: while writing the timer (once started) or
+  // today's player count, plus the character counter; once played the
+  // reactions on the player's own answer and the share link.
+  const renderCardFooter = () => {
+    if (!supaQuestion) return null;
+    if (phase === "answering") {
+      return (
+        <View style={[styles.cardFooterRow, flexRow(isRtl)]}>
+          <View style={styles.cardFooterStart}>
+            {timerStarted && timerOn && !timerExpired ? (
+              <View style={[styles.timerRow, flexRow(isRtl)]}>
+                <View style={[styles.timerTrack, isRtl && { transform: [{ scaleX: -1 }] }]}>
+                  {/* Base: accent-colored fill (progressAnim, JS-driven width). */}
+                  <Animated.View style={[styles.timerFill, {
+                    width: progressAnim.interpolate({ inputRange: [0, 1], outputRange: ["0%", "100%"] }),
+                    backgroundColor: accentColor,
+                  }]} />
+                  {/* Urgency: red overlay fades in when time ≤ 10s. Width
+                      (progressAnim, JS-driven) and opacity (urgencyAnim,
+                      native-driven) must never share one style object —
+                      outer JS-width wrapper, inner native-opacity fill. */}
+                  <Animated.View style={[
+                    styles.timerFill,
+                    { width: progressAnim.interpolate({ inputRange: [0, 1], outputRange: ["0%", "100%"] }) },
+                  ]}>
+                    <Animated.View
+                      pointerEvents="none"
+                      style={[StyleSheet.absoluteFillObject, { backgroundColor: Colors.red, opacity: urgencyAnim }]}
+                    />
+                  </Animated.View>
+                </View>
+                {/* HEARTBEAT: timer number scales per second when urgent */}
+                <Animated.Text style={[
+                  styles.timerNum,
+                  { color: isUrgent ? CARD_RED : CARD_PAPER.ink, transform: [{ scale: timerNumScale }] },
+                ]}>
+                  {timeLeft}s
+                </Animated.Text>
+              </View>
+            ) : todayAnswerCount ? (
+              <Text style={[styles.cardFooterTxt, isRtl && styles.rtl]} numberOfLines={1}>
+                {t.home.worldPulseShort(formatCount(todayAnswerCount))}
+              </Text>
+            ) : null}
+          </View>
+          {/* CHAR COUNTER: color + shake animation */}
+          <Animated.View style={{ transform: [{ translateX: charShakeAnim }] }}>
+            <Text style={[styles.charCount, { color: charCountColor }]}>
+              {input.length}/{answerMax}
+            </Text>
+          </Animated.View>
+        </View>
+      );
+    }
+    if (ownAnswer && hasAnsweredCurrent) {
+      return (
+        <View style={[styles.cardFooterRow, flexRow(isRtl)]}>
+          <Text style={[styles.cardFooterTxt, styles.cardFooterStart, isRtl && styles.rtl]}>
+            {ownAnswer.reactionCount > 0
+              ? `❤️ ${t.home.reactionsCount(ownAnswer.reactionCount)}`
+              : t.home.ownNoReactionsYet}
+          </Text>
+          <TouchableOpacity
+            style={styles.shareBtn}
+            onPress={handleShare}
+            disabled={shareBusy}
+            activeOpacity={0.85}
+            hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+          >
+            {shareBusy
+              ? <ActivityIndicator size="small" color={CARD_PAPER.sub} />
+              : <Text style={styles.shareBtnTxt}>📤 {t.share.shareBtn}</Text>}
+          </TouchableOpacity>
+        </View>
+      );
+    }
+    return todayAnswerCount ? (
+      <Text style={[styles.cardFooterTxt, isRtl && styles.rtl]} numberOfLines={1}>
+        {t.home.worldPulseShort(formatCount(todayAnswerCount))}
+      </Text>
+    ) : null;
+  };
+
   // Author label shown on every answer (voting + results phase alike) —
   // never an avatar, just text (avatars stay profile-only). Own answer ->
   // "Du", tappable to your own profile only if you're actually signed in
@@ -2401,6 +2587,82 @@ export default function HomeScreen() {
       >
         {label}
       </Text>
+    );
+  };
+
+  // One answer on the table (TableCard) — the ranked list below and "Die
+  // andere Seite" share it.
+  const renderTableAnswer = (a: Answer, rank: number) => {
+    // Null for every new answer (no self-picked style
+    // anymore) — only historical answers still have one.
+    const m = a.style ? STYLE_META.find((s) => s.key === a.style) : null;
+    const isTrump = rank === 1 && a.reactionCount > 0;
+    return (
+      <TableCard
+        key={a.id}
+        rank={rank}
+        trump={isTrump}
+        trumpLabel={t.home.trumpLabel}
+        isRtl={isRtl}
+        head={
+          <View style={[styles.authorRow, flexRow(isRtl)]}>
+            {renderAuthorLabel(a)}
+            {!a.isOwn && a.userId && currentUser && (() => {
+              const uid = a.userId as string;
+              const isFollowing = followingIds.has(uid);
+              return (
+                <TouchableOpacity
+                  style={[styles.miniFollowBtn, isFollowing && styles.miniFollowBtnOn]}
+                  onPress={() => handleToggleFollow(uid)}
+                  disabled={followBusyId === uid}
+                  activeOpacity={0.85}
+                >
+                  {followBusyId === uid ? (
+                    <ActivityIndicator size="small" color={isFollowing ? Colors.accent : "#fff"} />
+                  ) : (
+                    <Text style={[styles.miniFollowBtnTxt, isFollowing && styles.miniFollowBtnTxtOn]}>
+                      {isFollowing ? t.player.followingBtn : t.player.followBtn}
+                    </Text>
+                  )}
+                </TouchableOpacity>
+              );
+            })()}
+          </View>
+        }
+      >
+        {m && (
+          <View style={[styles.styleBadge, { backgroundColor: m.color + "22", borderColor: m.color + "55", alignSelf: isRtl ? "flex-end" : "flex-start", marginBottom: 6 }]}>
+            <Text style={styles.styleBadgeEmoji}>{m.emoji}</Text>
+            <Text style={[styles.styleBadgeTxt, { color: m.color }]}>{t.common.styles[m.key]}</Text>
+          </View>
+        )}
+        {answerOptions && typeof a.choice === "number" && answerOptions[a.choice] && (
+          <ChoiceTag lang={lang} option={answerOptions[a.choice]} isRtl={isRtl} />
+        )}
+        <Text style={[isTrump ? styles.trumpTxt : styles.answerTxt, isRtl && styles.rtl]}>{a.text}</Text>
+        <Text style={[styles.tableReactions, isTrump && styles.tableReactionsTrump, isRtl && styles.rtl]}>
+          ❤️ {t.home.reactionsCount(a.reactionCount)}
+        </Text>
+        <View style={[styles.answerCardFooterRow, flexRow(isRtl)]}>
+          {isRealAnswerId(a.id) && <ReactionBar answerId={a.id} isRtl={isRtl} isOwn={a.isOwn} />}
+          {!a.isOwn && isRealAnswerId(a.id) && (
+            <ActionMenu
+              compact
+              isRtl={isRtl}
+              accessibilityLabel={t.safety.moreActionsLabel}
+              cancelLabel={t.safety.cancelAction}
+              items={answerMenuItems(a)}
+            />
+          )}
+        </View>
+        {isRealAnswerId(a.id) && (
+          <CommentSection
+            answerId={a.id}
+            isRtl={isRtl}
+            onBlocked={(uid) => setBlockedUserIds((prev) => new Set(prev).add(uid))}
+          />
+        )}
+      </TableCard>
     );
   };
 
@@ -2453,347 +2715,223 @@ export default function HomeScreen() {
             />
           }
         >
-          {/* ── Top bar ─────────────────────────────────────── */}
+          {/* ── Top bar ── Kartentisch pass: wordmark + streak and the
+              shared bell, nothing else. The DE/AR/EN switch moved off this
+              screen (it stays on Ich and in Settings) — one control less
+              between the player and the card. */}
           <View style={[styles.topBar, flexRow(isRtl)]}>
             <View style={[styles.topBarLeft, flexRow(isRtl)]}>
               <Text style={styles.wordmark}>efred</Text>
               {streakDays > 0 && <StreakFlame days={streakDays} />}
             </View>
-            <View style={[styles.topBarRight, flexRow(isRtl)]}>
-              {/* Feed is a bottom tab again (UX revision, 2026-09-23) — the
-                  top-right shortcut here is now the global notification
-                  entry point every main tab's header shares, not a
-                  "go to feed" link. See components/NotificationBell.tsx. */}
-              <NotificationBell lang={lang} />
-              <View style={styles.langPill}>
-                {LANGS.map((l) => (
-                  <TouchableOpacity key={l} onPress={() => switchLang(l)} activeOpacity={0.7}>
-                    <Animated.View style={[
-                      styles.langBtn,
-                      lang === l ? { backgroundColor: accentColor } : null,
-                    ]}>
-                      <Text style={[styles.langTxt, lang === l && styles.langTxtOn]}>{l}</Text>
-                    </Animated.View>
-                  </TouchableOpacity>
-                ))}
-              </View>
-            </View>
+            <NotificationBell lang={lang} />
           </View>
 
-          <Animated.View style={{ opacity: fadeAnim }}>
-
-            {/* ── Daily progress: segmented bars, one per daily question —
-                replaces the old "Frage 1 von 3" text pill (2026-08 "bring
-                color back" pass). Static row, no Animated.Value at all. */}
-            {dailyQuestions.length > 0 && (
-              <View style={[styles.dailyProgressWrap, flexRow(isRtl)]}>
-                {dailyQuestions.map((_, i) => (
-                  <View
-                    key={i}
-                    style={[
-                      styles.dailyProgressBar,
-                      { backgroundColor: i === dailyIndex ? Colors.accent : Colors.border },
-                    ]}
-                  />
-                ))}
-              </View>
+          <View>
+            {/* ── Today's hand: one mini card per daily question (played
+                ones face-up with ✓, the current one lifted, the rest still
+                face-down) — replaces the old segmented bars + slogan. */}
+            {dailyQuestions.length > 0 && !isDayDone && (
+              <DeckProgress
+                marks={deckMarks}
+                current={dailyIndex}
+                label={t.home.deckLabel(dailyIndex + 1, dailyQuestions.length)}
+                isRtl={isRtl}
+              />
             )}
 
-            {/* ── Slogan — the stage curtain: dramatic opener, glow + entrance ── */}
-            <Animated.Text
-              style={[
-                styles.slogan,
-                isRtl && styles.centerRtl,
-                {
-                  textShadowColor: accentColorHex,
-                  opacity: sloganOpacity,
-                  transform: [{ translateY: sloganTranslateY }],
-                },
-              ]}
-            >
-              {t.home.slogan}
-            </Animated.Text>
-            <Animated.View style={[styles.sloganDivider, { backgroundColor: accentColorHex, transform: [{ scaleX: dividerScale }] }]} />
-
             {dailyNotConfigured ? (
-              <View style={styles.comingSoonCard}>
-                <Text style={styles.comingSoonEmoji}>🌍</Text>
+              // Today's cards aren't confirmed yet — a face-down card says so.
+              <View style={styles.comingSoonWrap}>
+                <CardBack style={styles.comingSoonCard} />
                 <Text style={[styles.comingSoonTxt, isRtl && styles.centerRtl]}>
                   {t.home.dailyNotConfiguredMsg}
                 </Text>
               </View>
             ) : dailySkippedDone ? (
               // Skipped the LAST daily question — land directly on the
-              // end-of-day message rather than routing through
-              // phase==="results" (that branch renders a winner card /
-              // answer list / world-mood bar for `answers`, which for a
-              // skipped question is stale leftover state from a previous
-              // question — genuinely misleading content for a question
-              // the player never actually saw voting/results for). No
-              // share-all button
-              // here either: dailySummaryItems can never be complete on a
-              // day with a skip (see handleSkipQuestion below), so that
-              // gate already excludes it naturally.
+              // end-of-day table rather than routing through
+              // phase==="results" (that branch renders the table of
+              // `answers`, which for a skipped question is stale leftover
+              // state from a previous question). No share-all here either:
+              // dailySummaryItems can never be complete on a day with a skip.
               <>
-                <ImageBackground
-                  source={require("../../assets/companions/efred_universe.png")}
-                  style={styles.dailyDoneCard}
-                  imageStyle={styles.dailyDoneImage}
-                  resizeMode="cover"
-                >
-                  <View style={styles.dailyDoneOverlay} />
-                  <Text style={[styles.dailyDoneTxt, isRtl && styles.centerRtl]}>{t.home.dailyDoneMsg}</Text>
-                </ImageBackground>
+                <DayDoneTable lang={lang} marks={dayFanMarks} />
                 <DayDoneNextAction lang={lang} />
               </>
             ) : (
               <>
-              {/* ── Question card — the star of the show ────────── */}
-              {/* Outermost: mount entrance (opacity + translateY spring, native) */}
-            <Animated.View style={{ opacity: cardEntranceOpacity, transform: [{ translateY: cardEntranceTranslateY }], marginBottom: Spacing.lg }}>
-              {/* Middle: native scale (urgency pulse loop, unrelated to entrance) */}
-              <Animated.View style={{ transform: [{ scale: cardScaleAnim }] }}>
-                {/* Shadow lives on a plain View, never on an Animated.View —
-                    see the accentColorHex comment above for why. Must NOT have
-                    overflow:hidden (that clips the shadow) and needs a matching
-                    backgroundColor + borderRadius so iOS still casts a proper
-                    rounded shadow instead of a hard-edged square. */}
-                <View style={[styles.questionCardShadow, { backgroundColor: Colors.surface, shadowColor: accentColorHex }]}>
-                  {/* Soul companion "presenting" the question — peeks above the
-                      card's top corner (questionCardShadow has no overflow:hidden,
-                      unlike questionCard below it, so this isn't clipped). Egg
-                      state until a dominant style exists. */}
-                  <View pointerEvents="none" style={[styles.cardCompanionWrap, { [isRtl ? "left" : "right"]: 14 } as any]}>
-                    {companion ? (
-                      <Companion type={companion.id} stage={companionStage} size={70} />
-                    ) : (
-                      <CompanionEgg size={70} />
-                    )}
-                  </View>
-                  {/* Inner: animated borderColor (color IS natively animatable; borderWidth is not) */}
-                  <Animated.View style={[
-                    styles.questionCard,
-                    { marginBottom: 0, borderColor: accentColor },
-                  ]}>
-                    {/* Card background: fixed diagonal violet -> dark gradient,
-                        deliberately NOT accentColor-driven (that stays reserved
-                        for the border/glow/bar's style-reactive feedback below) —
-                        a plain, non-Animated LinearGradient, so it carries no
-                        native/JS-driver risk. Painted first so every sibling
-                        below (bar, glow, badge, text) layers on top of it. */}
-                    <LinearGradient
-                      colors={QUESTION_CARD_GRADIENT}
-                      start={{ x: 0, y: 0 }}
-                      end={{ x: 1, y: 1 }}
-                      style={StyleSheet.absoluteFillObject}
-                    />
-                    {/* Background flourish: this question's type, huge and
-                        faint, in the corner reading direction naturally ends
-                        toward (top-right LTR, top-left RTL) — purely
-                        decorative, sits behind the type badge/question text
-                        painted after it. No pointerEvents prop needed: a
-                        bare Text with no onPress never enters the touch
-                        responder chain, so it can't intercept anything
-                        underneath regardless. */}
-                    <Text
-                      style={[styles.cardTypeFlourish, { [isRtl ? "left" : "right"]: -8 } as any]}
+              {/* ── The card — the star of the show ─────────────────
+                  DealtCard deals it face-down from below and turns it over
+                  whenever a new question arrives (dealKey), slaps it down
+                  when it's played, and tosses it aside on a discard. The
+                  player writes straight onto it. Outer Animated.View: the
+                  urgency scale pulse (cardScaleAnim, native). */}
+              <View style={styles.cardStage}>
+                <Animated.View style={{ transform: [{ scale: cardScaleAnim }] }}>
+                  <DealtCard
+                    ref={dealtCardRef}
+                    dealKey={supaQuestion?.id ?? null}
+                    played={phase === "results" && !!ownAnswer}
+                    isRtl={isRtl}
+                    backContent={questionLoading ? <WaitingDots /> : null}
+                  >
+                    <CardFace
+                      suit={cardSuit}
+                      rank={String(dailyIndex + 1)}
+                      ribbon={ribbonFor(supaQuestion)}
+                      isRtl={isRtl}
+                      minHeight={phase === "answering" ? cardMinHeight : undefined}
+                      // Urgency pulse (last 10 s): fixed-width red border,
+                      // opacity-animated only (cardBorderAnim, native).
+                      overlay={<Animated.View pointerEvents="none" style={[styles.cardBorderPulse, { opacity: cardBorderAnim }]} />}
+                      footer={renderCardFooter()}
                     >
-                      {QUESTION_TYPE_EMOJI[supaQuestion?.question_type ?? "hypothetical"] ?? "💭"}
-                    </Text>
-                    {/* Animated accent bar */}
-                    <Animated.View style={[styles.accentBar, { backgroundColor: accentColor }]} />
-                    {/* Ambient glow: always-on gentle breathing, opacity-only overlay
-                        (fixed border, never animate shadow/borderColor/borderWidth).
-                        borderColor uses accentColorHex, NOT accentColor: this view's
-                        opacity is native-driven (ambientGlowAnim), and any JS-driven
-                        Animated.Value (accentColor, via colorIndex) sharing a style
-                        object with a native-driven one gets silently force-nativized
-                        the moment the native side starts — the next JS-driven
-                        Animated.timing on that shared node then crashes with
-                        "Attempting to run JS driven animation on animated node that
-                        has been moved to native earlier". See the accentColorHex
-                        comment above for the same rule applied to shadowColor. */}
-                    <Animated.View pointerEvents="none" style={[
-                      styles.cardAmbientGlow,
-                      { borderColor: accentColorHex, opacity: ambientGlowAnim },
-                    ]} />
-                    {/* Urgency pulse: fixed-width border overlay, opacity-animated —
-                        accentColorHex, not accentColor, same native/JS conflict as above */}
-                    <Animated.View pointerEvents="none" style={[
-                      styles.cardBorderPulse,
-                      { borderColor: accentColorHex, opacity: cardBorderAnim },
-                    ]} />
-                    <View style={[styles.qLabelRow, flexRow(isRtl)]}>
-                      <View style={[styles.liveBadge, flexRow(isRtl)]}>
-                        <Animated.View style={[styles.liveDot, { backgroundColor: accentColorHex, opacity: liveDotAnim }]} />
-                        <Text style={styles.liveBadgeTxt}>{t.home.liveBadge}</Text>
-                      </View>
-                    </View>
-                    {questionLoading ? (
-                      <View style={styles.qLoadingWrap}>
-                        {companion ? (
-                          <Companion type={companion.id} stage={companionStage} size={56} />
-                        ) : (
-                          <CompanionEgg size={56} />
-                        )}
-                        <WaitingDots />
-                      </View>
-                    ) : (
-                      <>
-                        {!!supaQuestion?.question_type && (
-                          <View style={[styles.typeBadge, { alignSelf: isRtl ? "flex-end" : "flex-start" }]}>
-                            <Text style={styles.typeBadgeTxt}>
-                              {QUESTION_TYPE_EMOJI[supaQuestion.question_type] ?? "💭"} {questionTypeLabel(supaQuestion.question_type)}
-                            </Text>
+                      {isCurrent && <CurrentBadge t={t.today5} isRtl={isRtl} />}
+                      <Text style={[styles.qText, phase === "results" && styles.qTextPlayed, isRtl && styles.centerRtl]}>
+                        {questionText}
+                      </Text>
+                      <QuestionAttribution
+                        lang={lang}
+                        submittedByUserId={supaQuestion?.submitted_by_user_id}
+                        showAuthor={supaQuestion?.show_author}
+                        submitterUsername={supaQuestion?.submitter?.username}
+                        style={styles.cardCredit}
+                      />
+                      {/* Current questions: "Worum geht's?" (folded) + source. */}
+                      {!!newsContext && (
+                        <NewsContext t={t.today5} isRtl={isRtl} context={newsContext} source={newsSource} ink={cardSuit.ink} />
+                      )}
+
+                      {/* PHASE: ANSWERING — the writing area is part of the
+                          card. Starts immediately, no style picker gate.
+                          !!supaQuestion guards the cold start: phase
+                          defaults to "answering" before the daily question
+                          has resolved. Block 2B: no signup nudge on focus —
+                          guests write first, the one prompt comes on send
+                          with the draft saved (pendingAnswerDraft). */}
+                      {phase === "answering" && !!supaQuestion && (
+                        <>
+                          {/* Opinion cards: pick a side first, then say why. */}
+                          {answerOptions && (
+                            <ChoiceChips
+                              t={t.today5}
+                              lang={lang}
+                              isRtl={isRtl}
+                              options={answerOptions}
+                              selected={currentChoice}
+                              onSelect={selectChoice}
+                              ink={cardSuit.ink}
+                            />
+                          )}
+                          <View style={[styles.writeDivider, flexRow(isRtl)]}>
+                            <View style={styles.writeDividerLine} />
+                            <Text style={[styles.writeDividerGlyph, { color: cardSuit.ink }]}>✎</Text>
+                            <View style={styles.writeDividerLine} />
                           </View>
-                        )}
-                        <Text style={[styles.qText, isRtl && styles.rtl]}>{questionText}</Text>
-                        <QuestionAttribution
-                          lang={lang}
-                          submittedByUserId={supaQuestion?.submitted_by_user_id}
-                          showAuthor={supaQuestion?.show_author}
-                          submitterUsername={supaQuestion?.submitter?.username}
-                        />
-                      </>
-                    )}
-                  </Animated.View>
-                </View>
-              </Animated.View>
-            </Animated.View>
+                          <View style={styles.writeWell}>
+                            <TextInput
+                              style={[styles.input, isRtl && styles.rtl]}
+                              placeholder={answerPrompt.placeholder}
+                              placeholderTextColor={CARD_PAPER.muted}
+                              selectionColor={cardSuit.ink}
+                              value={input}
+                              onChangeText={handleInputChange}
+                              multiline
+                              maxLength={answerMax}
+                              textAlignVertical="top"
+                              accessibilityLabel={answerPrompt.placeholder}
+                            />
+                          </View>
+                        </>
+                      )}
 
-            {/* ── World Pulse Teaser — FOMO strip, real count only ── */}
-            {phase === "answering" && !!todayAnswerCount && (
-              <Animated.View style={[styles.worldPulse, flexRow(isRtl), { opacity: worldPulseOpacity }]}>
-                <View style={[styles.worldPulseDots, flexRow(isRtl)]}>
-                  {/* Overlap direction must follow reading direction, not a
-                      fixed marginLeft — row-reverse (RTL) lays items out
-                      the other way, so the "pull toward the previous dot"
-                      margin has to flip to marginRight there too. */}
-                  {[0, 1, 2, 3, 4].map((i) => (
-                    <View
-                      key={i}
-                      style={[
-                        styles.worldPulseDot,
-                        {
-                          backgroundColor: accentColorHex,
-                          opacity: 1 - i * 0.15,
-                          [isRtl ? "marginRight" : "marginLeft"]: i === 0 ? 0 : -8,
-                        },
-                      ]}
-                    />
-                  ))}
-                </View>
-                <Text style={[styles.worldPulseTxt, isRtl && styles.rtl]}>
-                  {t.home.worldPulseTeaser(formatCount(todayAnswerCount))}
-                </Text>
-              </Animated.View>
-            )}
+                      {/* PHASE: RESULTS — the played card carries the
+                          player's own answer (what used to be the separate
+                          "Deine Antwort" card). Peeking without having
+                          answered shows the way back to answering instead. */}
+                      {phase === "results" && (
+                        !hasAnsweredCurrent ? (
+                          <TouchableOpacity
+                            style={[styles.answerNowBtn, { borderColor: cardSuit.ink }]}
+                            onPress={handleAnswerNow}
+                            activeOpacity={0.85}
+                          >
+                            <Text style={[styles.answerNowTxt, { color: cardSuit.ink }]}>✍️ {t.home.answerNowBtn}</Text>
+                          </TouchableOpacity>
+                        ) : ownAnswer ? (
+                          <View
+                            ref={ownAnswerCardRef}
+                            style={styles.playedWell}
+                            // Never flattened away on Android —
+                            // measureInWindow (first_answer_reaction_seen)
+                            // needs a real native view.
+                            collapsable={false}
+                            onLayout={() => checkOwnCardReactionSeen()}
+                          >
+                            <Text style={[styles.playedLabel, { color: cardSuit.ink }, isRtl && styles.rtl]}>{t.home.yourAnswerTitle}</Text>
+                            {answerOptions && typeof ownAnswer.choice === "number" && answerOptions[ownAnswer.choice] && (
+                              <PlayedChoice lang={lang} option={answerOptions[ownAnswer.choice]} ink={cardSuit.ink} isRtl={isRtl} />
+                            )}
+                            <Text style={[styles.playedTxt, isRtl && styles.rtl]}>{ownAnswer.text}</Text>
+                            <CardStamp
+                              label={ownIsTrump ? t.home.trumpStamp : t.home.playedStamp}
+                              isRtl={isRtl}
+                              style={[styles.playedStamp, { [isRtl ? "left" : "right"]: -6 } as any]}
+                            />
+                          </View>
+                        ) : null
+                      )}
+                    </CardFace>
+                  </DealtCard>
+                </Animated.View>
 
-            {/* ── Timer bar (answering phase) ───────────────── */}
-            {/* !!supaQuestion guards the same cold-start window as the
-                peek/skip buttons below: phase defaults to "answering"
-                before the daily question has resolved. timerStarted keeps
-                this hidden until the player's first keystroke (see the
-                input's onChangeText) — showing "90s" ticking before
-                they've touched the input is confusing, and the countdown
-                itself doesn't actually start until then either. */}
-            {/* Block 2B — after expiry the bar is replaced by a calm note:
-                nothing was sent, the draft is still there. */}
-            {phase === "answering" && !!supaQuestion && timerExpired && (
-              <View style={styles.timeUpNote}>
-                <Text style={[styles.timeUpNoteTxt, isRtl && styles.rtl]}>
-                  {input.trim() ? t.home.timeUpDraftKept(ANSWER_TIME) : t.home.timeUpEmpty(ANSWER_TIME)}
-                </Text>
+                {/* Soul companion "presenting" the card — peeks over its top
+                    corner and doesn't flip with it. Egg until a dominant
+                    style exists. In results it cheers once reactions are in
+                    on the player's own answer (the one that feeds it). */}
+                <View pointerEvents="none" style={[styles.cardCompanionWrap, { [isRtl ? "left" : "right"]: 14 } as any]}>
+                  {companion ? (
+                    <Companion type={companion.id} stage={companionStage} size={70} mood={stageCompanionMood} />
+                  ) : (
+                    <CompanionEgg size={70} />
+                  )}
+                  {/* Speech bubble — opens toward the card's middle (left
+                      of the companion in LTR, right of it in RTL). */}
+                  <CompanionBubble
+                    text={companionBubble?.text ?? null}
+                    messageKey={companionBubble?.key ?? 0}
+                    side={isRtl ? "right" : "left"}
+                    accent={companion ? companion.colors[1] : Colors.accent}
+                    isRtl={isRtl}
+                  />
+                </View>
               </View>
-            )}
-            {phase === "answering" && !!supaQuestion && timerStarted && !timerExpired && (
-              <View style={[styles.timerRow, flexRow(isRtl)]}>
-                <View style={[styles.timerTrack, isRtl && { transform: [{ scaleX: -1 }] }]}>
-                  {/* Base: accent-colored fill */}
-                  <Animated.View style={[styles.timerFill, {
-                    width: progressAnim.interpolate({ inputRange: [0, 1], outputRange: ["0%", "100%"] }),
-                    backgroundColor: accentColor,
-                  }]} />
-                  {/* Urgency: red overlay fades in when time ≤ 10s. Width
-                      (progressAnim, JS-driven — width isn't natively
-                      animatable) and opacity (urgencyAnim, native-driven)
-                      must never share one style object — same rule as the
-                      accentColorHex/cardAmbientGlow comments above: any
-                      native-driven sibling in a style object force-nativizes
-                      the whole object, including progressAnim (shared with
-                      the accent-colored fill above), which then crashes on
-                      progressAnim's next JS-driven .start() — the very next
-                      style chip tap, since useAccentColor's colorIndex gets
-                      collaterally poisoned through that shared style node
-                      too. Split into an outer JS-width wrapper (no other
-                      animated prop) and an inner native-opacity fill. */}
-                  <Animated.View style={[
-                    styles.timerFill,
-                    { width: progressAnim.interpolate({ inputRange: [0, 1], outputRange: ["0%", "100%"] }) },
-                  ]}>
-                    <Animated.View
-                      pointerEvents="none"
-                      style={[StyleSheet.absoluteFillObject, { backgroundColor: Colors.red, opacity: urgencyAnim }]}
-                    />
-                  </Animated.View>
-                </View>
-                {/* HEARTBEAT: timer number scales per second when urgent */}
-                <Animated.Text style={[
-                  styles.timerNum,
-                  {
-                    color: isUrgent ? Colors.red : Colors.text,
-                    transform: [{ scale: timerNumScale }],
-                  },
-                ]}>
-                  {timeLeft}s
-                </Animated.Text>
-              </View>
-            )}
 
-            {/* ═══════════════════════════════════════════════
-                PHASE: ANSWERING — starts immediately, no style picker
-                gate (Phase 2 — style is no longer self-selected).
-                !!supaQuestion — same cold-start guard as the timer bar
-                above (see its comment).
-            ═══════════════════════════════════════════════ */}
+            {/* ── Under the card while answering: one primary action ── */}
             {phase === "answering" && !!supaQuestion && (
               <View>
-                <View style={styles.inputWrap}>
-                  <TextInput
-                    style={[styles.input, isRtl && styles.rtl]}
-                    placeholder={answerPrompt.placeholder}
-                    placeholderTextColor={Colors.muted}
-                    value={input}
-                    onChangeText={handleInputChange}
-                    // Block 2B — no signup nudge on focus anymore: it showed
-                    // the exact same copy as the send-time gate below
-                    // (submitAnswer), so guests saw it twice. Guests can
-                    // now write first; the one prompt comes on send, with
-                    // the draft saved (pendingAnswerDraft).
-                    multiline
-                    maxLength={ANSWER_MAX_LENGTH}
-                    textAlignVertical="top"
-                  />
-                  {/* CHAR COUNTER: color + shake animation */}
-                  <Animated.View style={{ transform: [{ translateX: charShakeAnim }] }}>
-                    <Text style={[styles.charCount, { color: charCountColor }]}>
-                      {input.length}/{ANSWER_MAX_LENGTH}
+                {/* Block 2B — after expiry a calm note: nothing was sent,
+                    the draft is still on the card. */}
+                {timerExpired && (
+                  <View style={styles.timeUpNote}>
+                    <Text style={[styles.timeUpNoteTxt, isRtl && styles.rtl]}>
+                      {input.trim() ? t.home.timeUpDraftKept(ANSWER_TIME) : t.home.timeUpEmpty(ANSWER_TIME)}
                     </Text>
-                  </Animated.View>
-                </View>
+                  </View>
+                )}
 
                 {/* Block 2B — optional sentence starters for this question
                     type, only while the input is empty (so a tap never
-                    overwrites typed text). Purely a shortcut into typing:
-                    same handler as a keystroke, so the timer/funnel start
-                    exactly as if the player had typed it. */}
+                    overwrites typed text). Same handler as a keystroke, so
+                    the timer/funnel start exactly as if the player typed. */}
                 {!input && answerPrompt.starters.length > 0 && (
                   <View style={[styles.starterRow, flexRow(isRtl)]}>
                     {answerPrompt.starters.map((s) => (
                       <TouchableOpacity
                         key={s}
                         style={styles.starterChip}
-                        onPress={() => handleInputChange(applyStarter(input, s, ANSWER_MAX_LENGTH))}
+                        onPress={() => handleInputChange(applyStarter(input, s, answerMax))}
                         activeOpacity={0.7}
                         accessibilityRole="button"
                         accessibilityLabel={t.home.starterChipA11y(s)}
@@ -2804,57 +2942,44 @@ export default function HomeScreen() {
                   </View>
                 )}
 
-                {/* Submit — animated background; shadow on a plain wrapper
-                    (see accentColorHex comment above) */}
-                <View style={[
-                  styles.submitBtnShadow,
-                  { backgroundColor: accentColorHex, shadowColor: accentColorHex },
-                  !input.trim() && styles.submitBtnShadowOff,
-                ]}>
-                  <AnimatedTouchable
-                    style={[
-                      styles.submitBtn,
-                      { backgroundColor: accentColor },
-                      !input.trim() && styles.submitBtnOff,
-                    ]}
+                {/* Play the card — gold, the screen's one primary CTA. Shadow
+                    on a plain wrapper View, never on the touchable. */}
+                <View style={[styles.submitBtnShadow, !canPlay && styles.submitBtnShadowOff]}>
+                  <TouchableOpacity
+                    style={[styles.submitBtn, !canPlay && styles.submitBtnOff]}
                     onPress={submitAnswer}
                     activeOpacity={0.85}
-                    disabled={!input.trim()}
+                    disabled={!canPlay}
+                    accessibilityHint={needsChoice ? t.today5.pickSideHint : undefined}
                   >
-                    <Text style={styles.submitTxt}>{t.common.submitAnswer}</Text>
-                  </AnimatedTouchable>
+                    {/* Light sweep while there's something to send — a child
+                        with its own native-driven style. */}
+                    {canPlay && <Shimmer />}
+                    <Text style={[styles.submitTxt, !canPlay && styles.submitTxtOff]}>🃏 {t.home.playCardBtn}</Text>
+                  </TouchableOpacity>
                 </View>
 
-                {/* Redesign — Skip and Peek merged into one quiet row
-                    (styles.secondaryActionsRow) instead of two separately-
-                    centered stacked pills, so both read as clearly
-                    secondary to the submit button above rather than each
-                    getting its own line of visual weight. Both buttons,
-                    both guards, and both handlers are unchanged — only the
-                    wrapper changed. Skip's own comment (why it stays
-                    visible-but-disabled once used, why !!supaQuestion
-                    guards the cold-start window) still applies unchanged,
-                    just no longer needs repeating at its own top-level
-                    conditional since it now shares this block's. */}
+                {/* Peek + discard in one quiet row, clearly secondary. Both
+                    handlers and guards unchanged: discard is the 1/day skip
+                    (stays visible-but-disabled once used); it also tosses
+                    the card off the table. */}
                 <View style={[styles.secondaryActionsRow, flexRow(isRtl)]}>
-                  {!!supaQuestion && (
-                    <TouchableOpacity
-                      style={styles.peekAnswersBtn}
-                      onPress={() => peekAnswers(effectiveQuestionId, effectiveDailyDate)}
-                      activeOpacity={0.7}
-                    >
-                      <Text style={styles.peekAnswersTxt}>👀 {t.home.peekAnswersBtn}</Text>
-                    </TouchableOpacity>
-                  )}
                   <TouchableOpacity
-                    style={[styles.skipDailyBtn, !canSkipToday() && styles.skipDailyBtnDisabled]}
-                    onPress={handleSkipQuestion}
+                    style={styles.peekAnswersBtn}
+                    onPress={() => peekAnswers(effectiveQuestionId, effectiveDailyDate)}
                     activeOpacity={0.7}
-                    disabled={!canSkipToday()}
-                    accessibilityLabel={canSkipToday() ? t.home.skipQuestionBtn : t.home.skipUsedHint}
+                  >
+                    <Text style={styles.peekAnswersTxt}>👀 {t.home.peekCardsBtn}</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={[styles.skipDailyBtn, !canSkipToday(skipLimit) && styles.skipDailyBtnDisabled]}
+                    onPress={handleDiscardCard}
+                    activeOpacity={0.7}
+                    disabled={!canSkipToday(skipLimit)}
+                    accessibilityLabel={canSkipToday(skipLimit) ? t.home.discardCardBtn : t.home.skipUsedHint}
                   >
                     <Text style={styles.skipDailyTxt}>
-                      {canSkipToday() ? t.home.skipQuestionBtn : t.home.skipUsedHint}
+                      {canSkipToday(skipLimit) ? t.home.discardCardBtn : t.home.skipUsedHint}
                     </Text>
                   </TouchableOpacity>
                 </View>
@@ -2862,121 +2987,19 @@ export default function HomeScreen() {
             )}
 
             {/* ═══════════════════════════════════════════════
-                PHASE: RESULTS — reached directly after answering, or via
-                peekAnswers without having answered at all (no voting gate
-                in between anymore).
+                PHASE: RESULTS — the table. Reached directly after playing
+                the card, or via peekAnswers without having answered.
             ═══════════════════════════════════════════════ */}
             {phase === "results" && (
               <View>
-                {/* Reachable while peeking too — the way back for a viewer
-                    who hasn't answered this question. */}
-                {!hasAnsweredCurrent && (
-                  <TouchableOpacity style={styles.answerNowBtn} onPress={handleAnswerNow} activeOpacity={0.85}>
-                    <Text style={styles.answerNowTxt}>✍️ {t.home.answerNowBtn}</Text>
-                  </TouchableOpacity>
-                )}
                 {xpShown && (
                   // Shadow on a plain wrapper; the Animated.View only carries
-                  // opacity/transform (see accentColorHex comment above).
+                  // opacity/transform.
                   <Animated.View style={{ opacity: xpAnim, transform: [{ translateY: xpSlide }] }}>
                     <View style={styles.xpBadge}>
                       <Text style={styles.xpText}>{t.progress.xpGained(xpGained)}</Text>
                     </View>
                   </Animated.View>
-                )}
-
-                {/* Strategic realignment Block 1 — social payoff right after
-                    answering: who sees it, that they can react now, which
-                    reaction shapes which companion. Only while the
-                    companion is still forming or for the first answer —
-                    established players already know the loop. */}
-                {/* Block 2B — the player's own answer, pinned at the top of
-                    results with its reaction count in plain words (the
-                    author's own ReactionBar renders nothing, so this is
-                    where they see how others responded). Share moved in
-                    here as a quiet link instead of a separate button. */}
-                {ownAnswer && (
-                  <View
-                    ref={ownAnswerCardRef}
-                    style={styles.ownAnswerCard}
-                    // Never flattened away on Android — measureInWindow
-                    // needs a real native view.
-                    collapsable={false}
-                    onLayout={() => checkOwnCardReactionSeen()}
-                  >
-                    <Text style={[styles.ownAnswerTitle, isRtl && styles.rtl]}>{t.home.yourAnswerTitle}</Text>
-                    <Text style={[styles.ownAnswerTxt, isRtl && styles.rtl]}>{ownAnswer.text}</Text>
-                    <View style={[styles.ownAnswerFooter, flexRow(isRtl)]}>
-                      <Text style={[styles.ownAnswerReactions, isRtl && styles.rtl]}>
-                        {ownAnswer.reactionCount > 0
-                          ? `❤️ ${t.home.reactionsCount(ownAnswer.reactionCount)}`
-                          : t.home.ownNoReactionsYet}
-                      </Text>
-                      <TouchableOpacity
-                        style={styles.shareBtn}
-                        onPress={handleShare}
-                        disabled={shareBusy}
-                        activeOpacity={0.85}
-                        hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-                      >
-                        {shareBusy
-                          ? <ActivityIndicator size="small" color={Colors.sub} />
-                          : <Text style={styles.shareBtnTxtCompact}>📤 {t.share.shareBtn}</Text>}
-                      </TouchableOpacity>
-                    </View>
-                  </View>
-                )}
-
-                {ownAnswer && hasAnsweredCurrent && (!companion || ownAnswer.id === firstAnswerId) && (
-                  <SocialPayoffCard
-                    lang={lang}
-                    answerId={isRealAnswerId(ownAnswer.id) ? ownAnswer.id : null}
-                  />
-                )}
-
-                <Text style={[styles.sectionLabel, isRtl && styles.rtl]}>{t.solo.bestAnswer}</Text>
-                {winner && !hiddenAnswerIds.has(winner.id) && !isUserBlocked(winner.userId, blockedUserIds, blockSession) && (
-                  <View style={styles.winnerCard}>
-                    <View style={styles.winnerGlow} />
-                    {(() => {
-                      // Null for every new answer (no self-picked style
-                      // anymore) — only historical pre-migration answers
-                      // still have one, so the badge is conditional.
-                      const m = winner.style ? STYLE_META.find((s) => s.key === winner.style) : null;
-                      return (
-                        <>
-                          {m && (
-                            <View style={[styles.styleBadge, { backgroundColor: m.color + "22", borderColor: m.color + "55", marginBottom: Spacing.sm }]}>
-                              <Text style={styles.styleBadgeEmoji}>{m.emoji}</Text>
-                              <Text style={[styles.styleBadgeTxt, { color: m.color }]}>{t.common.styles[m.key]}</Text>
-                            </View>
-                          )}
-                          {renderAuthorLabel(winner)}
-                          <Text style={[styles.winnerTxt, isRtl && styles.rtl]}>{winner.text}</Text>
-                          <Text style={styles.winnerVotes}>❤️ {t.home.reactionsCount(winner.reactionCount)}</Text>
-                          <View style={[styles.answerCardFooterRow, flexRow(isRtl)]}>
-                            {isRealAnswerId(winner.id) && <ReactionBar answerId={winner.id} isRtl={isRtl} isOwn={winner.isOwn} />}
-                            {!winner.isOwn && isRealAnswerId(winner.id) && (
-                              <ActionMenu
-                                compact
-                                isRtl={isRtl}
-                                accessibilityLabel={t.safety.moreActionsLabel}
-                                cancelLabel={t.safety.cancelAction}
-                                items={answerMenuItems(winner)}
-                              />
-                            )}
-                          </View>
-                          {isRealAnswerId(winner.id) && (
-                            <CommentSection
-                              answerId={winner.id}
-                              isRtl={isRtl}
-                              onBlocked={(uid) => setBlockedUserIds((prev) => new Set(prev).add(uid))}
-                            />
-                          )}
-                        </>
-                      );
-                    })()}
-                  </View>
                 )}
 
                 {nearMissMargin !== null && nearMissMargin >= 1 && nearMissMargin <= 3 && (
@@ -2985,120 +3008,73 @@ export default function HomeScreen() {
                   </View>
                 )}
 
-                <Text style={[styles.sectionLabel, { marginTop: Spacing.lg }, isRtl && styles.rtl]}>
-                  {t.solo.allResults}
-                </Text>
-                <Text style={[styles.sectionHint, isRtl && styles.rtl]}>{t.home.resultsSortedHint}</Text>
-                {/* Top DAILY_RESULTS_LIST_MAX by reactions out of the fetched
-                    window, own answer always kept (lib/dailyResults.ts) —
-                    the window is larger than what's rendered so the winner
-                    and ranking aren't limited to an arbitrary 10. */}
-                {selectDailyResultsList(answers.filter((a) => !hiddenAnswerIds.has(a.id) && !isUserBlocked(a.userId, blockedUserIds, blockSession))).map(({ item: a, rank }) => {
-                  const m = a.style ? STYLE_META.find((s) => s.key === a.style) : null;
-                  const barColor = m?.color ?? Colors.accent;
-                  // Block 2B — no unexplained percentages: the row says the
-                  // reaction count in words, the bar is only a visual
-                  // relative to the most-reacted answer (winner = full).
-                  const barWidth = maxReactionCount > 0 ? Math.round((a.reactionCount / maxReactionCount) * 100) : 0;
-                  return (
-                    <View key={a.id} style={[styles.resultRow, flexRow(isRtl), a.isOwn && styles.answerCardOwn]}>
-                      <Text style={styles.rank}>#{rank}</Text>
-                      <View style={styles.resultBody}>
-                        {m && (
-                          <View style={[styles.answerTop, flexRow(isRtl), { marginBottom: 4 }]}>
-                            <View style={[styles.styleBadge, { backgroundColor: m.color + "22", borderColor: m.color + "55" }]}>
-                              <Text style={styles.styleBadgeEmoji}>{m.emoji}</Text>
-                              <Text style={[styles.styleBadgeTxt, { color: m.color }]}>{t.common.styles[m.key]}</Text>
-                            </View>
-                          </View>
-                        )}
-                        <View style={[styles.authorRow, flexRow(isRtl)]}>
-                          {renderAuthorLabel(a)}
-                          {!a.isOwn && a.userId && currentUser && (() => {
-                            const uid = a.userId as string;
-                            const isFollowing = followingIds.has(uid);
-                            return (
-                              <TouchableOpacity
-                                style={[styles.miniFollowBtn, isFollowing && styles.miniFollowBtnOn]}
-                                onPress={() => handleToggleFollow(uid)}
-                                disabled={followBusyId === uid}
-                                activeOpacity={0.85}
-                              >
-                                {followBusyId === uid ? (
-                                  <ActivityIndicator size="small" color={isFollowing ? Colors.accent : "#fff"} />
-                                ) : (
-                                  <Text style={[styles.miniFollowBtnTxt, isFollowing && styles.miniFollowBtnTxtOn]}>
-                                    {isFollowing ? t.player.followingBtn : t.player.followBtn}
-                                  </Text>
-                                )}
-                              </TouchableOpacity>
-                            );
-                          })()}
-                        </View>
-                        <Text style={[styles.answerTxt, isRtl && styles.rtl]}>{a.text}</Text>
-                        <View style={[styles.resultBarRow, flexRow(isRtl)]}>
-                          <View style={[styles.resultTrack, isRtl && { transform: [{ scaleX: -1 }] }]}>
-                            <View style={[styles.resultFill, { width: `${barWidth}%`, backgroundColor: barColor }]} />
-                          </View>
-                          <Text style={[styles.resultPct, { color: barColor }]}>❤️ {t.home.reactionsCount(a.reactionCount)}</Text>
-                        </View>
-                        <View style={[styles.answerCardFooterRow, flexRow(isRtl)]}>
-                          {isRealAnswerId(a.id) && <ReactionBar answerId={a.id} isRtl={isRtl} isOwn={a.isOwn} />}
-                          {!a.isOwn && isRealAnswerId(a.id) && (
-                            <ActionMenu
-                              compact
-                              isRtl={isRtl}
-                              accessibilityLabel={t.safety.moreActionsLabel}
-                              cancelLabel={t.safety.cancelAction}
-                              items={answerMenuItems(a)}
-                            />
-                          )}
-                        </View>
-                        {isRealAnswerId(a.id) && (
-                          <CommentSection
-                            answerId={a.id}
-                            isRtl={isRtl}
-                            onBlocked={(uid) => setBlockedUserIds((prev) => new Set(prev).add(uid))}
-                          />
-                        )}
-                      </View>
-                    </View>
-                  );
-                })}
+                {/* Strategic realignment Block 1 — social payoff right after
+                    answering: who sees it, that they can react now, which
+                    reaction shapes which companion. Only while the
+                    companion is still forming or for the first answer. */}
+                {ownAnswer && hasAnsweredCurrent && (!companion || ownAnswer.id === firstAnswerId) && (
+                  <SocialPayoffCard
+                    lang={lang}
+                    answerId={isRealAnswerId(ownAnswer.id) ? ownAnswer.id : null}
+                  />
+                )}
+
+                {/* Everyone else's cards, ranked by reactions — top
+                    DAILY_RESULTS_LIST_MAX of the fetched window
+                    (lib/dailyResults.ts), each with its real rank. The
+                    player's own card is the played card above, so it isn't
+                    repeated here; #1 with at least one reaction is the
+                    trump (this replaces the separate winner card, which
+                    showed that same answer a second time). */}
+                {/* Opinion cards: the split, then the best answer from the other side. */}
+                {answerOptions && split && hasAnsweredCurrent && (
+                  <ChoiceSplitView t={t.today5} lang={lang} isRtl={isRtl} options={answerOptions} split={split} ownChoice={ownChoice} />
+                )}
+                {/* KI-Zwilling (opt-in): its guess, only after the own pick. */}
+                {answerOptions && hasAnsweredCurrent && !!effectiveQuestionId && (
+                  <TwinGuess t={t.twin} lang={lang} isRtl={isRtl} questionId={effectiveQuestionId} options={answerOptions} ownChoice={ownChoice} />
+                )}
+                {otherSide && (
+                  <>
+                    <SectionHeaderLine emoji="⚖️" label={t.today5.otherSideTitle} isRtl={isRtl} style={styles.tableHeader} />
+                    <Text style={[styles.sectionHint, isRtl && styles.rtl]}>{t.today5.otherSideHint}</Text>
+                    {renderTableAnswer(otherSide, otherSideRank)}
+                  </>
+                )}
+
+                {(listEntries.length > 0 || tableEntries.length === 0) && (
+                  <SectionHeaderLine emoji="🃏" label={t.home.othersCardsTitle} isRtl={isRtl} style={styles.tableHeader} />
+                )}
+                {listEntries.length > 0 && (
+                  <Text style={[styles.sectionHint, isRtl && styles.rtl]}>{t.home.resultsSortedHint}</Text>
+                )}
+                {tableEntries.length === 0 ? (
+                  <Text style={[styles.emptyTable, isRtl && styles.centerRtl]}>{t.home.emptyTable}</Text>
+                ) : listEntries.map(({ item: a, rank }) => renderTableAnswer(a, rank))}
 
                 {worldStats && <WorldEmotionBar lang={lang} stats={worldStats} />}
 
                 <View style={styles.playAgainWrap}>
                   {hasMoreDaily ? (
-                    // Shadow on a plain wrapper — see accentColorHex comment above
-                    <View style={[styles.playAgainBtnShadow, { backgroundColor: accentColorHex, shadowColor: accentColorHex }]}>
-                      <AnimatedTouchable
-                        style={[styles.playAgainBtn, { backgroundColor: accentColor }]}
+                    // Shadow on a plain wrapper, never on the touchable.
+                    <View style={styles.playAgainBtnShadow}>
+                      <TouchableOpacity
+                        style={styles.playAgainBtn}
                         onPress={() => {
                           safeImpact(Haptics.ImpactFeedbackStyle.Light);
                           handleNextDaily();
                         }}
                         activeOpacity={0.85}
                       >
-                        <Text style={styles.playAgainTxt}>{t.home.nextQuestionBtn}</Text>
-                      </AnimatedTouchable>
+                        <Text style={styles.playAgainTxt}>{t.home.nextCardBtn}</Text>
+                      </TouchableOpacity>
                     </View>
                   ) : (
                     <>
-                      <ImageBackground
-                        source={require("../../assets/companions/efred_universe.png")}
-                        style={styles.dailyDoneCard}
-                        imageStyle={styles.dailyDoneImage}
-                        resizeMode="cover"
-                      >
-                        <View style={styles.dailyDoneOverlay} />
-                        <Text style={[styles.dailyDoneTxt, isRtl && styles.centerRtl]}>{t.home.dailyDoneMsg}</Text>
-                      </ImageBackground>
+                      <DayDoneTable lang={lang} marks={dayFanMarks} />
 
                       {/* Block 2B — exactly one primary next action here;
-                          share-all is a quiet secondary link under it, and
-                          the reminder (CliffhangerCard) / submit-a-question
-                          prompt moved down into the secondary zone. */}
+                          share-all is a quiet secondary link under it. */}
                       <DayDoneNextAction lang={lang} />
 
                       {canShareAll && (
@@ -3121,18 +3097,17 @@ export default function HomeScreen() {
               </>
             )}
 
-            {/* Redesign — one quiet hairline marking "everything below
-                this is secondary/discovery content, not the core loop"
-                (Weekly Archive, Time Capsule/Category Journeys already
-                live on Party, not here — see this pass's report). Placed
-                outside the dailyNotConfigured/dailySkippedDone/normal
-                three-way branch above so it renders in every state,
-                including "coming soon" — not a new card, just spacing +
-                one hairline, per "keine unnötigen neuen Cards." */}
-            <View style={styles.secondaryZoneDivider} />
+            {/* ── Everything that isn't the card game ─────────────────
+                Kartentisch pass: while a card is in play the screen holds
+                nothing but the card and its actions. The extras only come
+                in once the day is done (or there's no game today): the
+                cliffhanger + submit-a-question prompt, then "more from the
+                community" (Antwort/Kommentar des Tages, Wochenarchiv) —
+                folded by default, the toggle opens it. Folded =
+                display:none, not unmounted (no refetch on toggle, no lost
+                WeeklyArchive catch-up draft). */}
+            {showExtras && <View style={styles.secondaryZoneDivider} />}
 
-            {/* Block 2B — end-of-day extras, moved out of the done block so
-                that block keeps a single next action. */}
             {isDayDone && (
               <>
                 <CliffhangerCard lang={lang} />
@@ -3140,141 +3115,143 @@ export default function HomeScreen() {
               </>
             )}
 
-            {/* Block 2B — Antwort/Kommentar des Tages + Wochenarchiv stay,
-                but fold away while the player is answering (collapsed by
-                default then, open otherwise); the toggle overrides. Folded
-                = display:none, not unmounted — no refetch on toggle and no
-                lost WeeklyArchive catch-up draft. */}
-            <TouchableOpacity
-              style={[styles.moreCommunityToggle, flexRow(isRtl)]}
-              onPress={() => setCommunityExpanded(!showCommunity)}
-              activeOpacity={0.7}
-              accessibilityRole="button"
-              accessibilityState={{ expanded: showCommunity }}
-            >
-              <Text style={[styles.moreCommunityToggleTxt, isRtl && styles.rtl]}>
-                {showCommunity ? t.home.moreCommunityHide : t.home.moreCommunityShow}
-              </Text>
-              <Text style={styles.moreCommunityChevron}>{showCommunity ? "▴" : "▾"}</Text>
-            </TouchableOpacity>
+            {showExtras && (
+              <>
+                <TouchableOpacity
+                  style={[styles.moreCommunityToggle, flexRow(isRtl)]}
+                  onPress={() => setCommunityExpanded(!showCommunity)}
+                  activeOpacity={0.7}
+                  accessibilityRole="button"
+                  accessibilityState={{ expanded: showCommunity }}
+                >
+                  <Text style={[styles.moreCommunityToggleTxt, isRtl && styles.rtl]}>
+                    {showCommunity ? t.home.moreCommunityHide : t.home.moreCommunityShow}
+                  </Text>
+                  <Text style={styles.moreCommunityChevron}>{showCommunity ? "▴" : "▾"}</Text>
+                </TouchableOpacity>
 
-            {/* ── Community: yesterday's top-voted answer ──────────── */}
-            <View style={!showCommunity && styles.collapsed}>
-            {answerOfTheDay && (() => {
-              const aotdQuestionText = lang === "AR"
-                ? answerOfTheDay.question_text_ar
-                : lang === "EN"
-                ? (answerOfTheDay.question_text_en ?? answerOfTheDay.question_text_de)
-                : answerOfTheDay.question_text_de;
-              const m = STYLE_META.find((s) => s.key === answerOfTheDay.style);
-              return (
-                <View style={styles.communitySection}>
-                  <SectionHeaderLine emoji="🎙️" label={t.home.communitySectionTitle} isRtl={isRtl} />
-                  <LinearGradient
-                    colors={AOTD_GRADIENT}
-                    start={{ x: 0, y: 0 }}
-                    end={{ x: 1, y: 1 }}
-                    style={styles.aotdCard}
-                  >
-                    <Text style={[styles.aotdTitle, isRtl && styles.centerRtl]}>{t.answerOfTheDay.title}</Text>
-                    <Text style={[styles.aotdSubtitle, isRtl && styles.centerRtl]}>{t.answerOfTheDay.subtitle}</Text>
-                    <Text style={[styles.aotdQuestion, isRtl && styles.rtl]} numberOfLines={2}>{aotdQuestionText}</Text>
-                    <QuestionAttribution
-                      lang={lang}
-                      submittedByUserId={answerOfTheDay.question_submitted_by_user_id}
-                      showAuthor={answerOfTheDay.question_show_author}
-                      submitterUsername={answerOfTheDay.question_submitter_username}
-                      style={styles.aotdQuestionCredit}
-                    />
+                {/* ── Community: yesterday's top-voted answer ──────────── */}
+                <View style={!showCommunity && styles.collapsed}>
+                {answerOfTheDay && (() => {
+                  const aotdQuestionText = lang === "AR"
+                    ? answerOfTheDay.question_text_ar
+                    : lang === "EN"
+                    ? (answerOfTheDay.question_text_en ?? answerOfTheDay.question_text_de)
+                    : answerOfTheDay.question_text_de;
+                  const m = STYLE_META.find((s) => s.key === answerOfTheDay.style);
+                  return (
+                    <View style={styles.communitySection}>
+                      <SectionHeaderLine emoji="🎙️" label={t.home.communitySectionTitle} isRtl={isRtl} />
+                      <LinearGradient
+                        colors={AOTD_GRADIENT}
+                        start={{ x: 0, y: 0 }}
+                        end={{ x: 1, y: 1 }}
+                        style={styles.aotdCard}
+                      >
+                        <Text style={[styles.aotdTitle, isRtl && styles.centerRtl]}>{t.answerOfTheDay.title}</Text>
+                        <Text style={[styles.aotdSubtitle, isRtl && styles.centerRtl]}>{t.answerOfTheDay.subtitle}</Text>
+                        <Text style={[styles.aotdQuestion, isRtl && styles.rtl]} numberOfLines={2}>{aotdQuestionText}</Text>
+                        <QuestionAttribution
+                          lang={lang}
+                          submittedByUserId={answerOfTheDay.question_submitted_by_user_id}
+                          showAuthor={answerOfTheDay.question_show_author}
+                          submitterUsername={answerOfTheDay.question_submitter_username}
+                          style={styles.aotdQuestionCredit}
+                        />
 
-                    {m && (
-                      <View style={[styles.styleBadge, { backgroundColor: m.color + "22", borderColor: m.color + "55", alignSelf: isRtl ? "flex-end" : "flex-start" }]}>
-                        <Text style={styles.styleBadgeEmoji}>{m.emoji}</Text>
-                        <Text style={[styles.styleBadgeTxt, { color: m.color }]}>{t.common.styles[m.key]}</Text>
-                      </View>
-                    )}
-                    <Text style={[styles.aotdAnswerTxt, isRtl && styles.rtl]}>{answerOfTheDay.answer_text}</Text>
+                        {m && (
+                          <View style={[styles.styleBadge, { backgroundColor: m.color + "22", borderColor: m.color + "55", alignSelf: isRtl ? "flex-end" : "flex-start" }]}>
+                            <Text style={styles.styleBadgeEmoji}>{m.emoji}</Text>
+                            <Text style={[styles.styleBadgeTxt, { color: m.color }]}>{t.common.styles[m.key]}</Text>
+                          </View>
+                        )}
+                        <Text style={[styles.aotdAnswerTxt, isRtl && styles.rtl]}>{answerOfTheDay.answer_text}</Text>
 
-                    <View style={[styles.aotdAuthorRow, flexRow(isRtl)]}>
-                      <Avatar uri={answerOfTheDay.avatar_url} label={answerOfTheDay.username ?? t.party.guestLabel} size={22} />
-                      <Text style={styles.aotdAuthor} numberOfLines={1}>@{answerOfTheDay.username ?? t.party.guestLabel}</Text>
-                      <Text style={styles.aotdVotes}>❤️ {answerOfTheDay.vote_count}</Text>
-                    </View>
-
-                    <ReactionBar
-                      answerId={answerOfTheDay.answer_id}
-                      isRtl={isRtl}
-                      isOwn={answerOfTheDay.user_id != null && answerOfTheDay.user_id === currentUser?.id}
-                    />
-                  </LinearGradient>
-
-                  {/* Feature #4 — "Kommentar des Tages": most recent
-                      comment on the answer above. Shown only if one
-                      exists (get_featured_comment_today returns null
-                      otherwise) — same section, no separate header. */}
-                  {featuredComment && (() => {
-                    const cotdQuestionText = lang === "AR"
-                      ? featuredComment.question_text_ar
-                      : lang === "EN"
-                      ? (featuredComment.question_text_en ?? featuredComment.question_text_de)
-                      : featuredComment.question_text_de;
-                    return (
-                      <View style={styles.cotdCard}>
-                        <Text style={[styles.cotdTitle, isRtl && styles.centerRtl]}>💬 {t.commentOfTheDay.title}</Text>
-                        <Text style={[styles.cotdQuestion, isRtl && styles.rtl]} numberOfLines={2}>{cotdQuestionText}</Text>
-                        <Text style={[styles.cotdTxt, isRtl && styles.rtl]}>“{featuredComment.comment_text}”</Text>
-                        <View style={[styles.cotdAuthorRow, flexRow(isRtl)]}>
-                          <Avatar uri={featuredComment.commenter_avatar_url} label={featuredComment.commenter_username ?? t.party.guestLabel} size={20} />
-                          <Text style={styles.cotdAuthor} numberOfLines={1}>@{featuredComment.commenter_username ?? t.party.guestLabel}</Text>
+                        <View style={[styles.aotdAuthorRow, flexRow(isRtl)]}>
+                          <Avatar uri={answerOfTheDay.avatar_url} label={answerOfTheDay.username ?? t.party.guestLabel} size={22} />
+                          <Text style={styles.aotdAuthor} numberOfLines={1}>@{answerOfTheDay.username ?? t.party.guestLabel}</Text>
+                          <Text style={styles.aotdVotes}>❤️ {answerOfTheDay.vote_count}</Text>
                         </View>
-                      </View>
-                    );
-                  })()}
+
+                        <ReactionBar
+                          answerId={answerOfTheDay.answer_id}
+                          isRtl={isRtl}
+                          isOwn={answerOfTheDay.user_id != null && answerOfTheDay.user_id === currentUser?.id}
+                        />
+                      </LinearGradient>
+
+                      {/* Feature #4 — "Kommentar des Tages": most recent
+                          comment on the answer above. Shown only if one
+                          exists (get_featured_comment_today returns null
+                          otherwise) — same section, no separate header. */}
+                      {featuredComment && (() => {
+                        const cotdQuestionText = lang === "AR"
+                          ? featuredComment.question_text_ar
+                          : lang === "EN"
+                          ? (featuredComment.question_text_en ?? featuredComment.question_text_de)
+                          : featuredComment.question_text_de;
+                        return (
+                          <View style={styles.cotdCard}>
+                            <Text style={[styles.cotdTitle, isRtl && styles.centerRtl]}>💬 {t.commentOfTheDay.title}</Text>
+                            <Text style={[styles.cotdQuestion, isRtl && styles.rtl]} numberOfLines={2}>{cotdQuestionText}</Text>
+                            <Text style={[styles.cotdTxt, isRtl && styles.rtl]}>“{featuredComment.comment_text}”</Text>
+                            <View style={[styles.cotdAuthorRow, flexRow(isRtl)]}>
+                              <Avatar uri={featuredComment.commenter_avatar_url} label={featuredComment.commenter_username ?? t.party.guestLabel} size={20} />
+                              <Text style={styles.cotdAuthor} numberOfLines={1}>@{featuredComment.commenter_username ?? t.party.guestLabel}</Text>
+                            </View>
+                          </View>
+                        );
+                      })()}
+                    </View>
+                  );
+                })()}
+
+                <WeeklyArchive lang={lang} />
                 </View>
-              );
-            })()}
+              </>
+            )}
 
-            <WeeklyArchive lang={lang} />
-            </View>
+            {/* A guest who peeked at the table: the one way to play along.
+                At the end of the day DayDoneNextAction already is that
+                prompt, and while a card is in play the send-time gate is. */}
+            {phase === "results" && !isDayDone && <ProfileBanner lang={lang} />}
 
-            {/* At the end of the day a guest's one primary action already is
-                "create a profile" (DayDoneNextAction) — no second banner. */}
-            {!isDayDone && <ProfileBanner lang={lang} />}
-
-            {/* ── Companion progress: compact summary row ───────────── */}
-            <TouchableOpacity
-              style={[styles.companionRow, flexRow(isRtl)]}
-              onPress={() => setShowcaseVisible(true)}
-              activeOpacity={0.7}
-            >
-              <View style={[styles.companionIconWrap, { backgroundColor: (companion ? companion.colors[1] : Colors.muted) + "26" }]}>
-                {companion ? (
-                  <Companion type={companion.id} stage={companionStage} size={32} />
-                ) : (
-                  <CompanionEgg size={32} />
-                )}
-              </View>
-              <View style={styles.companionRowBody}>
-                <Text style={[styles.companionRowTxt, isRtl && styles.rtl]} numberOfLines={1}>
-                  {companion
-                    ? (companionNextThreshold != null
-                      ? t.companion.progressLabel(companionCount, companionNextThreshold, companionStage + 1)
-                      : t.companion.maxStageLabel)
-                    : t.companion.eggHint}
-                </Text>
-                {/* Static width percentage, no Animated.Value — nothing to
-                    keep off the native/JS-driver collision path here. */}
-                <View style={[styles.companionProgressTrack, isRtl && { transform: [{ scaleX: -1 }] }]}>
-                  <LinearGradient
-                    colors={[Colors.accent, Colors.pink]}
-                    start={{ x: 0, y: 0 }}
-                    end={{ x: 1, y: 0 }}
-                    style={[styles.companionProgressFill, { width: `${Math.round(companionProgressFraction * 100)}%` }]}
-                  />
+            {/* ── Companion progress: compact summary row — once the card
+                is played (or there's nothing to play), not while writing. */}
+            {(phase === "results" || showExtras) && (
+              <TouchableOpacity
+                style={[styles.companionRow, flexRow(isRtl)]}
+                onPress={() => setShowcaseVisible(true)}
+                activeOpacity={0.7}
+              >
+                <View style={[styles.companionIconWrap, { backgroundColor: (companion ? companion.colors[1] : Colors.muted) + "26" }]}>
+                  {companion ? (
+                    <Companion type={companion.id} stage={companionStage} size={32} />
+                  ) : (
+                    <CompanionEgg size={32} />
+                  )}
                 </View>
-              </View>
-              <Text style={styles.companionRowChevron}>{isRtl ? "‹" : "›"}</Text>
-            </TouchableOpacity>
+                <View style={styles.companionRowBody}>
+                  <Text style={[styles.companionRowTxt, isRtl && styles.rtl]} numberOfLines={1}>
+                    {companion
+                      ? (companionNextThreshold != null
+                        ? t.companion.progressLabel(companionCount, companionNextThreshold, companionStage + 1)
+                        : t.companion.maxStageLabel)
+                      : t.companion.eggHint}
+                  </Text>
+                  {/* Static width percentage, no Animated.Value. */}
+                  <View style={[styles.companionProgressTrack, isRtl && { transform: [{ scaleX: -1 }] }]}>
+                    <LinearGradient
+                      colors={[Colors.accent, Colors.pink]}
+                      start={{ x: 0, y: 0 }}
+                      end={{ x: 1, y: 0 }}
+                      style={[styles.companionProgressFill, { width: `${Math.round(companionProgressFraction * 100)}%` }]}
+                    />
+                  </View>
+                </View>
+                <Text style={styles.companionRowChevron}>{isRtl ? "‹" : "›"}</Text>
+              </TouchableOpacity>
+            )}
 
             <CompanionShowcase
               visible={showcaseVisible}
@@ -3282,7 +3259,7 @@ export default function HomeScreen() {
               lang={lang}
             />
 
-          </Animated.View>
+          </View>
         </ScrollView>
         </View>
       </KeyboardAvoidingView>
@@ -3309,6 +3286,13 @@ export default function HomeScreen() {
             style={[StyleSheet.absoluteFillObject, { backgroundColor: Colors.amber, opacity: goldFlashAnim }]}
           />
           <Animated.View pointerEvents="none" style={[styles.levelUpWrap, { opacity: goldTextOpacity }]}>
+            <View style={styles.levelUpCompanion}>
+              {companion ? (
+                <Companion ref={levelUpCompanionRef} type={companion.id} stage={companionStage} size={110} mood="hype" />
+              ) : (
+                <CompanionEgg size={110} />
+              )}
+            </View>
             <Animated.Text style={[styles.levelUpText, { transform: [{ scale: goldTextScale }] }]}>
               {t.progress.levelUp(levelUpValue)}
             </Animated.Text>
@@ -3440,7 +3424,7 @@ export default function HomeScreen() {
               format: "png",
               quality: 1,
               width: 1080,
-              height: Math.round((1080 * SUMMARY_CARD_HEIGHT) / SUMMARY_CARD_WIDTH),
+              height: Math.round((1080 * summaryCardHeight(dailySummaryItems.length)) / SUMMARY_CARD_WIDTH),
             }}
           >
             <DailySummaryShareCard
@@ -3781,9 +3765,31 @@ function DayDoneNextAction({ lang }: { lang: Lang }) {
         onPress={() => router.push("/(tabs)/feed")}
         activeOpacity={0.85}
       >
-        <Text style={nextActionStyles.btnTxt}>🧭 {t.home.discoverFeedCta}</Text>
+        <Text style={nextActionStyles.btnTxt}>🌍 {t.home.discoverFeedCta}</Text>
       </TouchableOpacity>
     </View>
+  );
+}
+
+// ── End of the day: today's cards fanned out on the table ──────
+// The EFRED universe artwork as the table, the day's played cards fanned
+// on it (by suit glyph), a title and the come-back-tomorrow line. Shared by
+// the "last question answered" and "last question skipped" endings.
+function DayDoneTable({ lang, marks }: { lang: Lang; marks: string[] }) {
+  const t = translations[lang];
+  const isRtl = lang === "AR";
+  return (
+    <ImageBackground
+      source={require("../../assets/companions/efred_universe.png")}
+      style={styles.dailyDoneCard}
+      imageStyle={styles.dailyDoneImage}
+      resizeMode="cover"
+    >
+      <View style={styles.dailyDoneOverlay} />
+      <CardFan marks={marks} />
+      <Text style={[styles.dailyDoneTitle, isRtl && styles.centerRtl]}>{t.home.dayDoneTitle}</Text>
+      <Text style={[styles.dailyDoneTxt, isRtl && styles.centerRtl]}>{t.home.dailyDoneMsg(marks.length)}</Text>
+    </ImageBackground>
   );
 }
 
@@ -3812,7 +3818,7 @@ const nextActionStyles = StyleSheet.create({
 // (worldStats null) rather than passing an all-zero stats object.
 // Nothing below needed to change: it was always just a generic
 // percentage-bars renderer over STYLE_META. ─────────────────────
-function WorldEmotionBar({ lang, stats }: { lang: Lang; stats: Record<Style, number> }) {
+function WorldEmotionBar({ lang, stats }: { lang: Lang; stats: Partial<Record<CompanionStyleKey, number>> }) {
   const t = translations[lang];
   const isRtl = lang === "AR";
   return (
@@ -3820,7 +3826,7 @@ function WorldEmotionBar({ lang, stats }: { lang: Lang; stats: Record<Style, num
       <Text style={[emotionStyles.title, isRtl && styles.rtl]}>{t.home.worldMood}</Text>
       {/* Block 2B — the percentages need their basis spelled out. */}
       <Text style={[emotionStyles.hint, isRtl && styles.rtl]}>{t.home.worldMoodHint}</Text>
-      {STYLE_META.map(({ key, emoji, color }) => (
+      {MOOD_META.filter(({ key }) => stats[key] != null).map(({ key, emoji, color }) => (
         <View key={key} style={[emotionStyles.row, flexRow(isRtl)]}>
           <Text style={emotionStyles.emoji}>{emoji}</Text>
           <View style={emotionStyles.mid}>
@@ -3948,40 +3954,107 @@ const styles = StyleSheet.create({
   root:    { flex: 1, backgroundColor: Colors.bg },
   content: { paddingHorizontal: Spacing.md, paddingBottom: 120 },
 
-  // Redesign (Heute = game screen, not homepage): topBar + dailyProgressWrap
-  // now read as one tight header block (small gap) instead of two rows
-  // separated by a big Spacing.xl gap — see HEADER in this pass's report.
-  topBar:     { flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginBottom: Spacing.sm },
+  // Heute = game screen, not homepage: topBar + the deck row read as one
+  // tight header block above the card.
+  topBar:     { flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginBottom: Spacing.md },
   topBarLeft: { flexDirection: "row", alignItems: "center", gap: 8 },
-  topBarRight: { flexDirection: "row", alignItems: "center", gap: 8 },
   wordmark:  { fontSize: 22, fontWeight: "800", color: Colors.text, letterSpacing: -0.5 },
-  langPill:  { flexDirection: "row", backgroundColor: Colors.surface, borderRadius: BorderRadius.full, borderWidth: 1, borderColor: Colors.border, padding: 3, gap: 2 },
-  langBtn:   { paddingHorizontal: 11, paddingVertical: 5, borderRadius: BorderRadius.full },
-  langTxt:   { ...Typography.label, color: Colors.muted, fontWeight: "700" },
-  langTxtOn: { color: "#fff" },
 
-  // Daily progress — segmented bars, centered regardless of language (row
-  // order itself flips via flexRow(isRtl) in the JSX; no further RTL
-  // handling needed since a bar has no directional content of its own).
-  dailyProgressWrap: { justifyContent: "center", alignItems: "center", gap: 6, marginBottom: Spacing.md },
-  dailyProgressBar: { width: 28, height: 4, borderRadius: 2 },
-
-  // "Coming soon" state — admin hasn't confirmed today's 3 questions yet.
-  comingSoonCard: {
-    backgroundColor: Colors.surface,
-    borderRadius: BorderRadius.xl,
-    borderWidth: 2,
-    borderColor: Colors.accent + "40",
-    padding: Spacing.xl,
-    alignItems: "center",
-    marginBottom: Spacing.lg,
-    shadowColor: Colors.accent,
-    shadowOffset: { width: 0, height: 6 },
-    shadowOpacity: 0.15,
-    shadowRadius: 12,
-    elevation: 3,
+  // ── Kartentisch: the card ─────────────────────────────────────
+  // cardStage: room above the card for the companion peeking over it.
+  cardStage: { marginTop: 28, marginBottom: Spacing.lg },
+  cardCompanionWrap: { position: "absolute", top: -50, zIndex: 5 },
+  // Urgency pulse on the card face — same radius as the paper (22).
+  cardBorderPulse: { ...StyleSheet.absoluteFillObject, borderRadius: 22, borderWidth: 3, borderColor: "#DC2626" },
+  // Ink on paper, centred like a printed card.
+  qText:       { fontSize: 23, fontWeight: "800", color: CARD_PAPER.ink, lineHeight: 31, letterSpacing: -0.2, textAlign: "center" },
+  qTextPlayed: { fontSize: 19, lineHeight: 26 },
+  cardCredit:  { color: CARD_PAPER.sub, textAlign: "center", alignSelf: "center", marginTop: 8 },
+  writeDivider:      { alignItems: "center", gap: 10, marginTop: 20, marginBottom: 10 },
+  writeDividerLine:  { flex: 1, height: 1, backgroundColor: CARD_PAPER.hairline },
+  writeDividerGlyph: { fontSize: 16, fontWeight: "700" },
+  // The writing area: a dashed "fill in here" box printed on the card.
+  writeWell: {
+    borderRadius: 14,
+    borderWidth: 1.5,
+    borderStyle: "dashed",
+    borderColor: CARD_PAPER.wellBorder,
+    backgroundColor: CARD_PAPER.well,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
   },
-  comingSoonEmoji: { fontSize: 40, marginBottom: Spacing.sm },
+  input: { fontSize: 17, lineHeight: 24, fontWeight: "500", color: CARD_PAPER.ink, minHeight: 96, padding: 0, textAlignVertical: "top" },
+  // Played: the answer written on the card, the stamp on its corner.
+  playedWell: {
+    marginTop: 18,
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: CARD_PAPER.hairline,
+    backgroundColor: "rgba(255,255,255,0.55)",
+    paddingHorizontal: 14,
+    paddingTop: 10,
+    paddingBottom: 12,
+  },
+  playedLabel: { fontSize: 11, fontWeight: "900", letterSpacing: 1.6, textTransform: "uppercase", marginBottom: 4 },
+  playedTxt:   { fontSize: 17, lineHeight: 24, fontWeight: "600", fontStyle: "italic", color: CARD_PAPER.ink },
+  playedStamp: { top: -16 },
+  answerNowBtn: { marginTop: 18, borderRadius: 14, borderWidth: 1.5, paddingVertical: 13, alignItems: "center" },
+  answerNowTxt: { fontSize: 15, fontWeight: "800" },
+  // Footer printed on the card (timer / player count, char counter,
+  // reactions + share once played).
+  cardFooterRow:   { alignItems: "center", justifyContent: "space-between", gap: Spacing.sm, minHeight: 24 },
+  cardFooterStart: { flex: 1 },
+  cardFooterTxt:   { fontSize: 13, fontWeight: "700", color: CARD_PAPER.sub },
+  timerRow:   { alignItems: "center", gap: Spacing.sm },
+  timerTrack: { flex: 1, height: 6, backgroundColor: CARD_PAPER.hairline, borderRadius: BorderRadius.full, overflow: "hidden", position: "relative" },
+  timerFill:  { position: "absolute", top: 0, left: 0, bottom: 0, borderRadius: BorderRadius.full },
+  timerNum:   { fontSize: 15, fontWeight: "900", minWidth: 34, textAlign: "center" },
+  charCount:  { fontSize: 12, fontWeight: "700" },
+  shareBtn: {
+    borderRadius: BorderRadius.full,
+    borderWidth: 1,
+    borderColor: CARD_PAPER.wellBorder,
+    paddingVertical: 5,
+    paddingHorizontal: 12,
+  },
+  shareBtnTxt: { fontSize: 12, fontWeight: "800", color: CARD_PAPER.sub },
+
+  // Play the card — gold primary CTA (always dark text on gold).
+  submitBtn: {
+    borderRadius: BorderRadius.lg,
+    paddingVertical: 16,
+    alignItems: "center",
+    backgroundColor: Colors.gold,
+    // Clips the Shimmer sweep to the button's rounded shape.
+    overflow: "hidden",
+  },
+  // Nothing written yet: a gold outline instead of a washed-out fill.
+  submitBtnOff: { backgroundColor: "transparent", borderWidth: 1.5, borderColor: Colors.gold + "66" },
+  submitBtnShadow: {
+    borderRadius: BorderRadius.lg,
+    backgroundColor: Colors.gold,
+    marginTop: Spacing.xs,
+    shadowColor: Colors.gold,
+    shadowOffset: { width: 0, height: 6 },
+    shadowOpacity: 0.4,
+    shadowRadius: 14,
+    elevation: 6,
+  },
+  submitBtnShadowOff: { shadowOpacity: 0, elevation: 0, backgroundColor: "transparent" },
+  submitTxt: { ...Typography.button, color: TextOnGold, fontSize: 17, fontWeight: "900", letterSpacing: 0.2 },
+  submitTxtOff: { color: Colors.gold + "B3" },
+
+  // The table under the played card.
+  tableHeader: { marginTop: Spacing.sm },
+  sectionHint: { ...Typography.caption, color: Colors.muted, marginTop: -4, marginBottom: Spacing.sm },
+  emptyTable: { ...Typography.body, color: Colors.muted, textAlign: "center", marginVertical: Spacing.md, lineHeight: 22 },
+  trumpTxt: { fontSize: 18, fontWeight: "700", color: Colors.text, lineHeight: 26 },
+  tableReactions: { ...Typography.caption, color: Colors.sub, fontWeight: "700", marginTop: 6 },
+  tableReactionsTrump: { color: Colors.gold },
+
+  // Today's cards aren't confirmed yet: a face-down card + one line.
+  comingSoonWrap: { alignItems: "center", gap: Spacing.md, marginTop: Spacing.md, marginBottom: Spacing.lg },
+  comingSoonCard: { width: 180, height: 250 },
   comingSoonTxt: { ...Typography.body, color: Colors.muted, textAlign: "center", fontWeight: "600" },
 
   // End-of-day state — all 3 daily questions answered, replaces the
@@ -4011,32 +4084,8 @@ const styles = StyleSheet.create({
   },
   dailyDoneImage: { borderRadius: BorderRadius.xl },
   dailyDoneOverlay: { ...StyleSheet.absoluteFillObject, backgroundColor: "rgba(0,0,0,0.55)" },
+  dailyDoneTitle: { fontSize: 20, fontWeight: "900", color: Colors.gold, textAlign: "center", marginBottom: 6, letterSpacing: 0.3 },
   dailyDoneTxt: { ...Typography.body, color: Colors.text, textAlign: "center", fontWeight: "700", lineHeight: 22 },
-
-  // Redesign — was a 28px "dramatic opener" with a glow, competing with
-  // the question card for the dominant-element role ("Frage > Decoration"
-  // in this pass's brief). Demoted to a small quiet eyebrow line: same
-  // Animated.Text element, same sloganOpacity/sloganTranslateY entrance
-  // (untouched — only these static style values changed), just no longer
-  // trying to be the visual star. textShadow* removed (no more glow to
-  // carry); fontSize/letterSpacing now match this file's other quiet
-  // uppercase labels (styles.sectionLabel, companionRowTxt) rather than a
-  // headline.
-  slogan: {
-    fontSize: 12,
-    fontWeight: "700",
-    color: Colors.muted,
-    textAlign: "center",
-    letterSpacing: 1,
-    textTransform: "uppercase",
-    marginBottom: Spacing.sm,
-  },
-  // Draws in on mount via scaleX 0→1 (native, transform-only) — RN scales
-  // from the element's center by default, which reads as the divider
-  // "opening outward." Shrunk alongside slogan above — still the same
-  // Animated.View/dividerScale entrance, smaller resting size only.
-  sloganDivider: { alignSelf: "center", width: 36, height: 2, borderRadius: 1, marginBottom: Spacing.md, opacity: 0.5 },
-
 
   // Redesign — marks the start of the secondary/discovery zone (see the
   // render comment above where this is used).
@@ -4123,84 +4172,6 @@ const styles = StyleSheet.create({
   cotdAuthorRow: { alignItems: "center", gap: Spacing.xs, marginTop: Spacing.xs },
   cotdAuthor: { ...Typography.caption, color: Colors.accent + "99", fontWeight: "700" },
 
-  questionCard: { backgroundColor: Colors.surface, borderRadius: BorderRadius.xl, padding: Spacing.lg, marginBottom: Spacing.lg, borderWidth: 1, borderColor: Colors.border, overflow: "hidden" },
-  // Shadow wrapper for questionCard — kept separate (see the Animated.View
-  // usage above) and deliberately has NO overflow:hidden, unlike
-  // questionCard itself.
-  // borderWidth/borderColor here are a fixed, always-on violet ring (~35%
-  // opacity) — separate from questionCard's own INNER border below, which
-  // stays fully dynamic (animates to the picked answer style's color).
-  // This View is plain (not Animated), so adding a static border carries
-  // none of the native/JS-driver risk documented throughout this file.
-  questionCardShadow: { position: "relative", borderRadius: BorderRadius.xl, borderWidth: 2, borderColor: Colors.accent + "59", shadowOffset: { width: 0, height: 0 }, shadowRadius: 20, shadowOpacity: 0.25, elevation: 8 },
-  // Companion mascot "presenting" the question — peeks above the card's
-  // top corner, on the questionCardShadow layer (no overflow:hidden there)
-  // so it isn't clipped by questionCard's rounded corners below it.
-  cardCompanionWrap: { position: "absolute", top: -22, zIndex: 5 },
-  // Ambient "star of the show" glow — same fixed-border/opacity-only shape
-  // as cardBorderPulse below (see the shadowColor crash comment above),
-  // just a separate instance so its own always-on breathing loop never
-  // fights with cardBorderPulse's urgency-only pulse.
-  cardAmbientGlow: { ...StyleSheet.absoluteFillObject, borderRadius: BorderRadius.xl, borderWidth: 1.5 },
-  cardBorderPulse: { ...StyleSheet.absoluteFillObject, borderRadius: BorderRadius.xl, borderWidth: 2.5 },
-  accentBar:    { position: "absolute", top: 0, left: 0, right: 0, height: 3 },
-  qLabelRow:    { alignItems: "center", justifyContent: "space-between", marginBottom: Spacing.sm, marginTop: 2 },
-  // Broadcast-style badge shown above every daily question.
-  liveBadge:    { alignItems: "center", gap: 6, backgroundColor: Colors.surfaceHigh, borderRadius: BorderRadius.full, paddingHorizontal: 10, paddingVertical: 4 },
-  liveDot:      { width: 6, height: 6, borderRadius: 3 },
-  liveBadgeTxt: { ...Typography.label, color: Colors.text, fontWeight: "700", letterSpacing: 1 },
-  // White, not Colors.text — this sits directly on QUESTION_CARD_GRADIENT's
-  // saturated purple/pink, not a white card; Colors.text (dark, for
-  // white-card contexts) would be nearly unreadable here.
-  qText:        { fontSize: 23, fontWeight: "700", color: "#fff", lineHeight: 31, letterSpacing: -0.2 },
-  qLoadingWrap: { flexDirection: "row", alignItems: "center", gap: Spacing.sm, marginVertical: 6 },
-
-  // Question-type pill + background flourish (2026-08 "bring color back").
-  cardTypeFlourish: { position: "absolute", top: -14, fontSize: 92, opacity: 0.13 },
-  typeBadge: {
-    backgroundColor: Colors.accentDim, borderRadius: BorderRadius.full,
-    paddingHorizontal: 10, paddingVertical: 3, marginBottom: Spacing.xs,
-  },
-  // White, same reasoning as qText above — this pill sits on a translucent
-  // wash (accentDim) over the gradient card, not an opaque light surface.
-  typeBadgeTxt: { ...Typography.caption, color: "#fff", fontWeight: "700" },
-
-  // World Pulse Teaser — pre-answer FOMO strip.
-  worldPulse:     { alignItems: "center", gap: Spacing.sm, marginBottom: Spacing.lg, marginTop: -Spacing.xs },
-  worldPulseDots: { alignItems: "center" },
-  worldPulseDot:  { width: 16, height: 16, borderRadius: 8, borderWidth: 2, borderColor: Colors.bg },
-  worldPulseTxt:  { ...Typography.caption, color: Colors.muted },
-
-  timerRow:   { flexDirection: "row", alignItems: "center", gap: Spacing.sm, marginBottom: Spacing.md },
-  timerTrack: { flex: 1, height: 10, backgroundColor: Colors.border, borderRadius: BorderRadius.full, overflow: "hidden", position: "relative" },
-  timerFill:  { position: "absolute", top: 0, left: 0, bottom: 0, borderRadius: BorderRadius.full },
-  timerNum:   { fontSize: 16, fontWeight: "900", minWidth: 36, textAlign: "right" },
-
-  sectionLabel: { ...Typography.label, color: Colors.muted, textTransform: "uppercase", letterSpacing: 1.2, marginBottom: Spacing.sm },
-
-  // Accent-tinted border, thicker than the app's generic neutral 1px —
-  // the answer input is the primary interactive element on this screen,
-  // so it reads as "obviously tappable" like the buttons. P1.7 — this
-  // exact shape (1.5 / Colors.accent+"40" / BorderRadius.lg) is now the
-  // shared answer-input identity across Heute, ProfileQuestionSection's
-  // composer, and every game screen's answerInput/inputWrap — keep them
-  // in sync if this changes again.
-  inputWrap: { backgroundColor: Colors.surface, borderRadius: BorderRadius.lg, borderWidth: 1.5, borderColor: Colors.accent + "40", padding: Spacing.md, marginBottom: Spacing.sm },
-  input:     { ...Typography.body, color: Colors.text, minHeight: 80, textAlignVertical: "top" },
-  charCount: { ...Typography.caption, textAlign: "right", marginTop: 6 },
-
-  submitBtn: {
-    borderRadius: BorderRadius.lg,
-    paddingVertical: 15,
-    alignItems: "center",
-  },
-  submitBtnOff: { opacity: 0.35 },
-  // Shadow wrapper for submitBtn — see the Animated.View usage above for why
-  // this can't live on the AnimatedTouchable itself.
-  submitBtnShadow: { borderRadius: BorderRadius.lg, marginBottom: Spacing.lg, shadowOffset: { width: 0, height: 6 }, shadowOpacity: 0.35, shadowRadius: 14, elevation: 6 },
-  submitBtnShadowOff: { shadowOpacity: 0 },
-  submitTxt:    { ...Typography.button, color: "#fff", fontSize: 16 },
-
   // Redesign — Skip and Peek now share one row (secondaryActionsRow
   // below) instead of each carrying its own marginTop as a separately-
   // centered stacked pill; the row supplies the top spacing once.
@@ -4229,18 +4200,6 @@ const styles = StyleSheet.create({
   },
   peekAnswersTxt: { ...Typography.caption, color: Colors.muted, fontWeight: "600" },
 
-  // The way back from peeking to actually answering — accent-outlined
-  // since it's the primary action while viewing without having answered.
-  answerNowBtn: {
-    borderRadius: BorderRadius.lg,
-    paddingVertical: 14,
-    alignItems: "center",
-    borderWidth: 1.5,
-    borderColor: Colors.accent,
-    marginBottom: Spacing.md,
-  },
-  answerNowTxt: { ...Typography.button, color: Colors.accent, fontSize: 15 },
-
   skipToastPosition: { position: "absolute", alignSelf: "center" },
   skipToast: {
     backgroundColor: Colors.surfaceHigh,
@@ -4258,8 +4217,6 @@ const styles = StyleSheet.create({
   skipToastTxt: { ...Typography.body, color: Colors.text, fontWeight: "600" },
   streakToast: { borderColor: Colors.amber, backgroundColor: Colors.amberDim },
 
-  answerCardOwn:   { borderColor: Colors.accent, backgroundColor: "rgba(109,40,217,0.08)" },
-  answerTop:       { flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
   styleBadge:      { flexDirection: "row", alignItems: "center", gap: 4, borderRadius: BorderRadius.full, paddingHorizontal: 10, paddingVertical: 4, borderWidth: 1 },
   styleBadgeEmoji: { fontSize: 13 },
   styleBadgeTxt:   { ...Typography.caption, fontWeight: "600" },
@@ -4267,7 +4224,7 @@ const styles = StyleSheet.create({
   // only, never an avatar (avatars stay profile-only). authorNameLink is
   // layered on top when the label is tappable (registered author, or your
   // own answer while signed in).
-  authorRow:       { alignItems: "center", justifyContent: "space-between", marginBottom: 4 },
+  authorRow:       { alignItems: "center", justifyContent: "space-between", gap: Spacing.sm },
   authorName:      { ...Typography.caption, color: Colors.sub, fontWeight: "700" },
   authorNameLink:  { color: Colors.accent, textDecorationLine: "underline" },
   miniFollowBtn: {
@@ -4280,26 +4237,10 @@ const styles = StyleSheet.create({
   miniFollowBtnTxtOn: { color: Colors.accent },
   answerTxt:       { ...Typography.body, color: Colors.text, lineHeight: 22 },
   answerCardFooterRow: { alignItems: "center", justifyContent: "space-between" },
-  reportBtn:       { padding: 2 },
-  reportBtnTxt:    { fontSize: 13, opacity: 0.6 },
 
   xpBadge: { alignSelf: "center", backgroundColor: Colors.accent, borderRadius: BorderRadius.full, paddingHorizontal: 24, paddingVertical: 10, marginBottom: Spacing.lg, shadowColor: Colors.accent, shadowOffset: { width: 0, height: 8 }, shadowOpacity: 0.5, shadowRadius: 16, elevation: 8 },
   xpText:  { fontSize: 22, fontWeight: "900", color: "#fff", letterSpacing: -0.5 },
 
-  // Per-answer share — a utility, never the primary action of the results
-  // state. Block 2B: lives as a compact pill in the own-answer card's
-  // footer row.
-  shareBtn: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "center",
-    backgroundColor: Colors.surfaceHigh,
-    borderRadius: BorderRadius.full,
-    borderWidth: 1,
-    borderColor: Colors.accent + "80",
-    paddingVertical: 6,
-    paddingHorizontal: Spacing.md,
-  },
   shareBtnTxtCompact: { ...Typography.caption, color: Colors.sub, fontWeight: "700" },
   // Block 2B: end-of-day "Alle teilen" — demoted from a full-width button
   // to a quiet link under the single primary next action (DayDoneNextAction).
@@ -4331,19 +4272,6 @@ const styles = StyleSheet.create({
     paddingHorizontal: Spacing.md,
   },
   starterChipTxt: { ...Typography.caption, color: Colors.sub, fontWeight: "600" },
-  ownAnswerCard: {
-    backgroundColor: Colors.surface,
-    borderRadius: BorderRadius.xl,
-    borderWidth: 1.5,
-    borderColor: Colors.accent + "55",
-    padding: Spacing.md,
-    marginBottom: Spacing.md,
-  },
-  ownAnswerTitle: { ...Typography.label, color: Colors.muted, textTransform: "uppercase", letterSpacing: 1.2, marginBottom: 4 },
-  ownAnswerTxt: { ...Typography.body, color: Colors.text, fontWeight: "600" },
-  ownAnswerFooter: { alignItems: "center", justifyContent: "space-between", gap: Spacing.sm, marginTop: Spacing.sm },
-  ownAnswerReactions: { ...Typography.caption, color: Colors.sub, flex: 1 },
-  sectionHint: { ...Typography.caption, color: Colors.muted, marginTop: -4, marginBottom: Spacing.sm },
   moreCommunityToggle: {
     alignItems: "center",
     justifyContent: "space-between",
@@ -4354,44 +4282,24 @@ const styles = StyleSheet.create({
   moreCommunityChevron: { fontSize: 14, color: Colors.muted },
   collapsed: { display: "none" },
 
-  winnerCard: {
-    backgroundColor: Colors.surface,
-    borderRadius: BorderRadius.xl,
-    padding: Spacing.lg,
-    borderWidth: 2,
-    borderColor: Colors.amber,
-    marginBottom: Spacing.lg,
-    overflow: "hidden",
-    shadowColor: Colors.amber,
-    shadowOffset: { width: 0, height: 8 },
-    shadowOpacity: 0.25,
-    shadowRadius: 14,
-    elevation: 5,
-  },
-  winnerGlow: { position: "absolute", top: 0, left: 0, right: 0, height: 3, backgroundColor: Colors.amber },
-  winnerTxt:  { fontSize: 18, fontWeight: "700", color: Colors.text, lineHeight: 26, marginBottom: Spacing.sm },
-  winnerVotes:{ ...Typography.caption, color: Colors.amber, fontWeight: "700" },
 
   nearMissBadge: { backgroundColor: Colors.amberDim, borderRadius: BorderRadius.lg, borderWidth: 1, borderColor: Colors.amber + "66", paddingVertical: 10, paddingHorizontal: Spacing.md, marginBottom: Spacing.sm },
   nearMissTxt:   { ...Typography.body, color: Colors.amber, fontWeight: "700", textAlign: "center" },
 
-  resultRow:    { flexDirection: "row", alignItems: "flex-start", gap: Spacing.sm, backgroundColor: Colors.surface, borderRadius: BorderRadius.lg, padding: Spacing.md, marginBottom: Spacing.sm, borderWidth: 1, borderColor: Colors.border },
-  rank:         { ...Typography.h2, color: Colors.muted, width: 28 },
-  resultBody:   { flex: 1 },
-  resultBarRow: { flexDirection: "row", alignItems: "center", gap: Spacing.sm, marginTop: 6 },
-  resultTrack:  { flex: 1, height: 4, backgroundColor: Colors.border, borderRadius: BorderRadius.full, overflow: "hidden" },
-  resultFill:   { height: "100%", borderRadius: BorderRadius.full },
-  resultPct:    { ...Typography.caption, fontWeight: "700", minWidth: 32, textAlign: "right" },
-
   playAgainWrap: { marginTop: Spacing.xl, borderTopWidth: 1, borderTopColor: Colors.border, paddingTop: Spacing.lg },
-  playAgainBtn:  {
+
+  // "Draw the next card" — gold primary, same family as the play button.
+  playAgainBtnShadow: {
     borderRadius: BorderRadius.lg,
-    paddingVertical: 16,
-    alignItems: "center",
+    backgroundColor: Colors.gold,
+    shadowColor: Colors.gold,
+    shadowOffset: { width: 0, height: 8 },
+    shadowOpacity: 0.4,
+    shadowRadius: 16,
+    elevation: 8,
   },
-  // Shadow wrapper for playAgainBtn — see the Animated.View usage above.
-  playAgainBtnShadow: { borderRadius: BorderRadius.lg, shadowOffset: { width: 0, height: 8 }, shadowOpacity: 0.45, shadowRadius: 16, elevation: 8 },
-  playAgainTxt: { ...Typography.button, color: "#fff", fontSize: 17, letterSpacing: 0.3 },
+  playAgainBtn: { borderRadius: BorderRadius.lg, paddingVertical: 16, alignItems: "center", backgroundColor: Colors.gold },
+  playAgainTxt: { ...Typography.button, color: TextOnGold, fontSize: 17, fontWeight: "900", letterSpacing: 0.3 },
 
   // Edge glow strips
   edgeTop:    { position: "absolute", top: 0,    left: 0, right: 0,  height: 3 },
@@ -4406,6 +4314,7 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     alignItems: "center",
   },
+  levelUpCompanion: { marginBottom: Spacing.sm },
   levelUpText: {
     fontSize: 44,
     fontWeight: "900",

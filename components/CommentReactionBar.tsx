@@ -35,7 +35,9 @@ import { maybeShowSignupNudge } from "../lib/signupNudge";
 import { showAlert } from "../lib/alert";
 import { ugcErrorMessage } from "../lib/ugcErrors";
 
-const REACTION_EMOJIS = ["😂", "🔥", "💯", "🤝"] as const;
+// Same five as answers (components/ReactionBar.tsx) so the vocabulary is
+// identical everywhere — comment reactions still never feed a companion.
+const REACTION_EMOJIS = ["😂", "🔥", "💯", "🤝", "😈"] as const;
 
 interface CommentReactionBarProps {
   commentId: string;

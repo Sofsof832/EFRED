@@ -79,8 +79,13 @@ describe("own answer never drops out of the window (re-entry on a busy question)
   });
   it("Heute renders the real rank", () => {
     const idx = read("../../app/(tabs)/index.tsx");
-    expect(idx).toContain(".map(({ item: a, rank }) => {");
-    expect(idx).toContain("#{rank}");
+    // 5-card day: the list and "Die andere Seite" share one renderer, which
+    // gets the real rank.
+    expect(idx).toContain(".map(({ item: a, rank }) => renderTableAnswer(a, rank))");
+    expect(idx).toContain("const renderTableAnswer = (a: Answer, rank: number) => {");
+    // Kartentisch: the table card draws the rank pip
+    expect(idx).toContain("rank={rank}");
+    expect(read("../../components/PlayingCard.tsx")).toContain("`#${rank}`");
     expect(idx).not.toContain("#{i + 1}</Text>\n                      <View style={styles.resultBody}>");
   });
 });

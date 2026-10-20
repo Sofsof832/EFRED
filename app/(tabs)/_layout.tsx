@@ -1,11 +1,14 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Tabs } from "expo-router";
-import { View, StyleSheet } from "react-native";
+import { Animated, StyleSheet } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { Colors, Typography } from "../../constants/design";
 import { useLangStore, useAuthStore } from "../../store";
 import { translations } from "../../lib/i18n";
 import { admin as adminApi } from "../../lib/supabase";
+import { Companion, CompanionEgg } from "../../components/Companion";
+import { useOwnCompanion } from "../../lib/useOwnCompanion";
+import { useRoomHeartbeat } from "../../lib/useRoomHeartbeat";
 
 // Ionicons, not the app's usual emoji (see every other screen's headers/
 // buttons) — deliberately scoped to just the tab bar. Emoji glyphs are
@@ -18,13 +21,46 @@ import { admin as adminApi } from "../../lib/supabase";
 // (outline otherwise), the same pattern iOS's own tab bars use.
 type IoniconName = keyof typeof Ionicons.glyphMap;
 
+// "Lebendige Begleiter" pass — a tab that becomes active pops (springy
+// scale overshoot, native-driven transform only) instead of just switching
+// glyphs, so moving around the app has a bit of bounce.
+function useFocusPop(focused: boolean): Animated.Value {
+  const pop = useRef(new Animated.Value(1)).current;
+  useEffect(() => {
+    if (!focused) return;
+    pop.setValue(0.72);
+    Animated.spring(pop, { toValue: 1, useNativeDriver: true, speed: 16, bounciness: 16 }).start();
+  }, [focused, pop]);
+  return pop;
+}
+
 function TabIcon({ focused, color, size, outline, filled }: {
   focused: boolean; color: string; size: number; outline: IoniconName; filled: IoniconName;
 }) {
+  const pop = useFocusPop(focused);
   return (
-    <View style={[styles.iconWrap, focused && styles.iconWrapActive]}>
+    <Animated.View style={[styles.iconWrap, focused && styles.iconWrapActive, { transform: [{ scale: pop }] }]}>
       <Ionicons name={focused ? filled : outline} size={size} color={color} />
-    </View>
+    </Animated.View>
+  );
+}
+
+// The Profil tab shows the player's own companion (or its egg) instead of
+// a generic person glyph — the companion is on screen wherever you are.
+// Its effects only run while the tab is active; otherwise it just breathes.
+function CompanionTabIcon({ focused }: { focused: boolean }) {
+  const { companion, companionStage } = useOwnCompanion();
+  const pop = useFocusPop(focused);
+  return (
+    <Animated.View
+      style={[styles.iconWrap, focused && styles.iconWrapActive, !focused && styles.iconDim, { transform: [{ scale: pop }] }]}
+    >
+      {companion ? (
+        <Companion type={companion.id} stage={companionStage} size={22} fx={focused ? "lite" : "off"} />
+      ) : (
+        <CompanionEgg size={24} />
+      )}
+    </Animated.View>
   );
 }
 
@@ -46,21 +82,27 @@ const TABS_SCREEN_OPTIONS = {
     paddingBottom: 8,
   },
   tabBarLabelStyle: { ...Typography.caption, fontWeight: "600" as const },
+  // Kartentisch pass — a short cross-fade between tabs instead of a hard
+  // cut (bottom-tabs v7, native-driven). Fade, not "shift": no left/right
+  // direction to get wrong in Arabic.
+  animation: "fade" as const,
 } as const;
 
 // Same reasoning — stable icon renderers instead of a fresh arrow function
 // per Tabs.Screen on every render.
 const partyIcon     = (p: any) => <TabIcon {...p} outline="game-controller-outline" filled="game-controller" />;
 const heuteIcon      = (p: any) => <TabIcon {...p} outline="globe-outline" filled="globe" />;
-const feedIcon       = (p: any) => <TabIcon {...p} outline="albums-outline" filled="albums" />;
-const communityIcon  = (p: any) => <TabIcon {...p} outline="chatbubbles-outline" filled="chatbubbles" />;
-const profileIcon    = (p: any) => <TabIcon {...p} outline="person-circle-outline" filled="person-circle" />;
+const profileIcon    = (p: any) => <CompanionTabIcon focused={p.focused} />;
 const adminIcon      = (p: any) => <TabIcon {...p} outline="shield-checkmark-outline" filled="shield-checkmark" />;
 // Shared by every tab-bar-hidden screen below — same {href: null} value,
 // no reason for each to be its own fresh object.
 const HIDDEN_SCREEN_OPTIONS = { href: null } as const;
 
 export default function TabLayout() {
+  // Party rooms: "still at the table" check-ins + "Zurück ins Spiel"
+  // bookkeeping for whichever mode screen holds the shared room — once,
+  // here, instead of in each of the five (lib/useRoomHeartbeat.ts).
+  useRoomHeartbeat();
   const { lang } = useLangStore();
   const t = translations[lang];
   const isAdmin = useAuthStore((s) => s.user?.isAdmin === true);
@@ -83,15 +125,13 @@ export default function TabLayout() {
     return () => { cancelled = true; clearInterval(interval); };
   }, [isAdmin]);
 
-  // Only these five actually vary (by lang and/or isAdmin) — everything
+  // Only these four actually vary (by lang and/or isAdmin) — everything
   // else about the tab bar is the static TABS_SCREEN_OPTIONS/icon
   // constants above. Memoized so a Tabs.Screen's `options` object keeps
   // the same reference across renders that don't actually change lang or
   // isAdmin, instead of a fresh object every render.
   const partyOptions     = useMemo(() => ({ title: t.tabs.party, tabBarIcon: partyIcon }), [t]);
   const heuteOptions     = useMemo(() => ({ title: t.tabs.heute, tabBarIcon: heuteIcon }), [t]);
-  const feedOptions      = useMemo(() => ({ title: t.tabs.feed, tabBarIcon: feedIcon }), [t]);
-  const communityOptions = useMemo(() => ({ title: t.tabs.community, tabBarIcon: communityIcon }), [t]);
   const profileOptions   = useMemo(() => ({ title: t.tabs.profil, tabBarIcon: profileIcon }), [t]);
   const adminOptions    = useMemo(
     () => ({
@@ -105,17 +145,18 @@ export default function TabLayout() {
 
   return (
     <Tabs
-      // Final nav (UX revision, 2026-09-23): BOTTOM = Heute, Feed, Party,
-      // Community, Profil — Feed is a visible bottom tab again (the
-      // previous pass's "Feed moved to a top-right button" restructure is
-      // reverted: the discovery was that a scattered per-screen "go to
-      // feed" icon didn't scale once Community also needed one, and the
-      // actual fix that pass needed was a consistent global notification
-      // entry point, not the Feed demotion in the first place — see the
-      // NotificationBell note on each screen's own topBar). Reordering
-      // Tabs.Screen elements changes left-to-right tab bar order, so the
-      // list below IS the bar order — Heute first (initialRouteName
-      // matches), then Feed, Party, Community, Profil.
+      // Simplified nav (Kartentisch pass, 2026-10-18): BOTTOM = Heute,
+      // Party, Ich — three tabs instead of five, because five read as "too
+      // many windows". What moved, nothing removed:
+      //   - Feed is "Tisch der Welt" now: the continuation of Heute once
+      //     today's cards are played (DayDoneNextAction, SocialPayoffCard),
+      //     with its own back button — not a separate place to wander
+      //     into. Same file and route (/(tabs)/feed), just out of the bar.
+      //   - Community was ProfileQuestionSection pointed at the player's
+      //     own profile — the same section Ich (profile.tsx) already
+      //     renders, so the tab was a duplicate. The file stays, hidden.
+      // Reordering Tabs.Screen elements changes left-to-right tab bar
+      // order, so the list below IS the bar order.
       initialRouteName="index"
       screenOptions={TABS_SCREEN_OPTIONS}
     >
@@ -123,17 +164,12 @@ export default function TabLayout() {
           combined globe+question-mark glyph exists in Ionicons, so this is
           the explicit globe-alone fallback rather than help-circle. */}
       <Tabs.Screen name="index" options={heuteOptions} />
-      <Tabs.Screen name="feed" options={feedOptions} />
       <Tabs.Screen name="play/party" options={partyOptions} />
-      {/* "Frag die Community" — components/ProfileQuestionSection.tsx
-          pointed at the signed-in player's own profile, plus its own
-          DiscoverCard as the way into everything else the community
-          posted (Feed is a bottom tab again, so that card is now one of
-          two ways into Feed, not the only one). See app/(tabs)/
-          community.tsx's own header comment. */}
-      <Tabs.Screen name="community" options={communityOptions} />
-      {/* Circular avatar frame — a step up from a plain person silhouette. */}
+      {/* The player's own companion as the Ich icon (CompanionTabIcon). */}
       <Tabs.Screen name="profile" options={profileOptions} />
+      {/* Hidden: its content lives on Ich (see the note on <Tabs> above). */}
+      <Tabs.Screen name="community" options={HIDDEN_SCREEN_OPTIONS} />
+      <Tabs.Screen name="feed" options={HIDDEN_SCREEN_OPTIONS} />
       {/* Hidden from non-admins: href: null drops it from the tab bar
           entirely (same trick as play/couple etc. below) rather than just
           hiding the label, so it never renders as an empty slot. */}
@@ -167,4 +203,5 @@ const styles = StyleSheet.create({
   // this reuses it rather than inventing a new alpha value.
   iconWrap:       { width: 40, height: 28, borderRadius: 14, alignItems: "center", justifyContent: "center" },
   iconWrapActive: { backgroundColor: Colors.accentDim },
+  iconDim:        { opacity: 0.7 },
 });

@@ -20,8 +20,8 @@ import * as Haptics from "expo-haptics";
 import * as Clipboard from "expo-clipboard";
 import { safeImpact, safeNotification } from "../../../lib/haptics";
 import { playSound } from "../../../lib/sound";
-import { Colors, Spacing, Typography, BorderRadius, PartyModeColors, CategoryColors, Shadow } from "../../../constants/design";
-import { useLangStore, useAuthStore, useRoomStore, useGameStore, useProgressStore, comboMultiplierForStreak, type Room, type Participant, type Answer } from "../../../store";
+import { Colors, Spacing, Typography, BorderRadius, PartyModeColors, CategoryColors, Shadow, TextOnGold } from "../../../constants/design";
+import { useLangStore, useAuthStore, useRoomStore, useGameStore, useProgressStore, useLastRoomStore, comboMultiplierForStreak, type Room, type Participant, type Answer } from "../../../store";
 import { ComboBadge } from "../../../components/ComboBadge";
 import { rooms as roomsApi, answers as answersApi, questions as questionsApi, social, supabase } from "../../../lib/supabase";
 import { coalesce } from "../../../lib/coalesce";
@@ -55,6 +55,17 @@ import { SectionHeaderLine } from "../../../components/SectionHeaderLine";
 import { TimeCapsuleCard } from "../../../components/TimeCapsuleCard";
 import { JourneyCard } from "../../../components/JourneyCard";
 import { alertIfUgcError } from "../../../lib/ugcAlert";
+import { useRoomLive } from "../../../lib/useRoomLive";
+import {
+  roomTimerSeconds, answerDeadline, waitingOn, isPresent, canOfferResume,
+  PARTY_GAMES, PLAYER_COUNT_BUCKETS, orderGamesForBucket, gameFits,
+  type PartyGameId, type PlayerCountBucket,
+} from "../../../lib/partyFlow";
+import { GameCard } from "../../../components/GameCard";
+import { roomErrorKind, roomErrorText } from "../../../lib/roomErrors";
+import { WaitingOn } from "../../../components/WaitingOn";
+import { HostRescueBanner } from "../../../components/HostRescueBanner";
+import { TimerToggle } from "../../../components/TimerToggle";
 
 // ── Types ──────────────────────────────────────────────────────
 type Phase = "entry" | "lobby" | "answering" | "voting" | "scoreboard";
@@ -101,7 +112,9 @@ interface RevealCard {
 }
 
 // ── Static content ─────────────────────────────────────────────
-const ANSWER_TIME = 45;
+// No fixed answer time anymore: a room is "entspannt" (no countdown — the
+// default) unless the host switched "Mit Zeitdruck" on in the lobby
+// (rooms.timer_seconds, read via lib/partyFlow.ts roomTimerSeconds).
 
 // Top-level room-size picker (entry phase, step 1 — see PartyRoomMode/
 // PARTY_ROOM_MODES below and t.party.roomModes). Reveal-card animation
@@ -151,6 +164,16 @@ const WHOSAIDIT_EMOJI = "🕵️"; // matches the emoji already embedded in t.wh
 // whosaidit above (own answering->accusing->reveal phase machine).
 const IMPOSTOR_EMOJI = "🎭"; // matches the emoji already embedded in t.impostor.cardTitle
 const GUESSME_EMOJI = "🔮"; // matches the emoji already embedded in t.guessme.cardTitle
+
+// Party tab picker: each game's card emoji + color band (components/GameCard.tsx).
+const GAME_LOOK: Record<PartyGameId, { emoji: string; accent: string }> = {
+  crew: { emoji: "👥", accent: PartyModeColors.group.fill },
+  whosaidit: { emoji: WHOSAIDIT_EMOJI, accent: PartyModeColors.whosaidit.fill },
+  impostor: { emoji: IMPOSTOR_EMOJI, accent: PartyModeColors.impostor.fill },
+  guessme: { emoji: GUESSME_EMOJI, accent: PartyModeColors.guessme.fill },
+  couple: { emoji: "💞", accent: PartyModeColors.coupleNew.fill },
+  big: { emoji: "🎉", accent: PartyModeColors.big.fill },
+};
 
 // The results-reveal "ranking" sequence (see startReveal below) only ever
 // shows the bottom N losers one-by-one before the winner's own finale —
@@ -292,12 +315,20 @@ export default function PartyScreen() {
   // to null on leaving a room (handleLeave) so returning players always
   // start over at step 1.
   const [selectedRoomMode, setSelectedRoomMode] = useState<PartyRoomMode | null>(null);
+  // Entry picker's "Wie viele seid ihr?" — only sorts/highlights the game
+  // cards, never hides one.
+  const [countBucket, setCountBucket] = useState<PlayerCountBucket>("all");
   // Which entry-phase mode card is currently creating a room — lets the
   // spinner show on the exact card that was tapped instead of always the
   // "Freies Spiel" one, while `busy` still gates every card as disabled.
   const [pendingArenaId, setPendingArenaId] = useState<string | null>(null);
   const [input,      setInput]      = useState("");
-  const [timeLeft,   setTimeLeft]   = useState(ANSWER_TIME);
+  // The countdown's expiry calls submitAnswer from a closure made when the
+  // round started — it must read what's typed NOW (a timeout used to
+  // replace a typed answer with "(keine Antwort)").
+  const inputRef = useRef("");
+  useEffect(() => { inputRef.current = input; }, [input]);
+  const [timeLeft,   setTimeLeft]   = useState(0);
   const [questionText, setQuestionText] = useState("");
   const [questionCredit, setQuestionCredit] = useState<{
     submittedByUserId: string; showAuthor: boolean; submitterUsername: string | null;
@@ -389,6 +420,9 @@ export default function PartyScreen() {
   // completed, so the effect's fetch-based path (same one every non-host
   // client uses) is still the fallback.
   const hostAppliedRoundEndRef = useRef(false);
+  // Latest presence (useRoomLive below) for the auto-close effect, which is
+  // declared before that hook runs.
+  const livePresenceRef = useRef<ReadonlyMap<string, number> | null>(null);
   // Guards the auto-close-on-all-voted effect below from firing more than
   // once for the same round while waiting for the server's round-change to
   // come back over realtime (close_round is otherwise safe to call twice —
@@ -562,8 +596,10 @@ export default function PartyScreen() {
     setPhase("answering");
     // skip_question never touches round_advanced_at (see
     // room-actions/index.ts) — an explicit deadline, not the default
-    // room.round_advanced_at anchor, is the only correct fresh start here.
-    startTimer(Date.now() + ANSWER_TIME * 1000);
+    // room.round_advanced_at anchor, is the only correct fresh start here
+    // (relaxed rooms: no countdown at all).
+    const skipSeconds = roomTimerSeconds(room);
+    startTimer(skipSeconds ? Date.now() + skipSeconds * 1000 : undefined);
   }, [room?.question_id, room?.round_number]);
 
   // ── Lobby -> playing, driven by the room row (host and joiners alike) ──
@@ -813,7 +849,11 @@ export default function PartyScreen() {
     if (autoClosedRoundRef.current === room.round_number) return;
 
     const totalVotes = answers.reduce((sum, a) => sum + (a.vote_count ?? 0), 0);
-    if (totalVotes < participants.length) return;
+    // Everyone still at the table — a player whose app went quiet
+    // (get_room_presence) no longer blocks the round. Guests can't check
+    // in, so they always count.
+    const expectedVoters = participants.filter((p) => !p.user_id || isPresent(livePresenceRef.current, p.user_id)).length;
+    if (expectedVoters <= 1 || totalVotes < expectedVoters) return;
 
     autoClosedRoundRef.current = room.round_number;
     handleNextRound();
@@ -1066,25 +1106,34 @@ export default function PartyScreen() {
   // network call has written anything server-side — room.round_advanced_at
   // in the store at that instant is still the PREVIOUS round's value (or,
   // for skip_question, never touched at all, see room-actions/index.ts).
-  // Passing Date.now() + ANSWER_TIME*1000 directly sidesteps reading that
+  // Passing Date.now() + seconds*1000 directly sidesteps reading that
   // stale value.
   const startTimer = (deadline?: number) => {
     timerStopRef.current?.();
     timerStopRef.current = null;
     // Never run a countdown for a room this screen didn't enter.
     if (!isOwn()) return;
+    // Relaxed room (the default): no countdown at all — everyone answers
+    // at their own pace.
+    const currentRoom = useRoomStore.getState().room;
+    const seconds = roomTimerSeconds(currentRoom);
+    if (!seconds) {
+      lastDeadlineRef.current = null;
+      progressAnim.stopAnimation();
+      progressAnim.setValue(1);
+      return;
+    }
     if (deadline === undefined) {
-      const currentRoom = useRoomStore.getState().room;
-      const anchorMs = currentRoom?.round_advanced_at
-        ? new Date(currentRoom.round_advanced_at).getTime()
-        : Date.now();
-      deadline = anchorMs + ANSWER_TIME * 1000;
+      // lib/partyFlow.ts answerDeadline: a stale anchor (an older round's
+      // stamp, e.g. after re-entering mid-game) starts a fresh countdown
+      // instead of an already-expired one.
+      deadline = answerDeadline({ anchorIso: currentRoom?.round_advanced_at, seconds, nowMs: Date.now() });
     }
 
     lastDeadlineRef.current = deadline;
     const msRemaining = Math.max(0, deadline - Date.now());
     progressAnim.stopAnimation();
-    progressAnim.setValue(Math.min(1, msRemaining / (ANSWER_TIME * 1000)));
+    progressAnim.setValue(Math.min(1, msRemaining / (seconds * 1000)));
     Animated.timing(progressAnim, {
       toValue: 0,
       duration: msRemaining,
@@ -1156,9 +1205,34 @@ export default function PartyScreen() {
     if (roomRow.phase === "playing") {
       setPhase("answering");
       startTimer();
+      // Back in a running round ("Zurück ins Spiel", app restart): an
+      // answer already sent for this question counts — straight to voting.
+      void restoreOwnAnswer(roomRow);
     } else {
       setPhase(roomRow.phase === "ended" ? "scoreboard" : "lobby");
     }
+  };
+
+  const restoreOwnAnswer = async (roomRow: Room) => {
+    if (!currentUser || !roomRow.question_id) return;
+    try {
+      const answered = await answersApi.hasOwnRoomAnswer(roomRow.question_id, roomRow.id);
+      const now = useRoomStore.getState().room;
+      if (!answered || !isOwn() || now?.question_id !== roomRow.question_id) return;
+      submittedQuestionIdRef.current = roomRow.question_id;
+      stopTimer();
+      await refetchAnswers();
+      if (isOwn()) setPhase("voting");
+    } catch {
+      // Best-effort — worst case the player sees the question again.
+    }
+  };
+
+  // Plain-words create/join/start errors (lib/roomErrors.ts) instead of
+  // one generic "didn't work" for a rate limit, a full room, a typo …
+  const explainRoomError = (err: unknown, fallbackTitle: string, fallbackMsg: string) => {
+    const text = roomErrorText(roomErrorKind(err), t.partyFlow.errors, err);
+    showAlert(text ? "" : fallbackTitle, text ?? fallbackMsg);
   };
 
   // Entry phase, step 1 (mode card tap). Both room-size cards (group/big)
@@ -1230,16 +1304,16 @@ export default function PartyScreen() {
       // above; the same no-op-on-web bug was still here, making a real
       // create_room rejection (e.g. a not-yet-run SQL migration) look
       // exactly like the button doing nothing at all.
-      showAlert(t.party.createFailedTitle, t.party.createFailedMsg);
+      explainRoomError(err, t.party.createFailedTitle, t.party.createFailedMsg);
     } finally {
       setPendingArenaId(null);
       setBusy(false);
     }
   };
 
-  const handleJoin = async () => {
-    const code = joinInput.trim().toUpperCase();
-    const trimmedGuestName = guestName.trim();
+  const handleJoin = async (codeOverride?: string, opts?: { rejoin?: boolean; guestName?: string | null }) => {
+    const code = (codeOverride ?? joinInput).trim().toUpperCase();
+    const trimmedGuestName = (opts?.guestName ?? guestName).trim();
     console.log("[Party] handleJoin called", { code, userId: currentUser?.id ?? null, busy });
 
     if (code.length < 6) {
@@ -1254,7 +1328,7 @@ export default function PartyScreen() {
     if (busy) return;
     setBusy(true);
     try {
-      const roomRow = await roomsApi.join(code, currentUser ? undefined : trimmedGuestName, "party");
+      const roomRow = await roomsApi.join(code, currentUser ? undefined : trimmedGuestName, "party", opts?.rejoin);
       console.log("[Party] joined room", roomRow?.id, roomRow?.code);
       // Still checked even though expected_mode:"party" above now makes
       // join_room reject a couple room server-side before ever inserting a
@@ -1267,6 +1341,11 @@ export default function PartyScreen() {
         return;
       }
       enterRoom(roomRow as Room, roomRow.host_id === currentUser?.id);
+      // A guest comes back under the same nickname ("Zurück ins Spiel").
+      if (!currentUser) {
+        if (!guestName.trim()) setGuestName(trimmedGuestName);
+        useLastRoomStore.getState().remember({ code: roomRow.code, mode: "party", roomId: roomRow.id, guestName: trimmedGuestName });
+      }
     } catch (err) {
       if (alertIfUgcError(err, t)) return;
       // "Room mode mismatch" (see join_room's expected_mode check) means
@@ -1306,7 +1385,7 @@ export default function PartyScreen() {
         return;
       }
       console.error("[Party] handleJoin failed:", err instanceof Error ? err.message : err);
-      showAlert(t.party.invalidCodeTitle, t.party.invalidCodeMsg);
+      explainRoomError(err, t.party.invalidCodeTitle, t.party.invalidCodeMsg);
     } finally {
       setBusy(false);
     }
@@ -1339,8 +1418,11 @@ export default function PartyScreen() {
       await roomsApi.startGame(room.id, hostToken ?? undefined);
       // Realtime onRoomUpdate flips room.phase -> "playing"; the effect
       // above drives the local phase transition for every client.
-    } catch {
-      // Best-effort — host can just tap again.
+    } catch (err) {
+      // A double tap (already started) needs no message; anything else
+      // (rate limit, connection) is said in plain words.
+      const kind = roomErrorKind(err);
+      if (kind !== "already_started" && kind !== "unknown") explainRoomError(err, t.party.createFailedTitle, t.party.createFailedMsg);
     } finally {
       setBusy(false);
     }
@@ -1375,7 +1457,8 @@ export default function PartyScreen() {
     submittedQuestionIdRef.current = questionId;
     if (!timedOut) { safeImpact(Haptics.ImpactFeedbackStyle.Medium); playSound("submit"); }
     stopTimer();
-    const text = timedOut || !input.trim() ? t.common.noAnswer : input.trim();
+    const typed = inputRef.current.trim();
+    const text = typed || t.common.noAnswer;
 
     // The "(no answer)" fallback is only for a player who really didn't
     // answer: if the server already has this user's answer for the question
@@ -1408,7 +1491,7 @@ export default function PartyScreen() {
           guest_name: currentUser ? undefined : guestName.trim() || undefined,
         });
         myAnswerId.current = real.id;
-        if (!timedOut) {
+        if (typed) {
           addAnswerToHistory({
             question: questionText,
             answer: text,
@@ -1439,9 +1522,11 @@ export default function PartyScreen() {
     }
 
     setInput("");
+    inputRef.current = "";
     setHasVoted(false);
     await refetchAnswers();
     setPhase("voting");
+    live.refreshProgress();
   };
 
   // ── Vote ───────────────────────────────────────────────────────
@@ -1576,7 +1661,8 @@ export default function PartyScreen() {
     // here is what the server is about to stamp anyway (this client IS
     // the one causing that write), just without waiting on the round trip.
     partyPerf.mark("next_round", "action", useRoomStore.getState().room?.round_number);
-    applyNewRound(Date.now() + ANSWER_TIME * 1000);
+    const nextSeconds = roomTimerSeconds(useRoomStore.getState().room);
+    applyNewRound(nextSeconds ? Date.now() + nextSeconds * 1000 : undefined);
     signalRoundAdvance();
   };
 
@@ -1698,6 +1784,87 @@ export default function PartyScreen() {
   const isRtl      = lang === "AR";
   const langKey    = lang.toLowerCase() as "de" | "ar" | "en";
   const sortedParticipants = [...participants].sort((a, b) => b.score - a.score);
+
+  // ── Live table state: who's here, who has voted (lib/useRoomLive.ts,
+  // supabase/sql/party_rescue.sql) ───────────────────────────────
+  const ownRoomNow = isOwnRoom(room?.id, ownRoomIdRef.current);
+  const inRoom = !!room && ownRoomNow && phase !== "entry" && room.phase !== "ended";
+  // Crew-size rooms only for the per-player list — in a Big Party (up to
+  // 100) the vote count and the host's button already say enough.
+  const smallRoom = (room?.max_players ?? 8) <= 8;
+  const live = useRoomLive(inRoom ? room?.id : null, {
+    presenceEnabled: inRoom,
+    progressEnabled: inRoom && smallRoom && phase === "voting",
+    progressKey: room ? `${room.round_number}:${room.question_id ?? ""}:${phase}` : null,
+  });
+  // A vote landed (answers refetch) — re-read who has voted right away.
+  useEffect(() => {
+    if (phase === "voting" && smallRoom) live.refreshProgress();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [answers, phase]);
+  livePresenceRef.current = live.presence;
+  const timerSeconds = roomTimerSeconds(room);
+  const hostName = participants.find((p) => !!room?.host_id && p.user_id === room.host_id)?.username ?? "?";
+  const votingWait = phase === "voting" && hasVoted && live.progress
+    ? waitingOn({
+        playerIds: participants.map((p) => p.user_id),
+        progress: live.progress,
+        presence: live.presence,
+        kind: "acted",
+      })
+    : null;
+  const waitingPlayers = participants
+    .filter((p) => !!p.user_id)
+    .map((p) => ({ userId: p.user_id as string, name: p.username ?? "?", avatarUrl: p.avatar_url ?? null }));
+
+  // ── "Zurück ins Spiel": the room this device was last playing in, if
+  // it's still running (checked against the server once per entry visit).
+  const lastRoom = useLastRoomStore((st) => st.last);
+  const [resumeMode, setResumeMode] = useState<string | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    setResumeMode(null);
+    if (phase !== "entry" || !canOfferResume(lastRoom, Date.now(), room?.id ?? null)) return;
+    (async () => {
+      try {
+        const mode = await roomsApi.getModeByCode(lastRoom!.code);
+        if (cancelled) return;
+        if (!mode) { useLastRoomStore.getState().forget(lastRoom!.roomId); return; }
+        setResumeMode(mode);
+      } catch {
+        // Offline — just don't offer it this time.
+      }
+    })();
+    return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [phase, lastRoom?.roomId]);
+  const resumeTitleFor = (mode: string): string =>
+    mode === "whosaidit" ? t.whosaidit.entryTitle :
+    mode === "impostor"  ? t.impostor.entryTitle :
+    mode === "guessme"   ? t.guessme.entryTitle :
+    mode === "couple"    ? t.couple.cardTitle :
+    "Party";
+  const handleResume = () => {
+    if (!lastRoom || !resumeMode) return;
+    if (resumeMode === "party") {
+      // A guest without a remembered nickname: fill the code in and let
+      // them type the name, instead of silently doing nothing.
+      if (!currentUser && !lastRoom.guestName && !guestName.trim()) {
+        setJoinInput(lastRoom.code);
+        return;
+      }
+      void handleJoin(lastRoom.code, { rejoin: true, guestName: lastRoom.guestName ?? undefined });
+      return;
+    }
+    const params = { autoJoin: lastRoom.code };
+    switch (resumeMode) {
+      case "couple": router.push({ pathname: "/(tabs)/play/couple", params }); break;
+      case "whosaidit": router.push({ pathname: "/(tabs)/play/whosaidit", params }); break;
+      case "impostor": router.push({ pathname: "/(tabs)/play/impostor", params }); break;
+      case "guessme": router.push({ pathname: "/(tabs)/play/guessme", params }); break;
+      default: break;
+    }
+  };
   // Host's manual "end round" control — deliberately withheld until voting
   // is both reachable AND actually underway (phase 'voting' plus at least
   // one cast vote), not just whenever room.phase === 'playing' (that alone
@@ -1729,7 +1896,8 @@ export default function PartyScreen() {
     phase === "voting"     ? t.common.voteForBest :
     phase === "scoreboard" ? (room?.phase === "ended" ? t.party.gameOverTitle : t.party.scoreboard) :
     undefined;
-  const hudTimerSeconds = phase === "answering" ? timeLeft : undefined;
+  const hudTimerSeconds = phase === "answering" && timerSeconds ? timeLeft : undefined;
+  const hudStatusLabel = phase === "answering" && !timerSeconds ? t.partyFlow.relaxedBadge : undefined;
 
   return (
     <KeyboardAvoidingView style={styles.root} behavior={Platform.OS === "ios" ? "padding" : "height"}>
@@ -1774,7 +1942,8 @@ export default function PartyScreen() {
             roomCode={room?.code}
             phaseLabel={hudPhaseLabel}
             timerSeconds={hudTimerSeconds}
-            timerProgress={phase === "answering" ? progressAnim : undefined}
+            timerProgress={phase === "answering" && timerSeconds ? progressAnim : undefined}
+            statusLabel={hudStatusLabel}
             onExit={handleExitPress}
             accentColor={Colors.accent}
             accessory={
@@ -1787,6 +1956,17 @@ export default function PartyScreen() {
                 ))}
               </View>
             }
+          />
+        )}
+
+        {inRoom && (
+          <HostRescueBanner
+            room={room}
+            myUserId={currentUser?.id ?? null}
+            presence={live.presence}
+            hostName={hostName}
+            isRtl={isRtl}
+            t={t.partyFlow}
           />
         )}
 
@@ -1850,200 +2030,132 @@ export default function PartyScreen() {
                 )}
 
                 {/* ════════════════════════════════════════════════
-                    Redesign (this pass) — was a flat 2-column grid of 7
-                    equal-weight cards (room-size ×2, Couple sub-modes ×2,
-                    Whosaidit/Impostor/Guessme ×3), which read as "7 games,
-                    pick one" instead of making the primary path obvious.
-                    Restructured into 4 sections per the brief:
-                      1. PRIMARY MODES — Crew, Couple (now ONE card,
-                         Erstes Kapitel/Tiefe Verbindung as an inline
-                         sub-choice, not two separate cards), Big Party —
-                         each full-width (primaryCardWrap, not the 47.5%
-                         modeCardWrap step 2's arena grid still uses).
-                      2. MORE WAYS TO PLAY — Whosaidit/Impostor/Guessme,
-                         demoted to small quiet tinted tiles (secondaryMode*
-                         styles) instead of full-saturated entryModeCard
-                         fills, under their own SectionHeaderLine.
-                      3. JOIN BY CODE — unchanged content/logic, just now
-                         sits after section 2 instead of interleaved with
-                         the old 7-card grid.
-                      4. DISCOVER — Zeitkapsel/Reisen, unchanged.
-                    Every onPress/handler/guard below is byte-for-byte the
-                    same call as before (handleSelectRoomMode(m),
-                    router.push to couple/whosaidit/impostor/guessme with
-                    the same params, handleJoin) — only layout/style
-                    changed. modeGrid/modeCardWrap/entryModeCard* themselves
-                    are untouched (step 2's arena picker still uses them
-                    unmodified) — this section uses new, additive styles
-                    instead (primaryCardWrap, coupleSubRow/Btn,
-                    secondaryModeRow/Tile). */}
+                    Party tab, top to bottom: "Zurück ins Spiel" (only while
+                    a room this device was in is still running), "Wie viele
+                    seid ihr?" (sorts the cards, hides nothing), the hand of
+                    game cards (components/GameCard.tsx — every mode on equal
+                    footing, same destinations as before: Crew/Big Party open
+                    the category step via handleSelectRoomMode, the other
+                    modes their own screens, Couple its two sub-modes), then
+                    join by code and Discover, unchanged. Step 2's arena
+                    picker below still uses modeGrid/modeCardWrap/
+                    entryModeCard* as before. */}
 
-                {/* ── SECTION 1: PRIMARY MODES ── */}
-                {PARTY_ROOM_MODES.filter((m) => m.id === "group").map((m) => {
-                  const copy = t.party.roomModes[m.id];
-                  const hue = PartyModeColors[m.id];
-                  return (
-                    <TouchableOpacity
-                      key={m.id}
-                      onPress={() => handleSelectRoomMode(m)}
-                      activeOpacity={0.85}
-                      disabled={busy}
-                      style={styles.primaryCardWrap}
-                    >
-                      <View style={[styles.entryModeCardShadow, { backgroundColor: hue.shadow }]}>
-                        {/* Crew = the strongest visual presence in this
-                            section (brief: "Hauptkarte") — same card
-                            styles as Couple/Big Party below, just a taller
-                            minHeight so it reads as the hero of the three,
-                            not a 4th style variant to maintain. */}
-                        <View style={[styles.entryModeCard, styles.heroPrimaryCard, { backgroundColor: hue.fill }]}>
-                          <Text
-                            style={[styles.entryModeCardEmojiBg, isRtl ? { left: -10 } : { right: -10 }]}
-                            numberOfLines={1}
-                          >
-                            {m.icon}
-                          </Text>
-                          <View>
-                            <Text style={styles.entryModeCardEmoji}>{m.icon}</Text>
-                            <Text style={[styles.entryModeCardTitle, styles.primaryCardTitle, { color: hue.text }, isRtl && styles.rtl]} numberOfLines={1}>{copy.title}</Text>
-                            <Text style={[styles.entryModeCardSub, { color: hue.text }, isRtl && styles.rtl]} numberOfLines={2}>{copy.subtitle}</Text>
-                          </View>
-                          <View style={[styles.entryModeCardBadge, { alignSelf: isRtl ? "flex-end" : "flex-start" }]}>
-                            <Text style={[styles.entryModeCardBadgeTxt, { color: hue.text }]}>{copy.badge}</Text>
-                          </View>
-                        </View>
+                {/* ── Zurück ins Spiel — the room this device was last
+                    playing in, still running (see resumeMode above). ── */}
+                {resumeMode && lastRoom && (
+                  <View style={styles.resumeCard}>
+                    <View style={[styles.resumeRow, flexRow(isRtl)]}>
+                      <View style={styles.resumeTextCol}>
+                        <Text style={[styles.resumeTitle, isRtl && styles.rtl]}>{t.partyFlow.resumeTitle}</Text>
+                        <Text style={[styles.resumeSub, isRtl && styles.rtl]} numberOfLines={1}>
+                          {t.partyFlow.resumeSub(resumeTitleFor(resumeMode), lastRoom.code)}
+                        </Text>
                       </View>
-                    </TouchableOpacity>
-                  );
-                })}
-
-                {/* Couple — ONE card (brief: "eine gemeinsame Couple-
-                    Karte"), not two side-by-side mode cards anymore.
-                    Erstes Kapitel/Tiefe Verbindung become a subtle inline
-                    sub-choice (coupleSubRow) inside it — each pill still
-                    navigates to exactly the same
-                    app/(tabs)/play/couple.tsx route with the same
-                    ?coupleMode= param as before, nothing else about that
-                    navigation changed. Outer card has no onPress of its
-                    own (there's no single "Couple" destination — the two
-                    pills are the actual CTAs), and no badge pill (would be
-                    redundant with the two visible sub-choices — "keine
-                    redundanten Labels"). t.couple.cardTitle/cardSubtitle
-                    are the pre-existing generic "Zu zweit" copy — already
-                    reused verbatim inside couple.tsx's own header, so this
-                    isn't new copy, just no longer only used there. */}
-                <View style={styles.primaryCardWrap}>
-                  <View style={[styles.entryModeCardShadow, { backgroundColor: PartyModeColors.coupleNew.shadow }]}>
-                    <View style={[styles.entryModeCard, { backgroundColor: PartyModeColors.coupleNew.fill }]}>
-                      <Text
-                        style={[styles.entryModeCardEmojiBg, isRtl ? { left: -10 } : { right: -10 }]}
-                        numberOfLines={1}
+                      <TouchableOpacity
+                        onPress={() => { useLastRoomStore.getState().forget(lastRoom.roomId); setResumeMode(null); }}
+                        hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+                        accessibilityRole="button"
+                        accessibilityLabel={t.partyFlow.resumeDismiss}
                       >
-                        {COUPLE_NEW_EMOJI}
-                      </Text>
-                      <View>
-                        <Text style={[styles.entryModeCardTitle, styles.primaryCardTitle, { color: PartyModeColors.coupleNew.text }, isRtl && styles.rtl]} numberOfLines={1}>{t.couple.cardTitle}</Text>
-                        <Text style={[styles.entryModeCardSub, { color: PartyModeColors.coupleNew.text }, isRtl && styles.rtl]} numberOfLines={2}>{t.couple.cardSubtitle}</Text>
-                      </View>
-                      <View style={[styles.coupleSubRow, flexRow(isRtl)]}>
-                        <TouchableOpacity
-                          onPress={() => router.push({ pathname: "/(tabs)/play/couple", params: { coupleMode: "new" } })}
-                          activeOpacity={0.85}
-                          style={[styles.coupleSubBtn, { backgroundColor: PartyModeColors.coupleNew.fill + "40", borderColor: PartyModeColors.coupleNew.text + "55" }]}
-                        >
-                          <Text style={[styles.coupleSubBtnTxt, { color: PartyModeColors.coupleNew.text }]} numberOfLines={1}>
-                            {COUPLE_NEW_EMOJI} {t.couple.newModeLabel}
-                          </Text>
-                        </TouchableOpacity>
-                        <TouchableOpacity
-                          onPress={() => router.push({ pathname: "/(tabs)/play/couple", params: { coupleMode: "deep" } })}
-                          activeOpacity={0.85}
-                          style={[styles.coupleSubBtn, { backgroundColor: PartyModeColors.coupleDeep.fill + "40", borderColor: PartyModeColors.coupleNew.text + "55" }]}
-                        >
-                          <Text style={[styles.coupleSubBtnTxt, { color: PartyModeColors.coupleNew.text }]} numberOfLines={1}>
-                            {COUPLE_DEEP_EMOJI} {t.couple.deepModeLabel}
-                          </Text>
-                        </TouchableOpacity>
-                      </View>
+                        <Text style={styles.resumeDismiss}>✕</Text>
+                      </TouchableOpacity>
                     </View>
-                  </View>
-                </View>
-
-                {PARTY_ROOM_MODES.filter((m) => m.id === "big").map((m) => {
-                  const copy = t.party.roomModes[m.id];
-                  const hue = PartyModeColors[m.id];
-                  return (
-                    <TouchableOpacity
-                      key={m.id}
-                      onPress={() => handleSelectRoomMode(m)}
-                      activeOpacity={0.85}
-                      disabled={busy}
-                      style={styles.primaryCardWrap}
-                    >
-                      <View style={[styles.entryModeCardShadow, { backgroundColor: hue.shadow }]}>
-                        <View style={[styles.entryModeCard, { backgroundColor: hue.fill }]}>
-                          <Text
-                            style={[styles.entryModeCardEmojiBg, isRtl ? { left: -10 } : { right: -10 }]}
-                            numberOfLines={1}
-                          >
-                            {m.icon}
-                          </Text>
-                          <View>
-                            <Text style={styles.entryModeCardEmoji}>{m.icon}</Text>
-                            <Text style={[styles.entryModeCardTitle, styles.primaryCardTitle, { color: hue.text }, isRtl && styles.rtl]} numberOfLines={1}>{copy.title}</Text>
-                            <Text style={[styles.entryModeCardSub, { color: hue.text }, isRtl && styles.rtl]} numberOfLines={2}>{copy.subtitle}</Text>
-                          </View>
-                          <View style={[styles.entryModeCardBadge, { alignSelf: isRtl ? "flex-end" : "flex-start" }]}>
-                            <Text style={[styles.entryModeCardBadgeTxt, { color: hue.text }]}>{copy.badge}</Text>
-                          </View>
-                        </View>
+                    <TouchableOpacity onPress={handleResume} disabled={busy} activeOpacity={0.85}>
+                      <View style={styles.resumeBtn}>
+                        {busy
+                          ? <ActivityIndicator color={TextOnGold} />
+                          : <Text style={styles.resumeBtnTxt}>{t.partyFlow.resumeBtn}</Text>}
                       </View>
                     </TouchableOpacity>
-                  );
-                })}
+                  </View>
+                )}
 
-                {/* ── SECTION 2: MORE WAYS TO PLAY — Whosaidit/Impostor/
-                    Guessme, deliberately small and quiet (secondaryMode*
-                    styles: neutral surface background, colored border/
-                    text as an accent only, no full saturated fill, no
-                    badge pill, no subtitle) so they read as clearly
-                    secondary to Section 1 above, per "Party/Game-Farben
-                    nur als Akzent, nicht als komplette laute Flächen". ── */}
-                <View style={styles.moreWaysHeader}>
-                  <SectionHeaderLine emoji="🎲" label={t.party.moreWaysToPlayTitle} isRtl={isRtl} />
+                {/* ── Wie viele seid ihr? — sorts the games below so the
+                    ones that fit come first (nothing is hidden). ── */}
+                <Text style={[styles.hubLabel, isRtl && styles.rtl]}>{t.partyFlow.hub.howMany}</Text>
+                <View style={[styles.countRow, flexRow(isRtl)]}>
+                  {PLAYER_COUNT_BUCKETS.map((b) => {
+                    const on = countBucket === b;
+                    const label = b === "all" ? t.partyFlow.hub.countAll : b === "many" ? t.partyFlow.hub.countMany : b === "4" ? "4+" : b;
+                    return (
+                      <TouchableOpacity
+                        key={b}
+                        onPress={() => { safeImpact(Haptics.ImpactFeedbackStyle.Light); setCountBucket(b); }}
+                        activeOpacity={0.8}
+                        style={[styles.countChip, on && styles.countChipOn]}
+                        accessibilityRole="button"
+                        accessibilityState={{ selected: on }}
+                      >
+                        <Text style={[styles.countChipTxt, on && styles.countChipTxtOn]}>{label}</Text>
+                      </TouchableOpacity>
+                    );
+                  })}
                 </View>
-                <View style={[styles.secondaryModeRow, flexRow(isRtl)]}>
-                  <TouchableOpacity
-                    onPress={() => router.push("/(tabs)/play/whosaidit")}
-                    activeOpacity={0.85}
-                    style={[styles.secondaryModeTile, { borderColor: PartyModeColors.whosaidit.fill + "55" }]}
-                  >
-                    <Text style={styles.secondaryModeEmoji}>{WHOSAIDIT_EMOJI}</Text>
-                    <Text style={[styles.secondaryModeTxt, { color: PartyModeColors.whosaidit.fill }]} numberOfLines={1}>
-                      {t.whosaidit.entryTitle}
-                    </Text>
-                  </TouchableOpacity>
-                  <TouchableOpacity
-                    onPress={() => router.push("/(tabs)/play/impostor")}
-                    activeOpacity={0.85}
-                    style={[styles.secondaryModeTile, { borderColor: PartyModeColors.impostor.fill + "55" }]}
-                  >
-                    <Text style={styles.secondaryModeEmoji}>{IMPOSTOR_EMOJI}</Text>
-                    <Text style={[styles.secondaryModeTxt, { color: PartyModeColors.impostor.fill }]} numberOfLines={1}>
-                      {t.impostor.entryTitle}
-                    </Text>
-                  </TouchableOpacity>
-                  <TouchableOpacity
-                    onPress={() => router.push("/(tabs)/play/guessme")}
-                    activeOpacity={0.85}
-                    style={[styles.secondaryModeTile, { borderColor: PartyModeColors.guessme.fill + "55" }]}
-                  >
-                    <Text style={styles.secondaryModeEmoji}>{GUESSME_EMOJI}</Text>
-                    <Text style={[styles.secondaryModeTxt, { color: PartyModeColors.guessme.fill }]} numberOfLines={1}>
-                      {t.guessme.entryTitle}
-                    </Text>
-                  </TouchableOpacity>
+
+                {/* ── Wählt euer Spiel — every game as a card from the same
+                    deck as Heute's question card (components/GameCard.tsx).
+                    Same destinations as before: Crew/Big Party open the
+                    category step, the other modes their own screens, Couple
+                    its two sub-modes. ── */}
+                <Text style={[styles.hubLabel, isRtl && styles.rtl]}>{t.partyFlow.hub.title}</Text>
+                <View style={[styles.cardGrid, flexRow(isRtl)]}>
+                  {orderGamesForBucket(PARTY_GAMES, countBucket).map((g, i) => {
+                    const copy = t.partyFlow.hub.modes[g.id];
+                    const fits = gameFits(g, countBucket);
+                    const minOfBucket = countBucket === "2" ? 2 : countBucket === "3" ? 3 : countBucket === "4" ? 4 : countBucket === "many" ? 9 : 0;
+                    const tag = countBucket === "all"
+                      ? null
+                      : fits
+                        ? { label: `${t.partyFlow.hub.fitsBadge} ✓`, tone: "fits" as const }
+                        : minOfBucket < g.min
+                          ? { label: t.partyFlow.hub.notYet(g.min), tone: "notYet" as const }
+                          : null;
+                    const onPress =
+                      g.id === "crew" ? () => { const m = PARTY_ROOM_MODES.find((x) => x.id === "group"); if (m) handleSelectRoomMode(m); } :
+                      g.id === "big" ? () => { const m = PARTY_ROOM_MODES.find((x) => x.id === "big"); if (m) handleSelectRoomMode(m); } :
+                      g.id === "whosaidit" ? () => router.push("/(tabs)/play/whosaidit") :
+                      g.id === "impostor" ? () => router.push("/(tabs)/play/impostor") :
+                      g.id === "guessme" ? () => router.push("/(tabs)/play/guessme") :
+                      undefined;
+                    return (
+                      <GameCard
+                        key={g.id}
+                        emoji={GAME_LOOK[g.id].emoji}
+                        accent={GAME_LOOK[g.id].accent}
+                        title={copy.title}
+                        pitch={copy.pitch}
+                        players={copy.players}
+                        isRtl={isRtl}
+                        tag={tag}
+                        dimmed={!fits}
+                        dealIndex={i}
+                        onPress={onPress}
+                        disabled={busy}
+                      >
+                        {g.id === "couple" && (
+                          <View style={[styles.cardPills, flexRow(isRtl)]}>
+                            <TouchableOpacity
+                              onPress={() => router.push({ pathname: "/(tabs)/play/couple", params: { coupleMode: "new" } })}
+                              activeOpacity={0.85}
+                              style={[styles.cardPill, { borderColor: PartyModeColors.coupleNew.fill }]}
+                            >
+                              <Text style={styles.cardPillTxt} numberOfLines={1}>{COUPLE_NEW_EMOJI} {t.couple.newModeLabel}</Text>
+                            </TouchableOpacity>
+                            <TouchableOpacity
+                              onPress={() => router.push({ pathname: "/(tabs)/play/couple", params: { coupleMode: "deep" } })}
+                              activeOpacity={0.85}
+                              style={[styles.cardPill, { borderColor: PartyModeColors.coupleDeep.fill }]}
+                            >
+                              <Text style={styles.cardPillTxt} numberOfLines={1}>{COUPLE_DEEP_EMOJI} {t.couple.deepModeLabel}</Text>
+                            </TouchableOpacity>
+                          </View>
+                        )}
+                      </GameCard>
+                    );
+                  })}
                 </View>
+                <Text style={[styles.relaxedNote, isRtl && styles.rtl]}>{t.partyFlow.hub.relaxedNote}</Text>
 
                 {/* ── SECTION 3: JOIN BY CODE — unchanged content/logic,
                     still easy to find (own divider + dashed card), just no
@@ -2075,7 +2187,7 @@ export default function PartyScreen() {
                         styles.joinBtn,
                         (joinInput.trim().length < 6 || busy || (!currentUser && !guestName.trim())) && styles.joinBtnOff,
                       ]}
-                      onPress={handleJoin}
+                      onPress={() => handleJoin()}
                       disabled={joinInput.trim().length < 6 || busy || (!currentUser && !guestName.trim())}
                       activeOpacity={0.85}
                     >
@@ -2247,6 +2359,8 @@ export default function PartyScreen() {
                     ))}
                   </View>
 
+                  <TimerToggle room={room} isHost={isHost} isRtl={isRtl} t={t.partyFlow} accentColor={Colors.gold} />
+
                   {/* Start (host only) */}
                   {isHost ? (
                     <TouchableOpacity style={styles.startBtn} onPress={handleStartGame} activeOpacity={0.85} disabled={busy}>
@@ -2372,8 +2486,11 @@ export default function PartyScreen() {
                 );
               })}
 
-              {hasVoted && !canControlRound && (
+              {hasVoted && !canControlRound && !votingWait && (
                 <Text style={[styles.waitingHint, isRtl && styles.rtl]}>{t.party.waitingForHost}</Text>
+              )}
+              {hasVoted && votingWait && (
+                <WaitingOn isRtl={isRtl} t={t.partyFlow} players={waitingPlayers} result={votingWait} accentColor={Colors.accent} />
               )}
             </View>
           )}
@@ -2858,59 +2975,14 @@ const styles = StyleSheet.create({
   // the bottom via justify:space-between on the card itself; step 2 leaves
   // that slot empty except for its own busy-state spinner. Title/sub/badge
   // text color is passed inline per-card (hue.text) since it flips between
-  // white and dark depending on how light the specific fill is.
+  // white and dark depending on how light the specific fill is. (Step 1 is
+  // the GameCard hand now — components/GameCard.tsx.)
   entryModeCardShadow: { borderRadius: BorderRadius.xl },
   entryModeCard:        { borderRadius: BorderRadius.xl, padding: Spacing.md, minHeight: 156, marginBottom: 3, justifyContent: "space-between", overflow: "hidden" },
   entryModeCardEmojiBg: { position: "absolute", top: -10, fontSize: 72, opacity: 0.18 },
   entryModeCardEmoji:   { fontSize: 22, marginBottom: 4 },
   entryModeCardTitle:   { ...Typography.h3 },
   entryModeCardSub:     { ...Typography.caption, opacity: 0.85, marginTop: 2 },
-  entryModeCardBadge:   { backgroundColor: "rgba(0,0,0,0.15)", borderRadius: BorderRadius.full, paddingHorizontal: Spacing.sm, paddingVertical: 3, marginTop: Spacing.xs },
-  entryModeCardBadgeTxt: { ...Typography.label, fontWeight: "800" },
-
-  // ── Redesign (this pass) — SECTION 1: PRIMARY MODES. Full-width
-  // instead of modeCardWrap's 47.5% (step 2's arena grid keeps using
-  // modeCardWrap unmodified) — Crew/Couple/Big Party each get a whole
-  // row, reading as "own big card" per the brief rather than one of a
-  // pair. Reuses entryModeCardShadow/entryModeCard for the actual card
-  // chrome (same hard-bottom-shadow treatment), just not width-capped.
-  primaryCardWrap:  { width: "100%", marginBottom: Spacing.sm },
-  // Crew only — same entryModeCard base, slightly taller so it reads as
-  // the "stärkste visuelle Präsenz" of the three without needing a
-  // separate card style to maintain.
-  heroPrimaryCard:  { minHeight: 180 },
-  // Slightly larger than the shared entryModeCardTitle (h3) now that
-  // these cards are full-width and have the room for it.
-  primaryCardTitle: { fontSize: 19, fontWeight: "800" },
-
-  // Couple's two sub-modes, now pills inside the one unified card instead
-  // of two separate cards — quieter than a full entryModeCard fill (per
-  // "Farben nur als Akzent"), each still tinted with its own
-  // PartyModeColors hue (coupleNew/coupleDeep) so the two choices stay
-  // visually distinct from each other.
-  coupleSubRow: { gap: Spacing.sm, marginTop: Spacing.sm },
-  coupleSubBtn: { flex: 1, borderRadius: BorderRadius.full, borderWidth: 1, paddingVertical: 9, alignItems: "center", justifyContent: "center" },
-  coupleSubBtnTxt: { ...Typography.caption, fontWeight: "700" },
-
-  // ── SECTION 2: MORE WAYS TO PLAY — small, quiet tiles (neutral
-  // surface fill, colored border/text as an accent only — never a full
-  // saturated hue fill like Section 1's cards) so Whosaidit/Impostor/
-  // Guessme read as clearly secondary. No subtitle, no badge — title only
-  // ("keine redundanten Labels" at this compact scale).
-  moreWaysHeader: { marginTop: Spacing.sm },
-  secondaryModeRow: { gap: Spacing.sm, marginBottom: Spacing.lg },
-  secondaryModeTile: {
-    flex: 1,
-    backgroundColor: Colors.surface,
-    borderRadius: BorderRadius.lg,
-    borderWidth: 1,
-    paddingVertical: Spacing.sm,
-    alignItems: "center",
-    gap: 4,
-  },
-  secondaryModeEmoji: { fontSize: 20 },
-  secondaryModeTxt: { ...Typography.label, fontWeight: "700", textAlign: "center" },
-
   dividerRow:  { flexDirection: "row", alignItems: "center", gap: Spacing.sm, marginBottom: Spacing.lg },
   dividerLine: { flex: 1, height: 1, backgroundColor: Colors.border },
   dividerTxt:  { ...Typography.caption, color: Colors.muted },
@@ -3120,4 +3192,39 @@ const styles = StyleSheet.create({
   leaveRoomTxt:  { ...Typography.button, color: Colors.muted },
 
   rtl: { textAlign: "right", writingDirection: "rtl" },
+  // ── Party tab game picker (resume card, player count, card hand) ──
+  resumeCard: {
+    backgroundColor: Colors.goldDim, borderWidth: 1.5, borderColor: Colors.gold + "99",
+    borderRadius: BorderRadius.lg, padding: Spacing.md, marginBottom: Spacing.lg, gap: Spacing.sm,
+  },
+  resumeRow: { alignItems: "flex-start", gap: Spacing.sm },
+  resumeTextCol: { flex: 1 },
+  resumeTitle: { ...Typography.h3, color: Colors.gold },
+  resumeSub: { ...Typography.caption, color: Colors.sub, marginTop: 2 },
+  resumeDismiss: { ...Typography.body, color: Colors.muted, fontWeight: "700" },
+  resumeBtn: {
+    backgroundColor: Colors.gold, borderRadius: BorderRadius.full, paddingVertical: 10,
+    alignItems: "center", justifyContent: "center",
+  },
+  resumeBtnTxt: { ...Typography.button, color: TextOnGold, fontWeight: "800" },
+  hubLabel: {
+    ...Typography.label, color: Colors.muted, textTransform: "uppercase", letterSpacing: 0.8,
+    marginBottom: Spacing.sm, alignSelf: "stretch",
+  },
+  countRow: { gap: Spacing.xs, marginBottom: Spacing.lg, flexWrap: "wrap" },
+  countChip: {
+    minWidth: 52, paddingVertical: 8, paddingHorizontal: Spacing.md, borderRadius: BorderRadius.full,
+    backgroundColor: Colors.surface, borderWidth: 1, borderColor: Colors.border, alignItems: "center",
+  },
+  countChipOn: { backgroundColor: Colors.gold, borderColor: Colors.gold },
+  countChipTxt: { ...Typography.button, color: Colors.text },
+  countChipTxtOn: { color: TextOnGold, fontWeight: "800" },
+  cardGrid: { flexWrap: "wrap", justifyContent: "space-between", alignSelf: "stretch" },
+  cardPills: { flexWrap: "wrap", gap: 6, paddingHorizontal: 10, marginTop: Spacing.sm },
+  cardPill: {
+    borderWidth: 1.5, borderRadius: BorderRadius.full, paddingVertical: 4, paddingHorizontal: 8,
+    backgroundColor: "rgba(255,255,255,0.7)",
+  },
+  cardPillTxt: { fontSize: 11, fontWeight: "800", color: "#2A1450" },
+  relaxedNote: { ...Typography.caption, color: Colors.sub, textAlign: "center", marginTop: Spacing.xs, marginBottom: Spacing.sm },
 });

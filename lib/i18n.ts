@@ -6,7 +6,9 @@ type ReportReasonKey = "spam" | "offensive" | "harassment" | "inappropriate" | "
 
 export interface Translations {
   common: {
-    styles: Record<StyleKey, string>;
+    // "cheeky" is the reaction-only fifth style (😈 → Fanak) — style pickers
+    // keep listing the original four themselves, so it never shows up there.
+    styles: Record<StyleKey | "cheeky", string>;
     ownTag: string;
     yourPick: string;
     voteHint: string;
@@ -125,6 +127,19 @@ export interface Translations {
     question: string;
     dailyProgress: (current: number, total: number) => string;
     nextQuestionBtn: string;
+    // Kartentisch pass — the daily question as a playing card.
+    deckLabel: (n: number, total: number) => string;
+    playCardBtn: string;
+    discardCardBtn: string;
+    peekCardsBtn: string;
+    nextCardBtn: string;
+    othersCardsTitle: string;
+    trumpLabel: string;
+    trumpStamp: string;
+    playedStamp: string;
+    emptyTable: string;
+    worldPulseShort: (count: string) => string;
+    dayDoneTitle: string;
     // Phase 10 P1 — end-of-day "go see the community Feed" row
     // (FeedDiscoverCard, app/(tabs)/index.tsx). Authenticated only.
     discoverFeedCta: string;
@@ -137,7 +152,8 @@ export interface Translations {
     liveBadge: string;
     worldPulseTeaser: (count: string) => string;
     dailyNotConfiguredMsg: string;
-    dailyDoneMsg: string;
+    // Count = today's cards (3, or 5 on the 5-card day).
+    dailyDoneMsg: (cards: number) => string;
     skipQuestionBtn: string;
     skippedToast: string;
     // Shown on the skip button once today's one skip is already used —
@@ -514,6 +530,9 @@ export interface Translations {
   feed: {
     // Phase 4 — the For You / Following tab switcher and For You's own
     // empty state.
+    // Kartentisch pass — Feed is "the world's table", reached from Heute.
+    tableTitle: string;
+    backToToday: string;
     forYouTab: string;
     followingTab: string;
     emptyForYouTitle: string;
@@ -586,6 +605,15 @@ export interface Translations {
     // previously a brand-new player got no companion message at all,
     // because the toast only rendered once a companion existed.
     stillFormingToast: string;
+    // "Lebendige Begleiter" — what the player's companion says in its
+    // speech bubble on Heute (components/CompanionBubble.tsx): `greet` when
+    // a question opens, `urgent` in the last 10 seconds. One voice per
+    // companion, plus the egg for players whose companion is still forming.
+    // Like answerToast, never implies that answering itself grows it.
+    voice: Record<"anka" | "dschinn" | "saqr" | "layla" | "fanak" | "egg", { greet: string; urgent: string }>;
+    // Small badge on the newest companion's card in the showcase grid
+    // (Fanak, 😈 pass) while it's still locked.
+    newBadge: string;
   };
   // Strategic realignment Block 1 — components/SocialPayoffCard.tsx, shown
   // in Heute's results phase right after answering while the player's
@@ -606,6 +634,235 @@ export interface Translations {
     body: string;
     dailyCta: string;
     connectTitle: string;
+  };
+  // "Party entspannt & stabil" — shared by all five Party modes: the
+  // relaxed/timed switch, "wartet noch auf …", taking over a room whose
+  // host is gone, "Zurück ins Spiel", plain-words room errors and the
+  // card-style game picker on the Party tab (see lib/partyFlow.ts).
+  partyFlow: {
+    waitingTitle: string;
+    allDone: string;
+    awayLabel: string;
+    doneCount: (done: number, total: number) => string;
+    hostMoveOnBtn: string;
+    relaxedBadge: string;
+    timerOff: string;
+    timerOn: (seconds: number) => string;
+    timerHostHint: string;
+    timerInfo: (seconds: number | null) => string;
+    timerUnavailable: string;
+    timeUpMoveOn: string;
+    retryBtn: string;
+    hostGoneTitle: string;
+    hostGoneMsg: (name: string) => string;
+    claimHostBtn: string;
+    claimHostDone: string;
+    claimHostTooEarly: string;
+    claimHostFailed: string;
+    resumeTitle: string;
+    resumeSub: (mode: string, code: string) => string;
+    resumeBtn: string;
+    resumeDismiss: string;
+    resumeGone: string;
+    errors: {
+      rateLimited: string;
+      accountRequired: string;
+      notFound: string;
+      full: string;
+      modeMismatch: string;
+      alreadyStarted: string;
+      minPlayers: (n: number | null) => string;
+      network: string;
+    };
+    hub: {
+      title: string;
+      howMany: string;
+      countAll: string;
+      countMany: string;
+      fitsBadge: string;
+      notYet: (min: number) => string;
+      relaxedNote: string;
+      modes: {
+        crew: { title: string; pitch: string; players: string };
+        whosaidit: { title: string; pitch: string; players: string };
+        impostor: { title: string; pitch: string; players: string };
+        guessme: { title: string; pitch: string; players: string };
+        couple: { title: string; pitch: string; players: string };
+        big: { title: string; pitch: string; players: string };
+      };
+    };
+  };
+  // 5-card day (lib/dailyFive.ts, components/TodayCardExtras.tsx,
+  // app/(tabs)/index.tsx): card names, topics, opinion chips, the split and
+  // "the other side".
+  today5: {
+    laneWorld: string;
+    laneSport: string;
+    laneAi: string;
+    opinion: string;
+    story: string;
+    topics: Record<"world" | "politics" | "war_peace" | "economy" | "climate" | "society" | "health"
+      | "sport" | "stars" | "culture" | "internet" | "ai" | "tech" | "future" | "story", string>;
+    currentBadge: string;
+    contextToggle: string;
+    contextHide: string;
+    sourceLabel: (name: string) => string;
+    pickSideHint: string;
+    pickSideDone: string;
+    choiceChipA11y: (label: string) => string;
+    whyPlaceholder: string;
+    storyPlaceholder: (max: number) => string;
+    splitTitle: string;
+    splitVotes: (n: number) => string;
+    splitYou: string;
+    splitEmpty: string;
+    otherSideTitle: string;
+    otherSideHint: string;
+  };
+  // Admin panel: the 3/5 cards switch, slot names, KI-Vorschläge review
+  // (components/AdminWorldDrafts.tsx).
+  adminFive: {
+    slotName: (slot: number) => string;
+    modeTitle: string;
+    modeHint: string;
+    modeThree: string;
+    modeFive: string;
+    modeConfirmTitle: (n: number) => string;
+    modeConfirmMsgFive: string;
+    modeConfirmMsgThree: string;
+    modeChanged: (n: number) => string;
+    modeFailed: string;
+    draftsTitle: string;
+    draftsIntro: string;
+    draftsCount: (n: number) => string;
+    draftsEmpty: string;
+    fetchBtn: string;
+    fetching: string;
+    fetchResult: (n: number) => string;
+    fetchCooldown: string;
+    fetchNoHeadlines: string;
+    fetchNoKey: string;
+    fetchFailed: string;
+    fetchDailyCap: string;
+    fetchForceBtn: string;
+    approveBtn: string;
+    rejectBtn: string;
+    editBtn: string;
+    saveApproveBtn: string;
+    cancelBtn: string;
+    approved: (date: string) => string;
+    rejected: string;
+    reviewFailed: string;
+    sensitivity: { low: string; medium: string; high: string };
+    window: (from: string, until: string) => string;
+    headline: string;
+    context: string;
+    options: string;
+    noOptions: string;
+    why: string;
+    startToday: string;
+    createTitle: string;
+    createHint: string;
+    fieldTopic: string;
+    fieldQuestion: (lang: string) => string;
+    fieldContext: (lang: string) => string;
+    fieldSource: string;
+    fieldSourceUrl: string;
+    fieldOptions: string;
+    createBtn: string;
+    created: string;
+    createFailed: string;
+    optionsInvalid: string;
+    urlInvalid: string;
+    notInstalled: string;
+    loadFailed: string;
+  };
+  // "Dein Charakter" (app/character.tsx, components/CharacterCard.tsx) —
+  // stats from get_my_character_stats (supabase/sql/ai_character.sql).
+  character: {
+    title: string;
+    privateNote: string;
+    cardTeaser: string;
+    open: string;
+    numbersTitle: string;
+    statAnswers: string;
+    statDays: string;
+    statStories: string;
+    statAvgLength: string;
+    statReactions: string;
+    statStreak: string;
+    majorityTitle: string;
+    majorityLabel: (pct: number) => string;
+    majorityKinds: { team: string; own: string; rebel: string };
+    majorityTooFew: string;
+    topicsTitle: string;
+    favTypesTitle: string;
+    loadFailed: string;
+    notAvailable: string;
+  };
+  // KI-Zwilling (private, opt-in) — supabase/functions/twin.
+  twin: {
+    title: string;
+    intro: string;
+    activateBtn: string;
+    consentTitle: string;
+    consentPoints: string[];
+    sensitiveToggle: string;
+    privacyLink: string;
+    agreeBtn: string;
+    cancelBtn: string;
+    consentFailed: string;
+    buildBtn: string;
+    rebuildBtn: string;
+    building: string;
+    needMore: (have: number, need: number) => string;
+    portraitTitle: string;
+    portraitMeta: (answers: number, date: string) => string;
+    confidence: { low: string; medium: string; high: string };
+    traitsTitle: string;
+    traits: Record<"head_heart" | "careful_bold" | "tradition_new" | "me_we" | "serious_playful" | "calm_fiery", [string, string]>;
+    valuesTitle: string;
+    styleTitle: string;
+    knowsTitle: string;
+    knowsHint: string;
+    accuracy: (hits: number, guesses: number) => string;
+    chatTitle: string;
+    chatHint: string;
+    chatPlaceholder: string;
+    send: string;
+    thinking: string;
+    suggestions: string[];
+    clearChat: string;
+    clearChatConfirm: string;
+    you: string;
+    twinName: string;
+    settingsTitle: string;
+    turnOff: string;
+    turnOffConfirmTitle: string;
+    turnOffConfirmMsg: string;
+    turnOffBtn: string;
+    errors: { rate_limited: string; model_failed: string; unavailable: string; not_enough: string; failed: string; offline: string };
+    guessLoading: string;
+    guessLine: (label: string) => string;
+    guessHit: string;
+    guessMiss: string;
+    cardTwinOn: string;
+    cardTwinNew: string;
+    paused: string;
+  };
+  // Admin panel: the KI-Zwilling switch (components/AdminTwinPanel.tsx).
+  adminTwin: {
+    title: string;
+    hint: string;
+    modes: { off: string; admins: string; all: string };
+    overview: (consents: number, personas: number, messages7d: number) => string;
+    accuracy: (hits: number, guesses: number) => string;
+    changed: (mode: string) => string;
+    failed: string;
+    confirmAllTitle: string;
+    confirmAllMsg: string;
+    confirmBtn: string;
+    cancelBtn: string;
   };
   share: {
     shareBtn: string;
@@ -1369,7 +1626,7 @@ export interface Translations {
 export const translations: Record<Lang, Translations> = {
   DE: {
     common: {
-      styles: { funny: "Witzig", honest: "Ehrlich", brave: "Mutig", empathy: "Empathie" },
+      styles: { funny: "Witzig", honest: "Ehrlich", brave: "Mutig", empathy: "Empathie", cheeky: "Frech" },
       ownTag:      "Du",
       yourPick:    "Deine Wahl",
       voteHint:    "❤ wählen",
@@ -1393,7 +1650,7 @@ export const translations: Record<Lang, Translations> = {
       feed:      "Feed",
       party:     "Party",
       community: "Community",
-      profil:    "Profil",
+      profil:    "Ich",
       admin:     "Admin",
     },
     community: {
@@ -1455,7 +1712,19 @@ export const translations: Record<Lang, Translations> = {
       question:      "Was wäre wenn du dein Lebensziel heute erreichst?",
       dailyProgress: (current, total) => `Frage ${current} von ${total}`,
       nextQuestionBtn: "Nächste Frage",
-      discoverFeedCta: "Community-Feed entdecken",
+      deckLabel: (n, total) => `Karte ${n} von ${total}`,
+      playCardBtn: "Karte ausspielen",
+      discardCardBtn: "Karte abwerfen ⏭️",
+      peekCardsBtn: "Karten der anderen",
+      nextCardBtn: "Nächste Karte ziehen 🃏",
+      othersCardsTitle: "Die Karten der anderen",
+      trumpLabel: "Trumpf · die meisten Reaktionen",
+      trumpStamp: "👑 Trumpf",
+      playedStamp: "Gespielt ✓",
+      emptyTable: "Noch liegt keine andere Karte auf dem Tisch – du bist früh dran.",
+      worldPulseShort: (count) => `🌍 ${count} haben heute gespielt`,
+      dayDoneTitle: "Alle Karten gespielt",
+      discoverFeedCta: "Weiter zum Tisch der Welt",
       placeholder:   "Deine Antwort… (max. 150 Zeichen)",
       worldMood:     "Weltstimmung heute",
       allAnswers:    "Alle Antworten",
@@ -1465,7 +1734,7 @@ export const translations: Record<Lang, Translations> = {
       liveBadge:       "🌍 HEUTE",
       worldPulseTeaser: (count) => `${count} Menschen haben heute schon geantwortet`,
       dailyNotConfiguredMsg: "Die heutigen Fragen kommen bald…",
-      dailyDoneMsg: "Das war's für heute! 🌍 Komm morgen wieder für 3 neue Fragen.",
+      dailyDoneMsg: (cards) => `Komm morgen wieder – dann liegen ${cards} neue Karten auf dem Tisch.`,
       skipQuestionBtn: "Überspringen ⏭️",
       skippedToast: "Übersprungen",
       skipUsedHint: "Heute bereits übersprungen",
@@ -1732,6 +2001,8 @@ export const translations: Record<Lang, Translations> = {
       invalidLinkMsg:            "Dieser Link ist ungültig oder abgelaufen. Fordere einen neuen an.",
     },
     feed: {
+      tableTitle:  "🌍 Tisch der Welt",
+      backToToday: "Zurück zu Heute",
       forYouTab:   "Für dich",
       followingTab:"Folgend",
       emptyForYouTitle: "Noch nichts hier",
@@ -1745,7 +2016,7 @@ export const translations: Record<Lang, Translations> = {
       errorTitle:     "Feed konnte nicht geladen werden",
       errorMsg:       "Etwas ist schiefgelaufen. Bitte versuche es erneut.",
       retryCta:       "Erneut versuchen",
-      dailyQuestionCta: "Du hast eine unbeantwortete Tagesfrage",
+      dailyQuestionCta: "Du hast noch eine Karte auf der Hand",
     },
     companion: {
       eggHint:     "Noch im Entstehen — Reaktionen formen ihn",
@@ -1774,6 +2045,15 @@ export const translations: Record<Lang, Translations> = {
       evolvedNewCompanion:  (name) => `Dein Begleiter hat sich verändert: Jetzt ${name}!`,
       stillFormingTitle: "Noch im Entstehen",
       stillFormingToast: "Antwort ist raus! Dein Begleiter entsteht noch — wie andere auf dich reagieren, formt ihn.",
+      voice: {
+        anka:    { greet: "Trau dich – sag, was du wirklich denkst! 🔥", urgent: "Jetzt oder nie! 🔥" },
+        dschinn: { greet: "Hehe, mach's lustig – ich zähl auf dich! ⚡", urgent: "Zack, zack – die Zeit verpufft! ⚡" },
+        saqr:    { greet: "Ehrlich währt am längsten. Was denkst du? ❄️", urgent: "Klarer Kopf – schreib's jetzt! ❄️" },
+        layla:   { greet: "Ich hör dir zu. Was fühlst du dabei? 🦋", urgent: "Tief durchatmen – du schaffst das! 🦋" },
+        fanak:   { greet: "Na? Sag's ruhig ein bisschen frecher. 😈", urgent: "Tick, tack … ich hätt' da 'ne fiese Idee! 😈" },
+        egg:     { greet: "Psst … ich bin noch im Ei. Was sagst du dazu? 🥚", urgent: "Schnell, ich will's wissen! 🥚" },
+      },
+      newBadge: "Neu",
     },
     socialPayoff: {
       liveTitle:        "Deine Antwort ist live 🌍",
@@ -1788,6 +2068,249 @@ export const translations: Record<Lang, Translations> = {
       dailyCta:     "Zur Frage des Tages",
       connectTitle: "Bleibt in Verbindung",
     },
+    partyFlow: {
+      waitingTitle:       "Wartet noch auf",
+      allDone:            "Alle fertig ✓ — gleich geht's weiter",
+      awayLabel:          "gerade weg",
+      doneCount:          (done, total) => `${done}/${total} fertig`,
+      hostMoveOnBtn:      "Nicht mehr warten — weiter",
+      relaxedBadge:       "😌 Entspannt · kein Zeitdruck",
+      timerOff:           "😌 Ohne Zeitdruck",
+      timerOn:            (s) => `⏱ Mit Zeitdruck · ${s} s`,
+      timerHostHint:      "Tippen zum Umschalten",
+      timerInfo:          (s) => (s ? `⏱ ${s} Sekunden pro Antwort` : "😌 Ohne Zeitdruck — jeder in seinem Tempo"),
+      timerUnavailable:   "Zeitdruck ist erst nach dem Server-Update verfügbar. Ihr spielt entspannt.",
+      timeUpMoveOn:       "Zeit ist um — es geht weiter",
+      retryBtn:           "Nochmal versuchen",
+      hostGoneTitle:      "Die Spielleitung ist weg",
+      hostGoneMsg:        (name) => `${name} ist seit einer Weile nicht mehr da. Übernimm, damit es weitergeht.`,
+      claimHostBtn:       "👑 Spielleitung übernehmen",
+      claimHostDone:      "Du leitest jetzt das Spiel 👑",
+      claimHostTooEarly:  "Die Spielleitung ist doch noch da.",
+      claimHostFailed:    "Hat nicht geklappt — versuch's gleich nochmal.",
+      resumeTitle:        "🃏 Zurück ins Spiel",
+      resumeSub:          (mode, code) => `${mode} · Code ${code}`,
+      resumeBtn:          "Weiterspielen",
+      resumeDismiss:      "Nein danke",
+      resumeGone:         "Dieses Spiel ist schon vorbei.",
+      errors: {
+        rateLimited:      "Ihr wart fleißig! Zu viele Räume in kurzer Zeit — warte kurz und versuch's dann nochmal.",
+        accountRequired:  "Für diesen Modus brauchst du ein Konto — melde dich an, dann geht's los.",
+        notFound:         "Diesen Raum gibt es nicht (mehr). Prüf den Code oder lass dir einen neuen schicken.",
+        full:             "Der Raum ist schon voll.",
+        modeMismatch:     "Dieser Code gehört zu einem anderen Spiel.",
+        alreadyStarted:   "Das Spiel läuft schon.",
+        minPlayers:       (n) => (n ? `Ihr braucht mindestens ${n} Spieler.` : "Ihr braucht noch mehr Spieler."),
+        network:          "Keine Verbindung — prüf dein Internet und versuch's nochmal.",
+      },
+      hub: {
+        title:            "Wählt euer Spiel",
+        howMany:          "Wie viele seid ihr?",
+        countAll:         "Alle",
+        countMany:        "Viele",
+        fitsBadge:        "passt",
+        notYet:           (min) => `ab ${min}`,
+        relaxedNote:      "Alle Spiele laufen entspannt — ohne Zeitdruck. Wer will, schaltet ihn in der Lobby an.",
+        modes: {
+          crew:      { title: "Crew",                  pitch: "Alle antworten, ihr kürt die beste Antwort.",          players: "2–8" },
+          whosaidit: { title: "Wer hat das gesagt?",   pitch: "Anonyme Antworten — ratet, wer was geschrieben hat.",  players: "3–8" },
+          impostor:  { title: "Der Hochstapler",       pitch: "Einer hat eine andere Frage. Findet ihn!",             players: "3–8" },
+          guessme:   { title: "Errate meine Antwort",  pitch: "Einer antwortet, die anderen raten seine Antwort.",    players: "2–8" },
+          couple:    { title: "Zu zweit",              pitch: "Wie gut kennt ihr euch wirklich?",                    players: "2" },
+          big:       { title: "Big Party",             pitch: "Für große Runden — bis 100 Leute.",                   players: "bis 100" },
+        },
+      },
+    },
+    today5: {
+      laneWorld: "Welt heute",
+      laneSport: "Sport & Stars",
+      laneAi: "KI & Zukunft",
+      opinion: "Deine Meinung",
+      story: "Deine Geschichte",
+      topics: {
+        world: "Weltgeschehen", politics: "Politik", war_peace: "Krieg & Frieden", economy: "Wirtschaft",
+        climate: "Klima", society: "Gesellschaft", health: "Gesundheit", sport: "Sport", stars: "Stars",
+        culture: "Kultur", internet: "Netz", ai: "KI", tech: "Technik", future: "Zukunft", story: "Geschichte",
+      },
+      currentBadge: "Aktuell",
+      contextToggle: "ⓘ Worum geht's?",
+      contextHide: "Weniger anzeigen",
+      sourceLabel: (name) => `Quelle: ${name} ↗`,
+      pickSideHint: "Wähl zuerst deine Seite – dann sag, warum.",
+      pickSideDone: "Und warum? Schreib's auf die Karte.",
+      choiceChipA11y: (label) => `Antwort wählen: ${label}`,
+      whyPlaceholder: "Warum? Deine ehrliche Meinung …",
+      storyPlaceholder: (max) => `Erzähl's uns … (bis zu ${max} Zeichen)`,
+      splitTitle: "So sieht's die Welt",
+      splitVotes: (n) => (n === 1 ? "1 Stimme" : `${n} Stimmen`),
+      splitYou: "du",
+      splitEmpty: "Du bist eine der ersten Stimmen – schau später noch mal rein.",
+      otherSideTitle: "Die andere Seite",
+      otherSideHint: "Sieht es anders als du. Antworte mit Respekt – frag nach, statt zu streiten.",
+    },
+    adminFive: {
+      slotName: (slot) => ["", "🌍 Welt heute", "⚽ Sport & Stars", "🤖 KI & Zukunft", "🔥 Deine Meinung", "📖 Deine Geschichte"][slot] ?? `Frage ${slot}`,
+      modeTitle: "Karten pro Tag",
+      modeHint: "Erst auf 5 stellen, wenn alle Testgeräte das App-Update haben – ältere Apps zeigen sonst „Fragen kommen bald“.",
+      modeThree: "3 Karten",
+      modeFive: "5 Karten",
+      modeConfirmTitle: (n) => `Auf ${n} Karten umstellen?`,
+      modeConfirmMsgFive: "Die heutigen Fragen bleiben und rücken auf die Plätze 3–5. Welt heute und Sport & Stars werden sofort gefüllt.",
+      modeConfirmMsgThree: "Welt heute und Sport & Stars verschwinden für heute, die anderen drei Fragen bleiben.",
+      modeChanged: (n) => `Ab jetzt ${n} Karten pro Tag.`,
+      modeFailed: "Umstellen hat nicht geklappt. Ist daily_five.sql schon eingespielt?",
+      draftsTitle: "🌍 KI-Vorschläge aus den Nachrichten",
+      draftsIntro: "Jeden Abend schreibt die KI aus echten Schlagzeilen Vorschläge für morgen. Nur was du freigibst, kommt in die Heute-Rotation.",
+      draftsCount: (n) => `${n} offen`,
+      draftsEmpty: "Keine offenen Vorschläge.",
+      fetchBtn: "🪄 Vorschläge holen",
+      fetching: "Die KI liest gerade die Schlagzeilen … (ca. 1 Minute)",
+      fetchResult: (n) => (n === 1 ? "1 neuer Vorschlag." : `${n} neue Vorschläge.`),
+      fetchCooldown: "Gerade erst geholt – in ein paar Minuten noch mal.",
+      fetchNoHeadlines: "Gerade keine frischen Schlagzeilen gefunden.",
+      fetchNoKey: "Der KI-Schlüssel fehlt (Function-Secret CLAUDE_API_KEY).",
+      fetchFailed: "Vorschläge holen hat nicht geklappt.",
+      fetchDailyCap: "Tageslimit erreicht – für heute sind schon genug Vorschläge da.",
+      fetchForceBtn: "Trotzdem neu holen",
+      approveBtn: "✅ Freigeben",
+      rejectBtn: "✕ Ablehnen",
+      editBtn: "✏️ Bearbeiten",
+      saveApproveBtn: "Speichern & freigeben",
+      cancelBtn: "Abbrechen",
+      approved: (date) => `Freigegeben – ab ${date} in der Rotation.`,
+      rejected: "Abgelehnt.",
+      reviewFailed: "Das hat nicht geklappt.",
+      sensitivity: { low: "Unkritisch", medium: "Mittel", high: "Heikel – genau lesen" },
+      window: (from, until) => `Zeitraum: ${from} – ${until}`,
+      headline: "Schlagzeile",
+      context: "Worum geht's",
+      options: "Antworten",
+      noOptions: "Offene Frage (ohne Antworten)",
+      why: "Warum heute",
+      startToday: "Schon heute möglich",
+      createTitle: "✍️ Eigene aktuelle Frage",
+      createHint: "Für Nachrichten, die du selbst gesehen hast. Gilt ab heute drei Tage.",
+      fieldTopic: "Thema",
+      fieldQuestion: (lang) => `Frage (${lang})`,
+      fieldContext: (lang) => `Worum geht's (${lang}, optional)`,
+      fieldSource: "Quelle (Name, optional)",
+      fieldSourceUrl: "Link (https://…, optional)",
+      fieldOptions: "Antworten: eine pro Zeile, z. B. „👍 Ja | إي | Yes“ – leer = offene Frage",
+      createBtn: "Anlegen",
+      created: "Angelegt – kommt in die Rotation.",
+      createFailed: "Anlegen hat nicht geklappt. Alle drei Sprachen ausgefüllt?",
+      optionsInvalid: "Antworten: 2–4 Zeilen im Format „Emoji Deutsch | Arabisch | Englisch“.",
+      urlInvalid: "Der Link muss mit https:// beginnen.",
+      notInstalled: "Noch nicht eingerichtet – supabase/sql/daily_five.sql ist noch nicht eingespielt.",
+      loadFailed: "Laden hat nicht geklappt.",
+    },
+    character: {
+      title: "Dein Charakter",
+      privateNote: "🔒 Nur du siehst diese Seite.",
+      cardTeaser: "Was deine Antworten über dich verraten.",
+      open: "Ansehen",
+      numbersTitle: "In Zahlen",
+      statAnswers: "Antworten",
+      statDays: "Tage dabei",
+      statStories: "Geschichten",
+      statAvgLength: "Zeichen pro Antwort",
+      statReactions: "Reaktionen bekommen",
+      statStreak: "Tage Serie",
+      majorityTitle: "Mit der Mehrheit",
+      majorityLabel: (pct) => `${pct} % deiner Entscheidungen`,
+      majorityKinds: {
+        team: "Teamplayer – du liegst oft wie die meisten.",
+        own: "Eigener Kopf – mal mit, mal gegen die Mehrheit.",
+        rebel: "Querdenker – du entscheidest oft anders als alle.",
+      },
+      majorityTooFew: "Noch zu wenig Abstimmungen – spiel ein paar Meinungskarten.",
+      topicsTitle: "Deine Themen",
+      favTypesTitle: "Am liebsten",
+      loadFailed: "Konnte nicht geladen werden.",
+      notAvailable: "Noch nicht verfügbar.",
+    },
+    twin: {
+      title: "Dein KI-Zwilling",
+      intro: "Aus deinen Antworten entsteht ein Porträt, wie du denkst – und ein Zwilling, der Fragen so beantwortet wie du. Nur für dich.",
+      activateBtn: "KI-Zwilling aktivieren",
+      consentTitle: "Bevor es losgeht",
+      consentPoints: [
+        "Deine Antworten außerhalb von Party gehen an Anthropic (Claude, USA) – ohne Benutzernamen und ohne E-Mail. Daraus entstehen dein Porträt, die Antworten deines Zwillings und seine Tipps.",
+        "Porträt, Chat und Tipps speichern wir bei EFRED. Nur du kannst sie sehen.",
+        "Antworten zu Politik, Krieg & Frieden und Gesundheit bleiben draußen – außer du erlaubst es unten.",
+        "Du kannst jederzeit ausschalten. Dann löschen wir Porträt, Chat und Tipps sofort.",
+        "Die KI kann danebenliegen. Dein Zwilling ist ein Spiel – kein Rat und keine echte Person.",
+      ],
+      sensitiveToggle: "Auch Antworten zu Politik, Krieg & Frieden und Gesundheit verwenden",
+      privacyLink: "Datenschutzerklärung",
+      agreeBtn: "Einverstanden",
+      cancelBtn: "Abbrechen",
+      consentFailed: "Das hat nicht geklappt. Versuch es gleich noch mal.",
+      buildBtn: "Mein Porträt erstellen",
+      rebuildBtn: "Neu berechnen",
+      building: "Dein Zwilling liest deine Antworten … (ca. 30 Sekunden)",
+      needMore: (have, need) => `Noch ${need - have} ${need - have === 1 ? "Antwort" : "Antworten"} bis zu deinem Porträt (${have}/${need}).`,
+      portraitTitle: "So tickst du",
+      portraitMeta: (answers, date) => `aus ${answers} Antworten · Stand ${date}`,
+      confidence: { low: "Erste Skizze", medium: "Gutes Bild", high: "Ziemlich genau" },
+      traitsTitle: "Deine Seiten",
+      traits: {
+        head_heart: ["Kopf", "Herz"],
+        careful_bold: ["Vorsichtig", "Mutig"],
+        tradition_new: ["Bewährtes", "Neues"],
+        me_we: ["Ich", "Wir"],
+        serious_playful: ["Ernst", "Verspielt"],
+        calm_fiery: ["Gelassen", "Feurig"],
+      },
+      valuesTitle: "Was dir wichtig ist",
+      styleTitle: "Wie du antwortest",
+      knowsTitle: "Was die KI über dich weiß",
+      knowsHint: "So beschreibt sich dein Zwilling selbst – auf Englisch, so liest die KI es am besten.",
+      accuracy: (hits, guesses) => `Dein Zwilling lag ${hits} von ${guesses} Mal richtig.`,
+      chatTitle: "Frag deinen Zwilling",
+      chatHint: "Er antwortet so, wie du es (wahrscheinlich) tun würdest.",
+      chatPlaceholder: "Frag etwas …",
+      send: "Senden",
+      thinking: "denkt nach …",
+      suggestions: ["Was würdest du am Wochenende machen?", "Was hältst du von KI im Alltag?", "Worüber regst du dich auf?"],
+      clearChat: "Chat löschen",
+      clearChatConfirm: "Den ganzen Chat mit deinem Zwilling löschen?",
+      you: "Du",
+      twinName: "Zwilling",
+      settingsTitle: "Einstellungen",
+      turnOff: "KI-Zwilling ausschalten & alles löschen",
+      turnOffConfirmTitle: "Wirklich ausschalten?",
+      turnOffConfirmMsg: "Porträt, Chat und Tipps werden sofort gelöscht. Du kannst den Zwilling später neu aktivieren.",
+      turnOffBtn: "Ausschalten",
+      errors: {
+        rate_limited: "Für heute ist genug – morgen geht's weiter.",
+        model_failed: "Dein Zwilling hat gerade keinen Kopf dafür. Versuch es gleich noch mal.",
+        unavailable: "Der KI-Zwilling ist gerade nicht verfügbar.",
+        not_enough: "Noch zu wenige Antworten.",
+        failed: "Das hat nicht geklappt.",
+        offline: "Keine Verbindung.",
+      },
+      guessLoading: "🤖 Dein Zwilling tippt …",
+      guessLine: (label) => `Dein Zwilling hätte „${label}“ gewählt.`,
+      guessHit: "✅ Treffer – er kennt dich.",
+      guessMiss: "❌ Daneben – du hast ihn überrascht.",
+      cardTwinOn: "🤖 KI-Zwilling aktiv",
+      cardTwinNew: "🤖 Neu: dein KI-Zwilling",
+      paused: "Der KI-Zwilling ist gerade pausiert. Dein Porträt bleibt, bis du es löschst.",
+    },
+    adminTwin: {
+      title: "🤖 KI-Zwilling",
+      hint: "Erst auf „Alle“ stellen, wenn die Datenschutzerklärung Anthropic für den Zwilling nennt (docs/legal/AI_CHARACTER_PRIVACY.md). „Nur Admins“ zum Testen.",
+      modes: { off: "Aus", admins: "Nur Admins", all: "Alle" },
+      overview: (consents, personas, messages7d) => `${consents} Zustimmungen · ${personas} Porträts · ${messages7d} Fragen (7 Tage)`,
+      accuracy: (hits, guesses) => `Trefferquote der Zwillinge: ${hits}/${guesses}`,
+      changed: (mode) => `KI-Zwilling: ${mode}`,
+      failed: "Umstellen hat nicht geklappt. Ist ai_character.sql schon eingespielt?",
+      confirmAllTitle: "Für alle einschalten?",
+      confirmAllMsg: "Nur wenn die Datenschutzerklärung schon aktualisiert ist – sonst erst „Nur Admins“.",
+      confirmBtn: "Einschalten",
+      cancelBtn: "Abbrechen",
+    },
     share: {
       shareBtn:     "Teilen",
       dialogTitle:  "Antwort teilen",
@@ -1799,7 +2322,7 @@ export const translations: Record<Lang, Translations> = {
       linkHint:     "Öffnen in efred:",
       shareAllBtn:         "Alle teilen",
       shareAllDialogTitle: "Alle Antworten teilen",
-      shareAllSubhead:     "Meine 3 Antworten von heute",
+      shareAllSubhead:     "Meine Antworten von heute",
     },
     tutorial: {
       skipBtn: "Überspringen",
@@ -1813,7 +2336,7 @@ export const translations: Record<Lang, Translations> = {
         "Deine Profilfrage",
       ],
       slideBodies: [
-        "Jeden Tag warten 3 neue Fragen auf dich. Einfach lesen und antworten — mehr braucht's nicht.",
+        "Jeden Tag warten neue Fragen auf dich. Einfach lesen und antworten — mehr braucht's nicht.",
         "Sieh im Feed, was andere geantwortet haben.",
         "Dein Begleiter wächst mit dir — geformt von den Reaktionen anderer.",
         "Spiel mit Freunden: Crew, Zu zweit, Der Hochstapler, Wer hat das gesagt? und mehr.",
@@ -2054,7 +2577,7 @@ export const translations: Record<Lang, Translations> = {
     impostor: {
       cardTitle:            "🎭 Der Hochstapler",
       cardSubtitle:         "Einer bekommt eine andere Frage — findet ihn",
-      badgeLabel:           "4–8 Spieler",
+      badgeLabel:           "3–8 Spieler",
       entryTitle:           "Der Hochstapler",
       entrySub:             "Einer von euch bekommt eine leicht andere Frage",
       pickCategoryTitle:    "Kategorie wählen",
@@ -2080,7 +2603,7 @@ export const translations: Record<Lang, Translations> = {
       playersReady:         (n) => `${n} Spieler bereit`,
       startGame:            "Spiel starten",
       hostHint:             "Nur der Host kann das Spiel starten",
-      minPlayersHint:       (current) => `Mindestens 4 Spieler nötig (aktuell ${current})`,
+      minPlayersHint:       (current) => `Mindestens 3 Spieler nötig (aktuell ${current})`,
       leaveLobby:           "Lobby verlassen",
       roundLabel:           (n, total) => `Runde ${n} von ${total}`,
       placeholder:          "Deine Antwort… (max. 80 Zeichen)",
@@ -2113,7 +2636,7 @@ export const translations: Record<Lang, Translations> = {
     guessme: {
       cardTitle:                  "🔮 Errate meine Antwort",
       cardSubtitle:                "Wie gut kennst du mich? Errate, was ich geschrieben habe",
-      badgeLabel:                  "3–8 Spieler",
+      badgeLabel:                  "2–8 Spieler",
       entryTitle:                  "Errate meine Antwort",
       entrySub:                    "Einer antwortet, alle anderen raten was",
       pickCategoryTitle:           "Kategorie wählen",
@@ -2139,7 +2662,7 @@ export const translations: Record<Lang, Translations> = {
       playersReady:                 (n) => `${n} Spieler bereit`,
       startGame:                    "Spiel starten",
       hostHint:                     "Nur der Host kann das Spiel starten",
-      minPlayersHint:               (current) => `Mindestens 3 Spieler nötig (aktuell ${current})`,
+      minPlayersHint:               (current) => `Mindestens 2 Spieler nötig (aktuell ${current})`,
       leaveLobby:                   "Lobby verlassen",
       roundLabel:                   (n, total) => `Runde ${n} von ${total}`,
       placeholder:                  "Deine Antwort… (max. 80 Zeichen)",
@@ -2265,15 +2788,15 @@ export const translations: Record<Lang, Translations> = {
       pickerSelectBtn:             "Auswählen",
       pickerSettingFailedMsg:      "Frage konnte nicht gesetzt werden.",
       confirmDailyBtn:             "Heutige Fragen bestätigen",
-      confirmDailyHint:            "Wähle alle 3 Fragen aus, um zu bestätigen.",
+      confirmDailyHint:            "Wähle für jeden Platz eine Frage aus, um zu bestätigen.",
       confirmDailySuccessMsg:      "Heutige Fragen sind live!",
       confirmDailyFailedMsg:       "Bestätigen fehlgeschlagen.",
       confirmedForDate:            (date) => `✅ Bestätigt für heute (${date})`,
       notConfirmedYet:             "Noch nicht bestätigt für heute.",
       resetDailyBtn:               "🔄 Neue Runde starten",
-      resetDailyDisabledHint:      "Erst verfügbar, wenn die 3 Tagesfragen für heute bestätigt sind.",
+      resetDailyDisabledHint:      "Erst verfügbar, wenn die Tagesfragen für heute bestätigt sind.",
       resetDailyConfirmTitle:      "Neue Runde starten?",
-      resetDailyConfirmMsg:        "Deine Antworten auf die 3 heutigen Tagesfragen werden gelöscht (lokal und in der Datenbank), damit du sie zum Testen erneut beantworten kannst. Andere Antworten bleiben unberührt.",
+      resetDailyConfirmMsg:        "Deine Antworten auf die heutigen Tagesfragen werden gelöscht (lokal und in der Datenbank), damit du sie zum Testen erneut beantworten kannst. Andere Antworten bleiben unberührt.",
       resetDailySuccessMsg:        "Neue Runde gestartet — die Tagesfragen sind wieder beantwortbar.",
       resetDailyFailedMsg:         "Neue Runde konnte nicht gestartet werden.",
       searchUserPlaceholder:       "Nutzername suchen…",
@@ -2454,7 +2977,7 @@ export const translations: Record<Lang, Translations> = {
 
   AR: {
     common: {
-      styles: { funny: "مضحك", honest: "صادق", brave: "شجاع", empathy: "تعاطف" },
+      styles: { funny: "مضحك", honest: "صادق", brave: "شجاع", empathy: "تعاطف", cheeky: "مشاكس" },
       ownTag:      "أنت",
       yourPick:    "اخترت هذه",
       voteHint:    "❤ اختر",
@@ -2478,7 +3001,7 @@ export const translations: Record<Lang, Translations> = {
       feed:      "المتابَعون",
       party:     "بارتي",
       community: "المجتمع",
-      profil:    "الملف الشخصي",
+      profil:    "أنا",
       admin:     "الإدارة",
     },
     community: {
@@ -2540,7 +3063,19 @@ export const translations: Record<Lang, Translations> = {
       question:      "ماذا لو حققت هدف حياتك اليوم؟",
       dailyProgress: (current, total) => `السؤال ${current} من ${total}`,
       nextQuestionBtn: "السؤال التالي",
-      discoverFeedCta: "اكتشف موجز المجتمع",
+      deckLabel: (n, total) => `البطاقة ${n} من ${total}`,
+      playCardBtn: "العب بطاقتك",
+      discardCardBtn: "ارمِ البطاقة ⏭️",
+      peekCardsBtn: "بطاقات الآخرين",
+      nextCardBtn: "اسحب البطاقة التالية 🃏",
+      othersCardsTitle: "بطاقات الآخرين",
+      trumpLabel: "الورقة الرابحة · أكثر تفاعلاً",
+      trumpStamp: "👑 رابحة",
+      playedStamp: "لُعبت ✓",
+      emptyTable: "لا توجد بطاقة أخرى على الطاولة بعد – أنت مبكر.",
+      worldPulseShort: (count) => `🌍 ${count} لعبوا اليوم`,
+      dayDoneTitle: "لعبت كل البطاقات",
+      discoverFeedCta: "تابع إلى طاولة العالم",
       placeholder:   "إجابتك… (١٥٠ حرفاً كحد أقصى)",
       worldMood:     "مزاج العالم اليوم",
       allAnswers:    "كل الإجابات",
@@ -2550,7 +3085,7 @@ export const translations: Record<Lang, Translations> = {
       liveBadge:       "🌍 اليوم",
       worldPulseTeaser: (count) => `أجاب ${count} شخص اليوم بالفعل`,
       dailyNotConfiguredMsg: "أسئلة اليوم قادمة قريباً…",
-      dailyDoneMsg: "هذا كل شيء لليوم! 🌍 عد غداً لـ 3 أسئلة جديدة.",
+      dailyDoneMsg: (cards) => `عد غداً – ستنتظرك ${cards} بطاقات جديدة على الطاولة.`,
       skipQuestionBtn: "تخطي ⏭️",
       skippedToast: "تم التخطي",
       skipUsedHint: "لقد استخدمت التخطي اليوم بالفعل",
@@ -2817,6 +3352,8 @@ export const translations: Record<Lang, Translations> = {
       invalidLinkMsg:            "هذا الرابط غير صالح أو منتهي الصلاحية. اطلب رابطاً جديداً.",
     },
     feed: {
+      tableTitle:  "🌍 طاولة العالم",
+      backToToday: "العودة إلى اليوم",
       forYouTab:   "لك",
       followingTab:"المتابَعون",
       emptyForYouTitle: "لا شيء هنا بعد",
@@ -2830,7 +3367,7 @@ export const translations: Record<Lang, Translations> = {
       errorTitle:     "تعذّر تحميل الموجز",
       errorMsg:       "حدث خطأ ما. حاول مرة أخرى.",
       retryCta:       "أعد المحاولة",
-      dailyQuestionCta: "لديك سؤال يومي لم تجب عنه",
+      dailyQuestionCta: "لا تزال لديك بطاقة في يدك",
     },
     companion: {
       eggHint:     "لا يزال يتشكّل — التفاعلات تشكّله",
@@ -2852,6 +3389,17 @@ export const translations: Record<Lang, Translations> = {
       evolvedNewCompanion:  (name) => `تغيّر رفيقك: الآن ${name}!`,
       stillFormingTitle: "لا يزال يتشكّل",
       stillFormingToast: "تم نشر إجابتك! رفيقك لا يزال يتشكّل — طريقة تفاعل الآخرين معك هي التي تشكّله.",
+      // In the companions' own voice — Egyptian colloquial, like their
+      // stories in lib/companions.ts. Layla speaks as a woman (سامعاك).
+      voice: {
+        anka:    { greet: "اتجرّأ وقول اللي في دماغك بجد! 🔥", urgent: "دلوقتي أو مفيش! 🔥" },
+        dschinn: { greet: "هههه، خليها تضحّك — أنا معتمد عليك! ⚡", urgent: "يلا بسرعة، الوقت بيطير! ⚡" },
+        saqr:    { greet: "الصراحة راحة. إنت رأيك إيه بجد؟ ❄️", urgent: "ركّز واكتبها دلوقتي! ❄️" },
+        layla:   { greet: "أنا سامعاك… حاسس بإيه؟ 🦋", urgent: "خد نفس… إنت قدّها! 🦋" },
+        fanak:   { greet: "إيه؟ قولها بشقاوة شوية. 😈", urgent: "تك تك… عندي فكرة شريرة! 😈" },
+        egg:     { greet: "هسّ… لسه جوّه البيضة. إنت رأيك إيه؟ 🥚", urgent: "بسرعة، عايز أعرف! 🥚" },
+      },
+      newBadge: "جديد",
     },
     socialPayoff: {
       liveTitle:        "إجابتك منشورة الآن 🌍",
@@ -2866,6 +3414,249 @@ export const translations: Record<Lang, Translations> = {
       dailyCta:     "إلى سؤال اليوم",
       connectTitle: "ابقوا على تواصل",
     },
+    partyFlow: {
+      waitingTitle:       "لسه مستنيين",
+      allDone:            "الكل خلّص ✓ — هنكمل حالًا",
+      awayLabel:          "مش موجود دلوقتي",
+      doneCount:          (done, total) => `${done}/${total} خلّصوا`,
+      hostMoveOnBtn:      "مش هنستنى — كمّل",
+      relaxedBadge:       "😌 براحتكم · من غير وقت",
+      timerOff:           "😌 من غير ضغط وقت",
+      timerOn:            (s) => `⏱ بضغط وقت · ${s} ث`,
+      timerHostHint:      "دوس عشان تغيّر",
+      timerInfo:          (s) => (s ? `⏱ ${s} ثانية لكل إجابة` : "😌 من غير ضغط وقت — كل واحد على راحته"),
+      timerUnavailable:   "ضغط الوقت هيبقى متاح بعد تحديث السيرفر. هتلعبوا براحتكم.",
+      timeUpMoveOn:       "الوقت خلص — هنكمل",
+      retryBtn:           "جرّب تاني",
+      hostGoneTitle:      "الهوست مش موجود",
+      hostGoneMsg:        (name) => `${name} مش موجود من شوية. خد إنت القيادة عشان اللعب يكمل.`,
+      claimHostBtn:       "👑 خد قيادة اللعبة",
+      claimHostDone:      "إنت دلوقتي اللي بتقود اللعبة 👑",
+      claimHostTooEarly:  "الهوست لسه موجود.",
+      claimHostFailed:    "ماتمّتش — جرّب تاني كمان شوية.",
+      resumeTitle:        "🃏 ارجع للعبة",
+      resumeSub:          (mode, code) => `${mode} · الكود ${code}`,
+      resumeBtn:          "كمّل لعب",
+      resumeDismiss:      "لا شكرًا",
+      resumeGone:         "اللعبة دي خلصت خلاص.",
+      errors: {
+        rateLimited:      "عملتوا أوض كتير في وقت قصير — استنى شوية وجرّب تاني.",
+        accountRequired:  "الوضع ده محتاج حساب — سجّل دخولك ونبدأ.",
+        notFound:         "الأوضة دي مش موجودة (أو خلصت). اتأكد من الكود أو خد كود جديد.",
+        full:             "الأوضة مليانة.",
+        modeMismatch:     "الكود ده بتاع لعبة تانية.",
+        alreadyStarted:   "اللعبة بدأت خلاص.",
+        minPlayers:       (n) => (n ? `محتاجين ${n} لاعبين على الأقل.` : "محتاجين لاعبين أكتر."),
+        network:          "مفيش اتصال — اتأكد من النت وجرّب تاني.",
+      },
+      hub: {
+        title:            "اختاروا لعبتكم",
+        howMany:          "إنتوا كام واحد؟",
+        countAll:         "الكل",
+        countMany:        "كتير",
+        fitsBadge:        "مناسبة",
+        notYet:           (min) => `من ${min}`,
+        relaxedNote:      "كل الألعاب براحتكم — من غير ضغط وقت. اللي عايزه يشغّله من اللوبي.",
+        modes: {
+          crew:      { title: "الشلة",              pitch: "الكل بيجاوب، وانتوا تختاروا أحسن إجابة.",      players: "2–8" },
+          whosaidit: { title: "مين قال كده؟",       pitch: "إجابات مجهولة — خمّنوا مين كتب إيه.",           players: "3–8" },
+          impostor:  { title: "الدخيل",             pitch: "واحد عنده سؤال تاني. لاقوه!",                   players: "3–8" },
+          guessme:   { title: "خمّن إجابتي",        pitch: "واحد بيجاوب، والباقي بيخمّنوا إجابته.",          players: "2–8" },
+          couple:    { title: "إحنا الاتنين",       pitch: "عارفين بعض قد إيه بجد؟",                         players: "2" },
+          big:       { title: "بيج بارتي",          pitch: "للقعدات الكبيرة — لحد 100 واحد.",                players: "لحد 100" },
+        },
+      },
+    },
+    today5: {
+      laneWorld: "العالم اليوم",
+      laneSport: "رياضة ونجوم",
+      laneAi: "الذكاء الاصطناعي والمستقبل",
+      opinion: "رأيك",
+      story: "قصتك",
+      topics: {
+        world: "شؤون العالم", politics: "سياسة", war_peace: "حرب وسلام", economy: "اقتصاد",
+        climate: "مناخ", society: "مجتمع", health: "صحة", sport: "رياضة", stars: "مشاهير",
+        culture: "ثقافة", internet: "الإنترنت", ai: "ذكاء اصطناعي", tech: "تقنية", future: "المستقبل", story: "قصة",
+      },
+      currentBadge: "حديث الساعة",
+      contextToggle: "ⓘ ما القصة؟",
+      contextHide: "إخفاء",
+      sourceLabel: (name) => `المصدر: ${name} ↗`,
+      pickSideHint: "اختر موقفك أولاً، ثم قل لماذا.",
+      pickSideDone: "ولماذا؟ اكتبها على البطاقة.",
+      choiceChipA11y: (label) => `اختيار الإجابة: ${label}`,
+      whyPlaceholder: "لماذا؟ رأيك بصراحة…",
+      storyPlaceholder: (max) => `احكِ لنا… (حتى ${max} حرف)`,
+      splitTitle: "هكذا يرى العالم",
+      splitVotes: (n) => (n === 1 ? "صوت واحد" : n === 2 ? "صوتان" : n <= 10 ? `${n} أصوات` : `${n} صوتاً`),
+      splitYou: "أنت",
+      splitEmpty: "أنت من أوائل الأصوات – عد لاحقاً.",
+      otherSideTitle: "الرأي الآخر",
+      otherSideHint: "يرى الأمر بشكل مختلف عنك. رد باحترام – اسأل بدلاً من أن تتجادل.",
+    },
+    adminFive: {
+      slotName: (slot) => ["", "🌍 العالم اليوم", "⚽ رياضة ونجوم", "🤖 الذكاء الاصطناعي والمستقبل", "🔥 رأيك", "📖 قصتك"][slot] ?? `السؤال ${slot}`,
+      modeTitle: "عدد البطاقات يومياً",
+      modeHint: "لا تغيّر إلى 5 إلا بعد وصول تحديث التطبيق لكل أجهزة الاختبار – وإلا ستعرض النسخ القديمة «أسئلة اليوم قادمة قريباً».",
+      modeThree: "3 بطاقات",
+      modeFive: "5 بطاقات",
+      modeConfirmTitle: (n) => `التحويل إلى ${n} بطاقات؟`,
+      modeConfirmMsgFive: "تبقى أسئلة اليوم وتنتقل إلى الأماكن 3–5. تُملأ «العالم اليوم» و«رياضة ونجوم» فوراً.",
+      modeConfirmMsgThree: "تختفي «العالم اليوم» و«رياضة ونجوم» لهذا اليوم، وتبقى الأسئلة الثلاثة الأخرى.",
+      modeChanged: (n) => `من الآن ${n} بطاقات يومياً.`,
+      modeFailed: "لم يتم التحويل. هل تم تشغيل daily_five.sql؟",
+      draftsTitle: "🌍 اقتراحات الذكاء الاصطناعي من الأخبار",
+      draftsIntro: "كل مساء يكتب الذكاء الاصطناعي اقتراحات للغد من عناوين أخبار حقيقية. فقط ما توافق عليه يدخل أسئلة اليوم.",
+      draftsCount: (n) => `${n} بانتظار المراجعة`,
+      draftsEmpty: "لا توجد اقتراحات مفتوحة.",
+      fetchBtn: "🪄 جلب اقتراحات",
+      fetching: "الذكاء الاصطناعي يقرأ العناوين الآن… (حوالي دقيقة)",
+      fetchResult: (n) => (n === 1 ? "اقتراح جديد واحد." : `${n} اقتراحات جديدة.`),
+      fetchCooldown: "تم الجلب قبل قليل – حاول بعد بضع دقائق.",
+      fetchNoHeadlines: "لا توجد عناوين جديدة حالياً.",
+      fetchNoKey: "مفتاح الذكاء الاصطناعي غير موجود (CLAUDE_API_KEY في أسرار الدوال).",
+      fetchFailed: "تعذّر جلب الاقتراحات.",
+      fetchDailyCap: "تم بلوغ الحد اليومي – توجد اقتراحات كافية لليوم.",
+      fetchForceBtn: "اجلب من جديد على أي حال",
+      approveBtn: "✅ موافقة",
+      rejectBtn: "✕ رفض",
+      editBtn: "✏️ تعديل",
+      saveApproveBtn: "حفظ وموافقة",
+      cancelBtn: "إلغاء",
+      approved: (date) => `تمت الموافقة – يدخل الدوران من ${date}.`,
+      rejected: "تم الرفض.",
+      reviewFailed: "لم ينجح ذلك.",
+      sensitivity: { low: "غير حساس", medium: "متوسط", high: "حساس – اقرأ بعناية" },
+      window: (from, until) => `الفترة: ${from} – ${until}`,
+      headline: "العنوان",
+      context: "ما القصة",
+      options: "الإجابات",
+      noOptions: "سؤال مفتوح (بدون إجابات)",
+      why: "لماذا اليوم",
+      startToday: "متاح من اليوم",
+      createTitle: "✍️ سؤال حالي خاص بك",
+      createHint: "لأخبار رأيتها بنفسك. صالح ثلاثة أيام من اليوم.",
+      fieldTopic: "الموضوع",
+      fieldQuestion: (lang) => `السؤال (${lang})`,
+      fieldContext: (lang) => `ما القصة (${lang}، اختياري)`,
+      fieldSource: "المصدر (الاسم، اختياري)",
+      fieldSourceUrl: "الرابط (https://…، اختياري)",
+      fieldOptions: "الإجابات: سطر لكل إجابة، مثل «👍 Ja | إي | Yes» – فارغ = سؤال مفتوح",
+      createBtn: "إنشاء",
+      created: "تم الإنشاء – يدخل الدوران.",
+      createFailed: "تعذّر الإنشاء. هل كتبت اللغات الثلاث؟",
+      optionsInvalid: "الإجابات: من 2 إلى 4 أسطر بصيغة «رمز ألماني | عربي | إنجليزي».",
+      urlInvalid: "يجب أن يبدأ الرابط بـ https://",
+      notInstalled: "غير مُعدّ بعد – لم يُطبَّق ملف supabase/sql/daily_five.sql.",
+      loadFailed: "تعذّر التحميل.",
+    },
+    character: {
+      title: "شخصيتك",
+      privateNote: "🔒 هذه الصفحة لك وحدك.",
+      cardTeaser: "ماذا تكشف إجاباتك عنك.",
+      open: "عرض",
+      numbersTitle: "بالأرقام",
+      statAnswers: "إجابات",
+      statDays: "أيام لعب",
+      statStories: "قصص",
+      statAvgLength: "حرفًا لكل إجابة",
+      statReactions: "تفاعلات حصلت عليها",
+      statStreak: "أيام متتالية",
+      majorityTitle: "مع الأغلبية",
+      majorityLabel: (pct) => `${pct}٪ من اختياراتك`,
+      majorityKinds: {
+        team: "روح الفريق – غالبًا تختار مثل الأغلبية.",
+        own: "لك رأيك الخاص – أحيانًا مع الأغلبية وأحيانًا ضدها.",
+        rebel: "تفكير مختلف – كثيرًا ما تختار غير ما يختاره الجميع.",
+      },
+      majorityTooFew: "التصويتات قليلة حتى الآن – العب بعض بطاقات الرأي.",
+      topicsTitle: "مواضيعك",
+      favTypesTitle: "المفضل لديك",
+      loadFailed: "تعذّر التحميل.",
+      notAvailable: "غير متاح بعد.",
+    },
+    twin: {
+      title: "توأمك الذكي",
+      intro: "من إجاباتك نرسم صورة لطريقة تفكيرك – وتوأمًا يجيب عن الأسئلة مثلك. لك وحدك.",
+      activateBtn: "فعّل توأمك الذكي",
+      consentTitle: "قبل أن نبدأ",
+      consentPoints: [
+        "إجاباتك خارج وضع الحفلة تُرسل إلى Anthropic (Claude، الولايات المتحدة) – بدون اسم المستخدم وبدون البريد الإلكتروني. منها نصنع صورتك وإجابات توأمك وتوقعاته.",
+        "نحفظ الصورة والمحادثة والتوقعات لدى EFRED. لا يراها أحد غيرك.",
+        "إجابات السياسة والحرب والسلام والصحة لا تُستخدم – إلا إذا سمحت بذلك أدناه.",
+        "يمكنك الإيقاف في أي وقت، وعندها نحذف الصورة والمحادثة والتوقعات فورًا.",
+        "الذكاء الاصطناعي قد يخطئ. توأمك لعبة – ليس نصيحة وليس شخصًا حقيقيًا.",
+      ],
+      sensitiveToggle: "استخدم أيضًا إجاباتي عن السياسة والحرب والسلام والصحة",
+      privacyLink: "سياسة الخصوصية",
+      agreeBtn: "موافق",
+      cancelBtn: "إلغاء",
+      consentFailed: "لم ينجح ذلك. حاول مرة أخرى بعد قليل.",
+      buildBtn: "أنشئ صورتي",
+      rebuildBtn: "أعد الحساب",
+      building: "توأمك يقرأ إجاباتك … (حوالي 30 ثانية)",
+      needMore: (have, need) => `باقي ${need - have} من الإجابات لصورتك (${have}/${need}).`,
+      portraitTitle: "هكذا تفكر",
+      portraitMeta: (answers, date) => `من ${answers} إجابة · بتاريخ ${date}`,
+      confidence: { low: "رسم أولي", medium: "صورة جيدة", high: "دقيقة جدًا" },
+      traitsTitle: "جوانبك",
+      traits: {
+        head_heart: ["العقل", "القلب"],
+        careful_bold: ["حذر", "جريء"],
+        tradition_new: ["المجرَّب", "الجديد"],
+        me_we: ["أنا", "نحن"],
+        serious_playful: ["جاد", "مرح"],
+        calm_fiery: ["هادئ", "متحمّس"],
+      },
+      valuesTitle: "ما يهمّك",
+      styleTitle: "طريقتك في الإجابة",
+      knowsTitle: "ما يعرفه الذكاء الاصطناعي عنك",
+      knowsHint: "هكذا يصف توأمك نفسه – بالإنجليزية، لأن الذكاء الاصطناعي يقرؤها بشكل أفضل.",
+      accuracy: (hits, guesses) => `أصاب توأمك ${hits} من ${guesses} مرات.`,
+      chatTitle: "اسأل توأمك",
+      chatHint: "يجيب كما كنت ستجيب (على الأرجح).",
+      chatPlaceholder: "اسأل أي شيء …",
+      send: "إرسال",
+      thinking: "يفكر …",
+      suggestions: ["شنو بتسوي في الويكند؟", "شنو رايك في الذكاء الاصطناعي في حياتنا؟", "شنو الشي اللي يعصبك؟"],
+      clearChat: "مسح المحادثة",
+      clearChatConfirm: "حذف المحادثة كاملة مع توأمك؟",
+      you: "أنت",
+      twinName: "التوأم",
+      settingsTitle: "الإعدادات",
+      turnOff: "أوقف التوأم واحذف كل شيء",
+      turnOffConfirmTitle: "هل تريد الإيقاف فعلًا؟",
+      turnOffConfirmMsg: "ستُحذف الصورة والمحادثة والتوقعات فورًا. يمكنك تفعيل التوأم لاحقًا من جديد.",
+      turnOffBtn: "إيقاف",
+      errors: {
+        rate_limited: "يكفي لهذا اليوم – نكمل غدًا.",
+        model_failed: "توأمك غير متاح للحظات. حاول مرة أخرى بعد قليل.",
+        unavailable: "التوأم الذكي غير متاح حاليًا.",
+        not_enough: "الإجابات قليلة حتى الآن.",
+        failed: "لم ينجح ذلك.",
+        offline: "لا يوجد اتصال.",
+      },
+      guessLoading: "🤖 توأمك يتوقع …",
+      guessLine: (label) => `توأمك كان سيختار «${label}».`,
+      guessHit: "✅ أصاب – يعرفك جيدًا.",
+      guessMiss: "❌ أخطأ – لقد فاجأته.",
+      cardTwinOn: "🤖 التوأم الذكي مفعّل",
+      cardTwinNew: "🤖 جديد: توأمك الذكي",
+      paused: "التوأم الذكي متوقف مؤقتًا. تبقى صورتك حتى تحذفها.",
+    },
+    adminTwin: {
+      title: "🤖 التوأم الذكي",
+      hint: "لا تختر «الجميع» إلا بعد أن تذكر سياسة الخصوصية شركة Anthropic للتوأم (docs/legal/AI_CHARACTER_PRIVACY.md). «المشرفون فقط» للتجربة.",
+      modes: { off: "متوقف", admins: "المشرفون فقط", all: "الجميع" },
+      overview: (consents, personas, messages7d) => `${consents} موافقات · ${personas} صور · ${messages7d} أسئلة (7 أيام)`,
+      accuracy: (hits, guesses) => `دقة التوائم: ${hits}/${guesses}`,
+      changed: (mode) => `التوأم الذكي: ${mode}`,
+      failed: "تعذّر التغيير. هل طُبّق ملف ai_character.sql؟",
+      confirmAllTitle: "تشغيله للجميع؟",
+      confirmAllMsg: "فقط إذا كانت سياسة الخصوصية محدّثة – وإلا فابدأ بـ«المشرفون فقط».",
+      confirmBtn: "تشغيل",
+      cancelBtn: "إلغاء",
+    },
     share: {
       shareBtn:     "مشاركة",
       dialogTitle:  "مشاركة الإجابة",
@@ -2877,7 +3668,7 @@ export const translations: Record<Lang, Translations> = {
       linkHint:     "افتح في efred:",
       shareAllBtn:         "مشاركة الكل",
       shareAllDialogTitle: "مشاركة كل الإجابات",
-      shareAllSubhead:     "إجاباتي الثلاث اليوم",
+      shareAllSubhead:     "إجاباتي اليوم",
     },
     // Gulf dialect, per instruction.
     tutorial: {
@@ -2892,7 +3683,7 @@ export const translations: Record<Lang, Translations> = {
         "سؤال ملفك الشخصي",
       ],
       slideBodies: [
-        "كل يوم فيه 3 أسئلة جديدة تنتظرك. بس اقرأ وجاوب — ما تحتاج أكثر من كذا.",
+        "كل يوم فيه أسئلة جديدة تنتظرك. بس اقرأ وجاوب — ما تحتاج أكثر من كذا.",
         "شوف بالفيد وش جاوب الثانيين.",
         "رفيقك يكبر وياك — يتشكّل من تفاعلات الثانيين.",
         "العب مع أصحابك: طاقم، ثنائي، المحتال، مين قالها؟ وأكثر.",
@@ -3137,7 +3928,7 @@ export const translations: Record<Lang, Translations> = {
     impostor: {
       cardTitle:            "🎭 الدخيل",
       cardSubtitle:         "واحد بياخد سؤال مختلف — لاقوه",
-      badgeLabel:           "4–8 لاعبين",
+      badgeLabel:           "3–8 لاعبين",
       entryTitle:           "الدخيل",
       entrySub:             "واحد فيكم هياخد سؤال مختلف شوية",
       pickCategoryTitle:    "اختار الفئة",
@@ -3163,7 +3954,7 @@ export const translations: Record<Lang, Translations> = {
       playersReady:         (n) => `${n} لاعب جاهز`,
       startGame:            "ابدأ اللعبة",
       hostHint:             "الهوست بس هو اللي يقدر يبدأ اللعبة",
-      minPlayersHint:       (current) => `لازم 4 لاعبين على الأقل (دلوقتي ${current})`,
+      minPlayersHint:       (current) => `لازم 3 لاعبين على الأقل (دلوقتي ${current})`,
       leaveLobby:           "اخرج من الأوضة",
       roundLabel:           (n, total) => `جولة ${n} من ${total}`,
       placeholder:          "إجابتك… (حد أقصى 80 حرف)",
@@ -3196,7 +3987,7 @@ export const translations: Record<Lang, Translations> = {
     guessme: {
       cardTitle:                    "🔮 خمّن إجابتي",
       cardSubtitle:                  "عارفني قد إيه؟ خمّن اللي كتبته",
-      badgeLabel:                    "3–8 لاعبين",
+      badgeLabel:                    "2–8 لاعبين",
       entryTitle:                    "خمّن إجابتي",
       entrySub:                      "واحد بيجاوب، والباقي بيخمّنوا هو كتب إيه",
       pickCategoryTitle:             "اختار الفئة",
@@ -3222,7 +4013,7 @@ export const translations: Record<Lang, Translations> = {
       playersReady:                   (n) => `${n} لاعب جاهز`,
       startGame:                      "ابدأ اللعبة",
       hostHint:                       "الهوست بس هو اللي يقدر يبدأ اللعبة",
-      minPlayersHint:                 (current) => `لازم 3 لاعبين على الأقل (دلوقتي ${current})`,
+      minPlayersHint:                 (current) => `لازم لاعبين اتنين على الأقل (دلوقتي ${current})`,
       leaveLobby:                     "اخرج من الأوضة",
       roundLabel:                     (n, total) => `جولة ${n} من ${total}`,
       placeholder:                    "إجابتك… (حد أقصى 80 حرف)",
@@ -3348,15 +4139,15 @@ export const translations: Record<Lang, Translations> = {
       pickerSelectBtn:             "اختيار",
       pickerSettingFailedMsg:      "تعذر تعيين السؤال.",
       confirmDailyBtn:             "تأكيد أسئلة اليوم",
-      confirmDailyHint:            "اختر الأسئلة الثلاثة كلها قبل التأكيد.",
+      confirmDailyHint:            "اختر سؤالاً لكل مكان قبل التأكيد.",
       confirmDailySuccessMsg:      "أسئلة اليوم أصبحت مباشرة الآن!",
       confirmDailyFailedMsg:       "فشل التأكيد.",
       confirmedForDate:            (date) => `✅ مؤكدة لليوم (${date})`,
       notConfirmedYet:             "لم يتم التأكيد لليوم بعد.",
       resetDailyBtn:               "🔄 بدء جولة جديدة",
-      resetDailyDisabledHint:      "يتوفر فقط بعد تأكيد أسئلة اليوم الثلاثة.",
+      resetDailyDisabledHint:      "يتوفر فقط بعد تأكيد أسئلة اليوم.",
       resetDailyConfirmTitle:      "بدء جولة جديدة؟",
-      resetDailyConfirmMsg:        "سيتم حذف إجاباتك على أسئلة اليوم الثلاثة (محليًا ومن قاعدة البيانات) حتى تتمكن من الإجابة عليها مجددًا للاختبار. الإجابات الأخرى لن تتأثر.",
+      resetDailyConfirmMsg:        "سيتم حذف إجاباتك على أسئلة اليوم (محليًا ومن قاعدة البيانات) حتى تتمكن من الإجابة عليها مجددًا للاختبار. الإجابات الأخرى لن تتأثر.",
       resetDailySuccessMsg:        "تم بدء جولة جديدة — يمكن الإجابة على أسئلة اليوم مجددًا.",
       resetDailyFailedMsg:         "تعذر بدء جولة جديدة.",
       searchUserPlaceholder:       "ابحث عن اسم مستخدم…",
@@ -3537,7 +4328,7 @@ export const translations: Record<Lang, Translations> = {
 
   EN: {
     common: {
-      styles: { funny: "Funny", honest: "Honest", brave: "Brave", empathy: "Empathy" },
+      styles: { funny: "Funny", honest: "Honest", brave: "Brave", empathy: "Empathy", cheeky: "Cheeky" },
       ownTag:      "You",
       yourPick:    "Your pick",
       voteHint:    "❤ pick",
@@ -3561,7 +4352,7 @@ export const translations: Record<Lang, Translations> = {
       feed:      "Feed",
       party:     "Party",
       community: "Community",
-      profil:    "Profile",
+      profil:    "Me",
       admin:     "Admin",
     },
     community: {
@@ -3623,7 +4414,19 @@ export const translations: Record<Lang, Translations> = {
       question:      "What if you achieved your life goal today?",
       dailyProgress: (current, total) => `Question ${current} of ${total}`,
       nextQuestionBtn: "Next Question",
-      discoverFeedCta: "Discover the community feed",
+      deckLabel: (n, total) => `Card ${n} of ${total}`,
+      playCardBtn: "Play your card",
+      discardCardBtn: "Discard card ⏭️",
+      peekCardsBtn: "Others' cards",
+      nextCardBtn: "Draw the next card 🃏",
+      othersCardsTitle: "Everyone else's cards",
+      trumpLabel: "Trump · most reactions",
+      trumpStamp: "👑 Trump",
+      playedStamp: "Played ✓",
+      emptyTable: "No other card on the table yet – you're early.",
+      worldPulseShort: (count) => `🌍 ${count} played today`,
+      dayDoneTitle: "All cards played",
+      discoverFeedCta: "On to the world's table",
       placeholder:   "Your answer… (max 150 characters)",
       worldMood:     "World mood today",
       allAnswers:    "All answers",
@@ -3633,7 +4436,7 @@ export const translations: Record<Lang, Translations> = {
       liveBadge:       "🌍 TODAY",
       worldPulseTeaser: (count) => `${count} people have already answered today`,
       dailyNotConfiguredMsg: "Today's questions are coming soon…",
-      dailyDoneMsg: "That's it for today! 🌍 Come back tomorrow for 3 new questions.",
+      dailyDoneMsg: (cards) => `Come back tomorrow – ${cards} new cards will be waiting on the table.`,
       skipQuestionBtn: "Skip ⏭️",
       skippedToast: "Skipped",
       skipUsedHint: "Already skipped today",
@@ -3900,6 +4703,8 @@ export const translations: Record<Lang, Translations> = {
       invalidLinkMsg:            "This link is invalid or expired. Request a new one.",
     },
     feed: {
+      tableTitle:  "🌍 The world's table",
+      backToToday: "Back to Today",
       forYouTab:   "For You",
       followingTab:"Following",
       emptyForYouTitle: "Nothing here yet",
@@ -3913,7 +4718,7 @@ export const translations: Record<Lang, Translations> = {
       errorTitle:     "Couldn't load feed",
       errorMsg:       "Something went wrong. Please try again.",
       retryCta:       "Retry",
-      dailyQuestionCta: "You have an unanswered Daily Question",
+      dailyQuestionCta: "You still have a card in your hand",
     },
     companion: {
       eggHint:     "Still forming — reactions shape it",
@@ -3934,6 +4739,15 @@ export const translations: Record<Lang, Translations> = {
       evolvedNewCompanion:  (name) => `Your companion has changed: now ${name}!`,
       stillFormingTitle: "Still forming",
       stillFormingToast: "Answer's out! Your companion is still forming — how people react to you shapes it.",
+      voice: {
+        anka:    { greet: "Be bold – say what you really think! 🔥", urgent: "Now or never! 🔥" },
+        dschinn: { greet: "Hehe, make it funny – I'm counting on you! ⚡", urgent: "Quick, quick – time's going up in smoke! ⚡" },
+        saqr:    { greet: "Honesty first. What do you really think? ❄️", urgent: "Clear head – write it now! ❄️" },
+        layla:   { greet: "I'm listening. How does this make you feel? 🦋", urgent: "Deep breath – you've got this! 🦋" },
+        fanak:   { greet: "Go on… say it a little cheekier. 😈", urgent: "Tick tock… I've got a wicked idea! 😈" },
+        egg:     { greet: "Psst … I'm still in my shell. What's your take? 🥚", urgent: "Hurry, I want to know! 🥚" },
+      },
+      newBadge: "New",
     },
     socialPayoff: {
       liveTitle:        "Your answer is live 🌍",
@@ -3948,6 +4762,249 @@ export const translations: Record<Lang, Translations> = {
       dailyCta:     "Go to today's question",
       connectTitle: "Stay connected",
     },
+    partyFlow: {
+      waitingTitle:       "Still waiting for",
+      allDone:            "Everyone's done ✓ — moving on",
+      awayLabel:          "away",
+      doneCount:          (done, total) => `${done}/${total} done`,
+      hostMoveOnBtn:      "Don't wait — move on",
+      relaxedBadge:       "😌 Relaxed · no timer",
+      timerOff:           "😌 No time pressure",
+      timerOn:            (s) => `⏱ Timed · ${s}s`,
+      timerHostHint:      "Tap to switch",
+      timerInfo:          (s) => (s ? `⏱ ${s} seconds per answer` : "😌 No time pressure — everyone at their own pace"),
+      timerUnavailable:   "Timed rounds arrive with the next server update. You're playing relaxed.",
+      timeUpMoveOn:       "Time's up — moving on",
+      retryBtn:           "Try again",
+      hostGoneTitle:      "The host is gone",
+      hostGoneMsg:        (name) => `${name} hasn't been here for a while. Take over so the game can go on.`,
+      claimHostBtn:       "👑 Take over as host",
+      claimHostDone:      "You're running the game now 👑",
+      claimHostTooEarly:  "The host is still here after all.",
+      claimHostFailed:    "That didn't work — try again in a moment.",
+      resumeTitle:        "🃏 Back to the game",
+      resumeSub:          (mode, code) => `${mode} · Code ${code}`,
+      resumeBtn:          "Keep playing",
+      resumeDismiss:      "No thanks",
+      resumeGone:         "That game is already over.",
+      errors: {
+        rateLimited:      "Busy night! Too many rooms in a short time — wait a moment and try again.",
+        accountRequired:  "This mode needs an account — sign in and you're good to go.",
+        notFound:         "That room doesn't exist (anymore). Check the code or ask for a new one.",
+        full:             "That room is already full.",
+        modeMismatch:     "That code belongs to a different game.",
+        alreadyStarted:   "The game is already running.",
+        minPlayers:       (n) => (n ? `You need at least ${n} players.` : "You need more players."),
+        network:          "No connection — check your internet and try again.",
+      },
+      hub: {
+        title:            "Pick your game",
+        howMany:          "How many are you?",
+        countAll:         "All",
+        countMany:        "Lots",
+        fitsBadge:        "fits",
+        notYet:           (min) => `from ${min}`,
+        relaxedNote:      "Every game is relaxed — no time pressure. Turn the timer on in the lobby if you like.",
+        modes: {
+          crew:      { title: "Crew",                pitch: "Everyone answers, you crown the best one.",         players: "2–8" },
+          whosaidit: { title: "Who Said It?",        pitch: "Anonymous answers — guess who wrote what.",          players: "3–8" },
+          impostor:  { title: "The Impostor",        pitch: "One of you got a different question. Find them!",   players: "3–8" },
+          guessme:   { title: "Guess My Answer",     pitch: "One answers, everyone else guesses what.",           players: "2–8" },
+          couple:    { title: "Just the Two of Us",  pitch: "How well do you really know each other?",            players: "2" },
+          big:       { title: "Big Party",           pitch: "For big crowds — up to 100 people.",                 players: "up to 100" },
+        },
+      },
+    },
+    today5: {
+      laneWorld: "World today",
+      laneSport: "Sport & Stars",
+      laneAi: "AI & Future",
+      opinion: "Your take",
+      story: "Your story",
+      topics: {
+        world: "World affairs", politics: "Politics", war_peace: "War & peace", economy: "Economy",
+        climate: "Climate", society: "Society", health: "Health", sport: "Sport", stars: "Stars",
+        culture: "Culture", internet: "Internet", ai: "AI", tech: "Tech", future: "Future", story: "Story",
+      },
+      currentBadge: "In the news",
+      contextToggle: "ⓘ What's this about?",
+      contextHide: "Show less",
+      sourceLabel: (name) => `Source: ${name} ↗`,
+      pickSideHint: "Pick your side first – then tell us why.",
+      pickSideDone: "And why? Write it on the card.",
+      choiceChipA11y: (label) => `Choose answer: ${label}`,
+      whyPlaceholder: "Why? Your honest take…",
+      storyPlaceholder: (max) => `Tell us… (up to ${max} characters)`,
+      splitTitle: "How the world sees it",
+      splitVotes: (n) => (n === 1 ? "1 vote" : `${n} votes`),
+      splitYou: "you",
+      splitEmpty: "You're one of the first votes – check back later.",
+      otherSideTitle: "The other side",
+      otherSideHint: "Sees it differently. Reply with respect – ask, don't fight.",
+    },
+    adminFive: {
+      slotName: (slot) => ["", "🌍 World today", "⚽ Sport & Stars", "🤖 AI & Future", "🔥 Your take", "📖 Your story"][slot] ?? `Question ${slot}`,
+      modeTitle: "Cards per day",
+      modeHint: "Only switch to 5 once every test device has the app update – older builds would show \"Today's questions are coming soon\".",
+      modeThree: "3 cards",
+      modeFive: "5 cards",
+      modeConfirmTitle: (n) => `Switch to ${n} cards?`,
+      modeConfirmMsgFive: "Today's questions stay and move to slots 3–5. World today and Sport & Stars are filled right away.",
+      modeConfirmMsgThree: "World today and Sport & Stars disappear for today; the other three questions stay.",
+      modeChanged: (n) => `From now on ${n} cards a day.`,
+      modeFailed: "Switching failed. Has daily_five.sql been run?",
+      draftsTitle: "🌍 AI suggestions from the news",
+      draftsIntro: "Every evening the AI drafts questions for tomorrow from real headlines. Only what you approve goes into the Today rotation.",
+      draftsCount: (n) => `${n} open`,
+      draftsEmpty: "No open suggestions.",
+      fetchBtn: "🪄 Get suggestions",
+      fetching: "The AI is reading the headlines… (about a minute)",
+      fetchResult: (n) => (n === 1 ? "1 new suggestion." : `${n} new suggestions.`),
+      fetchCooldown: "Just fetched – try again in a few minutes.",
+      fetchNoHeadlines: "No fresh headlines right now.",
+      fetchNoKey: "The AI key is missing (function secret CLAUDE_API_KEY).",
+      fetchFailed: "Couldn't get suggestions.",
+      fetchDailyCap: "Daily limit reached – there are enough suggestions for today.",
+      fetchForceBtn: "Fetch anyway",
+      approveBtn: "✅ Approve",
+      rejectBtn: "✕ Reject",
+      editBtn: "✏️ Edit",
+      saveApproveBtn: "Save & approve",
+      cancelBtn: "Cancel",
+      approved: (date) => `Approved – in the rotation from ${date}.`,
+      rejected: "Rejected.",
+      reviewFailed: "That didn't work.",
+      sensitivity: { low: "Low risk", medium: "Medium", high: "Sensitive – read carefully" },
+      window: (from, until) => `Window: ${from} – ${until}`,
+      headline: "Headline",
+      context: "What it's about",
+      options: "Answers",
+      noOptions: "Open question (no answers)",
+      why: "Why today",
+      startToday: "Allow from today",
+      createTitle: "✍️ Your own current question",
+      createHint: "For news you've seen yourself. Valid for three days from today.",
+      fieldTopic: "Topic",
+      fieldQuestion: (lang) => `Question (${lang})`,
+      fieldContext: (lang) => `What it's about (${lang}, optional)`,
+      fieldSource: "Source (name, optional)",
+      fieldSourceUrl: "Link (https://…, optional)",
+      fieldOptions: "Answers: one per line, e.g. \"👍 Ja | إي | Yes\" – empty = open question",
+      createBtn: "Create",
+      created: "Created – it's in the rotation.",
+      createFailed: "Couldn't create it. All three languages filled in?",
+      optionsInvalid: "Answers: 2–4 lines like \"emoji German | Arabic | English\".",
+      urlInvalid: "The link has to start with https://",
+      notInstalled: "Not set up yet – supabase/sql/daily_five.sql hasn't been run.",
+      loadFailed: "Couldn't load.",
+    },
+    character: {
+      title: "Your character",
+      privateNote: "🔒 Only you can see this page.",
+      cardTeaser: "What your answers say about you.",
+      open: "Open",
+      numbersTitle: "In numbers",
+      statAnswers: "answers",
+      statDays: "days played",
+      statStories: "stories",
+      statAvgLength: "characters per answer",
+      statReactions: "reactions received",
+      statStreak: "day streak",
+      majorityTitle: "With the majority",
+      majorityLabel: (pct) => `${pct}% of your picks`,
+      majorityKinds: {
+        team: "Team player – you often pick what most people pick.",
+        own: "Your own mind – sometimes with the majority, sometimes not.",
+        rebel: "Free thinker – you often pick differently from everyone.",
+      },
+      majorityTooFew: "Not enough votes yet – play a few opinion cards.",
+      topicsTitle: "Your topics",
+      favTypesTitle: "Favourites",
+      loadFailed: "Couldn't load.",
+      notAvailable: "Not available yet.",
+    },
+    twin: {
+      title: "Your AI twin",
+      intro: "Your answers become a portrait of how you think – and a twin that answers questions the way you would. Just for you.",
+      activateBtn: "Activate AI twin",
+      consentTitle: "Before we start",
+      consentPoints: [
+        "Your answers outside Party go to Anthropic (Claude, USA) – without your username and without your email. They become your portrait, your twin's answers and its guesses.",
+        "We store the portrait, chat and guesses at EFRED. Only you can see them.",
+        "Answers about politics, war & peace and health stay out – unless you allow it below.",
+        "You can switch it off any time. Then we delete the portrait, chat and guesses right away.",
+        "The AI can be wrong. Your twin is a game – not advice and not a real person.",
+      ],
+      sensitiveToggle: "Also use my answers about politics, war & peace and health",
+      privacyLink: "Privacy policy",
+      agreeBtn: "I agree",
+      cancelBtn: "Cancel",
+      consentFailed: "That didn't work. Try again in a moment.",
+      buildBtn: "Create my portrait",
+      rebuildBtn: "Update",
+      building: "Your twin is reading your answers … (about 30 seconds)",
+      needMore: (have, need) => `${need - have} more ${need - have === 1 ? "answer" : "answers"} until your portrait (${have}/${need}).`,
+      portraitTitle: "How you tick",
+      portraitMeta: (answers, date) => `from ${answers} answers · as of ${date}`,
+      confidence: { low: "First sketch", medium: "Good picture", high: "Quite accurate" },
+      traitsTitle: "Your sides",
+      traits: {
+        head_heart: ["Head", "Heart"],
+        careful_bold: ["Careful", "Bold"],
+        tradition_new: ["Proven", "New"],
+        me_we: ["Me", "Us"],
+        serious_playful: ["Serious", "Playful"],
+        calm_fiery: ["Calm", "Fiery"],
+      },
+      valuesTitle: "What matters to you",
+      styleTitle: "How you answer",
+      knowsTitle: "What the AI knows about you",
+      knowsHint: "This is how your twin describes itself – in English, which the AI reads best.",
+      accuracy: (hits, guesses) => `Your twin was right ${hits} out of ${guesses} times.`,
+      chatTitle: "Ask your twin",
+      chatHint: "It answers the way you (probably) would.",
+      chatPlaceholder: "Ask something …",
+      send: "Send",
+      thinking: "thinking …",
+      suggestions: ["What would you do this weekend?", "What do you think about AI in everyday life?", "What annoys you?"],
+      clearChat: "Clear chat",
+      clearChatConfirm: "Delete the whole chat with your twin?",
+      you: "You",
+      twinName: "Twin",
+      settingsTitle: "Settings",
+      turnOff: "Turn off AI twin & delete everything",
+      turnOffConfirmTitle: "Really turn it off?",
+      turnOffConfirmMsg: "The portrait, chat and guesses are deleted right away. You can activate the twin again later.",
+      turnOffBtn: "Turn off",
+      errors: {
+        rate_limited: "That's enough for today – more tomorrow.",
+        model_failed: "Your twin can't think right now. Try again in a moment.",
+        unavailable: "The AI twin isn't available right now.",
+        not_enough: "Not enough answers yet.",
+        failed: "That didn't work.",
+        offline: "No connection.",
+      },
+      guessLoading: "🤖 Your twin is guessing …",
+      guessLine: (label) => `Your twin would have picked "${label}".`,
+      guessHit: "✅ Spot on – it knows you.",
+      guessMiss: "❌ Missed – you surprised it.",
+      cardTwinOn: "🤖 AI twin active",
+      cardTwinNew: "🤖 New: your AI twin",
+      paused: "The AI twin is paused right now. Your portrait stays until you delete it.",
+    },
+    adminTwin: {
+      title: "🤖 AI twin",
+      hint: "Only switch to \"Everyone\" once the privacy policy names Anthropic for the twin (docs/legal/AI_CHARACTER_PRIVACY.md). \"Admins only\" for testing.",
+      modes: { off: "Off", admins: "Admins only", all: "Everyone" },
+      overview: (consents, personas, messages7d) => `${consents} consents · ${personas} portraits · ${messages7d} questions (7 days)`,
+      accuracy: (hits, guesses) => `Twins' hit rate: ${hits}/${guesses}`,
+      changed: (mode) => `AI twin: ${mode}`,
+      failed: "Couldn't switch. Has ai_character.sql been run?",
+      confirmAllTitle: "Turn on for everyone?",
+      confirmAllMsg: "Only if the privacy policy is already updated – otherwise start with \"Admins only\".",
+      confirmBtn: "Turn on",
+      cancelBtn: "Cancel",
+    },
     share: {
       shareBtn:     "Share",
       dialogTitle:  "Share answer",
@@ -3959,7 +5016,7 @@ export const translations: Record<Lang, Translations> = {
       linkHint:     "Open in efred:",
       shareAllBtn:         "Share all",
       shareAllDialogTitle: "Share all answers",
-      shareAllSubhead:     "My 3 answers today",
+      shareAllSubhead:     "My answers today",
     },
     tutorial: {
       skipBtn: "Skip",
@@ -3973,7 +5030,7 @@ export const translations: Record<Lang, Translations> = {
         "Your Profile Question",
       ],
       slideBodies: [
-        "Every day brings 3 new questions. Just read and answer — that's it.",
+        "Every day brings new questions. Just read and answer — that's it.",
         "See what other people answered, in your Feed.",
         "Your companion grows with you — shaped by the reactions of others.",
         "Play with friends: Crew, Couples, The Impostor, Who Said It? and more.",
@@ -4214,7 +5271,7 @@ export const translations: Record<Lang, Translations> = {
     impostor: {
       cardTitle:            "🎭 The Impostor",
       cardSubtitle:         "One player gets a different question — find them",
-      badgeLabel:           "4–8 players",
+      badgeLabel:           "3–8 players",
       entryTitle:           "The Impostor",
       entrySub:             "One of you will get a slightly different question",
       pickCategoryTitle:    "Pick a category",
@@ -4240,7 +5297,7 @@ export const translations: Record<Lang, Translations> = {
       playersReady:         (n) => `${n} players ready`,
       startGame:            "Start game",
       hostHint:             "Only the host can start the game",
-      minPlayersHint:       (current) => `Need at least 4 players (currently ${current})`,
+      minPlayersHint:       (current) => `Need at least 3 players (currently ${current})`,
       leaveLobby:           "Leave lobby",
       roundLabel:           (n, total) => `Round ${n} of ${total}`,
       placeholder:          "Your answer… (max. 80 characters)",
@@ -4273,7 +5330,7 @@ export const translations: Record<Lang, Translations> = {
     guessme: {
       cardTitle:                    "🔮 Guess My Answer",
       cardSubtitle:                  "How well do you know me? Guess what I wrote",
-      badgeLabel:                    "3–8 players",
+      badgeLabel:                    "2–8 players",
       entryTitle:                    "Guess My Answer",
       entrySub:                      "One player answers, everyone else guesses what",
       pickCategoryTitle:             "Pick a category",
@@ -4299,7 +5356,7 @@ export const translations: Record<Lang, Translations> = {
       playersReady:                   (n) => `${n} players ready`,
       startGame:                      "Start game",
       hostHint:                       "Only the host can start the game",
-      minPlayersHint:                 (current) => `Need at least 3 players (currently ${current})`,
+      minPlayersHint:                 (current) => `Need at least 2 players (currently ${current})`,
       leaveLobby:                     "Leave lobby",
       roundLabel:                     (n, total) => `Round ${n} of ${total}`,
       placeholder:                    "Your answer… (max. 80 characters)",
@@ -4425,15 +5482,15 @@ export const translations: Record<Lang, Translations> = {
       pickerSettingFailedMsg:      "Failed to set the question.",
       noCandidateQuestions:        "No eligible questions found.",
       confirmDailyBtn:             "Confirm today's questions",
-      confirmDailyHint:            "Pick all 3 questions to confirm.",
+      confirmDailyHint:            "Pick a question for every slot to confirm.",
       confirmDailySuccessMsg:      "Today's questions are live!",
       confirmDailyFailedMsg:       "Confirm failed.",
       confirmedForDate:            (date) => `✅ Confirmed for today (${date})`,
       notConfirmedYet:             "Not confirmed for today yet.",
       resetDailyBtn:               "🔄 Start new round",
-      resetDailyDisabledHint:      "Only available once today's 3 daily questions are confirmed.",
+      resetDailyDisabledHint:      "Only available once today's daily questions are confirmed.",
       resetDailyConfirmTitle:      "Start a new round?",
-      resetDailyConfirmMsg:        "Your answers to today's 3 daily questions will be deleted (locally and in the database) so you can answer them again for testing. Other answers stay untouched.",
+      resetDailyConfirmMsg:        "Your answers to today's daily questions will be deleted (locally and in the database) so you can answer them again for testing. Other answers stay untouched.",
       resetDailySuccessMsg:        "New round started — today's daily questions are answerable again.",
       resetDailyFailedMsg:         "Couldn't start a new round.",
       searchUserPlaceholder:       "Search username…",

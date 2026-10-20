@@ -30,17 +30,20 @@
 // must never share a style object). Auto-dismisses (tap also dismisses
 // early) — never a blocking modal, per spec ("kein langer blockierender
 // Modal-Flow").
-import React, { useEffect, useRef } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { View, Text, StyleSheet, Animated, TouchableOpacity } from "react-native";
-import { Colors, Spacing, Typography, type StyleKey } from "../constants/design";
-import { companionForStyle, type CompanionStage } from "../lib/companions";
+import * as Haptics from "expo-haptics";
+import { Colors, Spacing, Typography, type CompanionStyleKey } from "../constants/design";
+import { companionForStyleSafe, type CompanionStage } from "../lib/companions";
 import { COMPANION_IMAGES } from "./Companion";
+import { SignatureBurst } from "./CompanionFX";
+import { safeNotification } from "../lib/haptics";
 import { translations, type Lang } from "../lib/i18n";
 
 interface CompanionEvolutionOverlayProps {
   visible: boolean;
-  previousStyle: StyleKey;
-  newStyle: StyleKey;
+  previousStyle: CompanionStyleKey;
+  newStyle: CompanionStyleKey;
   previousStage: number;
   newStage: number;
   lang: Lang;
@@ -64,6 +67,9 @@ export function CompanionEvolutionOverlay({
   const flashOpacity = useRef(new Animated.Value(0)).current;
 
   const dismissTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // "Lebendige Begleiter" — the new companion arrives in its own element
+  // (fire / lightning / butterflies / ice), fired at the flash.
+  const [burstKey, setBurstKey] = useState(0);
 
   const handleDismiss = () => {
     if (dismissTimerRef.current) clearTimeout(dismissTimerRef.current);
@@ -72,6 +78,13 @@ export function CompanionEvolutionOverlay({
 
   useEffect(() => {
     if (!visible) return;
+    // A style this build can't map (a newer companion than it knows) is
+    // acknowledged right away instead of rendering nothing and leaving the
+    // event pending — Profile re-fetches it on every focus otherwise.
+    if (!companionForStyleSafe(previousStyle) || !companionForStyleSafe(newStyle)) {
+      onDone();
+      return;
+    }
 
     fadeAnim.setValue(0);
     oldOpacity.setValue(1);
@@ -91,15 +104,24 @@ export function CompanionEvolutionOverlay({
       ]),
     ]).start();
 
+    const burstTimer = setTimeout(() => {
+      setBurstKey((k) => k + 1);
+      safeNotification(Haptics.NotificationFeedbackType.Success);
+    }, HOLD_BEFORE_FLASH_MS + 120);
+
     dismissTimerRef.current = setTimeout(handleDismiss, AUTO_DISMISS_MS);
-    return () => { if (dismissTimerRef.current) clearTimeout(dismissTimerRef.current); };
+    return () => {
+      clearTimeout(burstTimer);
+      if (dismissTimerRef.current) clearTimeout(dismissTimerRef.current);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [visible, previousStyle, newStyle, previousStage, newStage]);
 
-  if (!visible) return null;
-
-  const oldDef = companionForStyle(previousStyle);
-  const newDef = companionForStyle(newStyle);
+  const oldDef = companionForStyleSafe(previousStyle);
+  const newDef = companionForStyleSafe(newStyle);
+  // A style this build can't map (a newer companion than this client knows)
+  // must not crash Profile — the overlay simply doesn't show.
+  if (!visible || !oldDef || !newDef) return null;
   const oldStageClamped = Math.min(Math.max(previousStage, 1), 5) as CompanionStage;
   const newStageClamped = Math.min(Math.max(newStage, 1), 5) as CompanionStage;
   const newName = newDef.stageNames[langKey][newStageClamped - 1];
@@ -109,6 +131,9 @@ export function CompanionEvolutionOverlay({
       <TouchableOpacity style={StyleSheet.absoluteFill} activeOpacity={1} onPress={handleDismiss} />
       <View style={styles.card} pointerEvents="none">
         <View style={styles.transformStage}>
+          <View style={styles.burstWrap} pointerEvents="none">
+            <SignatureBurst type={newDef.id} size={BURST_SIZE} playKey={burstKey} big />
+          </View>
           <Animated.Image
             source={COMPANION_IMAGES[oldDef.id][oldStageClamped - 1]}
             style={[styles.transformImg, { opacity: oldOpacity }]}
@@ -127,6 +152,8 @@ export function CompanionEvolutionOverlay({
   );
 }
 
+const BURST_SIZE = 340;
+
 const styles = StyleSheet.create({
   overlay: {
     ...StyleSheet.absoluteFillObject,
@@ -143,6 +170,7 @@ const styles = StyleSheet.create({
   },
   transformStage: { width: 140, height: 140, alignItems: "center", justifyContent: "center" },
   transformImg: { position: "absolute", width: 140, height: 140 },
+  burstWrap: { position: "absolute", width: BURST_SIZE, height: BURST_SIZE, left: (140 - BURST_SIZE) / 2, top: (140 - BURST_SIZE) / 2 },
   flash: {
     position: "absolute", width: 180, height: 180, borderRadius: 90,
     backgroundColor: Colors.gold,

@@ -459,7 +459,23 @@ export default function FeedScreen() {
   const renderHeader = () => (
     <View style={styles.header}>
       <View style={[styles.headerTop, flexRow(isRtl)]}>
-        <Text style={[styles.title, isRtl && styles.rtl]} numberOfLines={1}>{t.tabs.feed}</Text>
+        {/* Kartentisch pass — Feed left the tab bar and is reached from
+            Heute once the day's cards are played, so it needs its own way
+            back. Tabs keep their default "back goes to the first tab"
+            behaviour, which is Heute — where this screen is opened from. */}
+        <View style={[styles.titleWrap, flexRow(isRtl)]}>
+          <TouchableOpacity
+            style={styles.iconBtn}
+            onPress={() => (router.canGoBack() ? router.back() : router.navigate("/(tabs)"))}
+            activeOpacity={0.7}
+            hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
+            accessibilityRole="button"
+            accessibilityLabel={t.feed.backToToday}
+          >
+            <Text style={styles.backChevron}>{isRtl ? "›" : "‹"}</Text>
+          </TouchableOpacity>
+          <Text style={[styles.title, isRtl && styles.rtl]} numberOfLines={1}>{t.feed.tableTitle}</Text>
+        </View>
         <View style={[styles.headerBtns, flexRow(isRtl)]}>
           {/* Global notification entry point (UX revision, 2026-09-23) —
               same shared component every other main tab's header uses now,
@@ -763,7 +779,9 @@ const styles = StyleSheet.create({
   // control, at most one small link row. No hero heading.
   header: { marginBottom: Spacing.md },
   headerTop: { alignItems: "center", justifyContent: "space-between", marginBottom: Spacing.md },
-  title:  { fontSize: 19, fontWeight: "800", color: Colors.text, letterSpacing: -0.3 },
+  titleWrap: { flex: 1, alignItems: "center", gap: Spacing.sm },
+  title:  { flexShrink: 1, fontSize: 19, fontWeight: "800", color: Colors.text, letterSpacing: -0.3 },
+  backChevron: { fontSize: 22, lineHeight: 24, fontWeight: "700", color: Colors.text, marginTop: -2 },
   headerBtns: { alignItems: "center", gap: Spacing.sm },
   iconBtn:    { width: 34, height: 34, borderRadius: 17, backgroundColor: Colors.surface, borderWidth: 1, borderColor: Colors.border, justifyContent: "center", alignItems: "center" },
   iconBtnTxt: { fontSize: 15 },

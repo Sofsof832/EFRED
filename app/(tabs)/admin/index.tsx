@@ -15,17 +15,19 @@ import {
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { LinearGradient } from "expo-linear-gradient";
-import { Colors, CoupleColors, Spacing, Typography, BorderRadius, type StyleKey } from "../../../constants/design";
+import { Colors, CoupleColors, Spacing, Typography, BorderRadius, TextOnGold, type StyleKey } from "../../../constants/design";
 import { useLangStore, useAuthStore, useProgressStore, type User } from "../../../store";
 import { translations } from "../../../lib/i18n";
 import { flexRow } from "../../../lib/rtl";
-import { social, admin, auth, submissions as submissionsApi, type PendingSubmission, type PendingReport, type AdminStats, type RecentSignup, type PushRegistrationLogRow } from "../../../lib/supabase";
+import { social, admin, auth, appConfig, submissions as submissionsApi, type PendingSubmission, type PendingReport, type AdminStats, type RecentSignup, type PushRegistrationLogRow } from "../../../lib/supabase";
 import { Avatar } from "../../../components/Avatar";
 import { Companion, CompanionEgg } from "../../../components/Companion";
 import { companionForStyle, stageForStyleCount } from "../../../lib/companions";
 import { ARENAS } from "../../../lib/arenas";
 import { showAlert, confirmAlert } from "../../../lib/alert";
 import { AdminSuspensionsPanel } from "../../../components/AdminSuspensionsPanel";
+import { AdminWorldDrafts } from "../../../components/AdminWorldDrafts";
+import { AdminTwinPanel } from "../../../components/AdminTwinPanel";
 import { SectionHeaderLine } from "../../../components/SectionHeaderLine";
 
 type Section = "stats" | "questions" | "users" | "self" | "reports";
@@ -63,6 +65,10 @@ interface DailyQuestion extends EditableQuestion {
   // supabase/sql/daily_fallback.sql). Null never happens for a row with a
   // daily_slot, but the DB column itself is nullable.
   source: "admin" | "auto" | null;
+  // supabase/sql/daily_five.sql: the card's lane topic, and the last day
+  // of a current ("Aktuell") question. Absent on an older database.
+  topic?: string | null;
+  valid_until?: string | null;
 }
 
 // Same UTC-based "YYYY-MM-DD" convention as questions.getDaily()
@@ -101,8 +107,11 @@ function pushOutcomeMeta(outcome: string, ta: typeof translations.DE.admin): { l
   }
 }
 
-const DAILY_SLOTS = [1, 2, 3] as const;
-type DailySlot = (typeof DAILY_SLOTS)[number];
+// 3 cards a day, or 5 once the admin flips the switch below the slots
+// (admin_set_daily_slot_count, supabase/sql/daily_five.sql).
+type DailySlot = 1 | 2 | 3 | 4 | 5;
+const slotsFor = (count: 3 | 5): DailySlot[] => (count === 5 ? [1, 2, 3, 4, 5] : [1, 2, 3]);
+const emptySlots = (count: number): (DailyQuestion | null)[] => Array.from({ length: count }, () => null);
 
 type QuestionTier = "junior" | "standard" | "adult";
 const QUESTION_TIERS: QuestionTier[] = ["junior", "standard", "adult"];
@@ -253,17 +262,20 @@ export default function AdminScreen() {
     setRefreshingOverview(false);
   };
 
-  // ── Tagesfragen (3 daily slots) ──────────────────────────────
+  // ── Tagesfragen (3 or 5 daily slots) ─────────────────────────
   // Indexed by slot - 1 (slot 1 -> index 0, etc.); null means the admin
-  // hasn't picked a question for that slot yet.
-  const [dailySlots, setDailySlots] = useState<(DailyQuestion | null)[]>([null, null, null]);
+  // hasn't picked a question for that slot yet. dailySlotCount is the
+  // server switch (get_app_config) — 3 on a database without daily_five.sql.
+  const [dailySlotCount, setDailySlotCount] = useState<3 | 5>(3);
+  const [dailySlots, setDailySlots] = useState<(DailyQuestion | null)[]>(() => emptySlots(3));
+  const [switchingSlotCount, setSwitchingSlotCount] = useState(false);
   const [dailyLoading, setDailyLoading] = useState(true);
-  // Which slot (1/2/3) currently has a "Neue Frage wählen" fetch in
+  // Which slot (1-5) currently has a "Neue Frage wählen" fetch in
   // flight — null when none does.
   const [pickingSlot, setPickingSlot] = useState<DailySlot | null>(null);
   const [confirmingDaily, setConfirmingDaily] = useState(false);
   const allDailySlotsPicked = dailySlots.every((q) => q !== null);
-  // All 3 currently-picked questions share today's daily_date — the exact
+  // All currently-picked questions share today's daily_date — the exact
   // condition questions.getDaily() (lib/supabase.ts) requires to actually
   // serve them on Home/Heute. Re-picking any one slot after confirming
   // clears that slot's daily_date (see admin_set_daily_slot in
@@ -273,15 +285,18 @@ export default function AdminScreen() {
 
   const loadDailyQuestions = async () => {
     setDailyLoading(true);
+    // Never throws — falls back to 3 cards.
+    const { daily_slot_count: count } = await appConfig.get();
+    setDailySlotCount(count);
     try {
       const rows = await admin.getDailyQuestions();
-      const bySlot: (DailyQuestion | null)[] = [null, null, null];
+      const bySlot = emptySlots(count);
       (rows ?? []).forEach((r: any) => {
-        if (r.daily_slot >= 1 && r.daily_slot <= 3) bySlot[r.daily_slot - 1] = r as DailyQuestion;
+        if (r.daily_slot >= 1 && r.daily_slot <= count) bySlot[r.daily_slot - 1] = r as DailyQuestion;
       });
       setDailySlots(bySlot);
     } catch {
-      setDailySlots([null, null, null]);
+      setDailySlots(emptySlots(count));
     } finally {
       setDailyLoading(false);
     }
@@ -292,7 +307,9 @@ export default function AdminScreen() {
   const handlePickNewForSlot = async (slot: DailySlot) => {
     setPickingSlot(slot);
     try {
-      const candidateId = await admin.getRandomNonDailyQuestionId();
+      // Same rule as the automatic fill: cards 1-3 draw from their lane
+      // (current questions first), 4 Meinung, 5 Geschichte.
+      const candidateId = await admin.pickDailyCandidate(slot);
       if (!candidateId) {
         showAlert("", t.admin.noCandidateQuestions);
         return;
@@ -306,7 +323,33 @@ export default function AdminScreen() {
     }
   };
 
-  // Publishes whichever 3 questions currently sit in slots 1/2/3 — the one
+  // The 3 / 5 cards switch (admin_set_daily_slot_count): moves today's
+  // questions along and fills the new slots right away. Only switch to 5
+  // once every device has the app update — an older app shows "Fragen
+  // kommen bald" on any day that doesn't have exactly 3 cards.
+  const handleSwitchSlotCount = (next: 3 | 5) => {
+    if (next === dailySlotCount || switchingSlotCount) return;
+    confirmAlert({
+      title: t.adminFive.modeConfirmTitle(next),
+      message: next === 5 ? t.adminFive.modeConfirmMsgFive : t.adminFive.modeConfirmMsgThree,
+      confirmLabel: next === 5 ? t.adminFive.modeFive : t.adminFive.modeThree,
+      cancelLabel: t.adminFive.cancelBtn,
+      onConfirm: async () => {
+        setSwitchingSlotCount(true);
+        try {
+          await admin.setDailySlotCount(next);
+          showAlert("", t.adminFive.modeChanged(next));
+        } catch {
+          showAlert("", t.adminFive.modeFailed);
+        } finally {
+          await loadDailyQuestions();
+          setSwitchingSlotCount(false);
+        }
+      },
+    });
+  };
+
+  // Publishes whichever questions currently sit in the slots — the one
   // action that actually makes them appear on Home/Heute (see
   // admin_confirm_daily_questions in supabase/sql/daily_confirm.sql).
   // Idempotent: safe to tap again to republish the same 3 questions on a
@@ -1602,24 +1645,57 @@ export default function AdminScreen() {
               )}
             </View>
 
-            {/* ── Tagesfragen (3 daily slots) ── */}
+            {/* ── Tagesfragen (3 or 5 daily slots) ── */}
             <View style={styles.dailyCard}>
               <View style={[styles.dailyHeader, flexRow(isRtl)]}>
                 <Text style={styles.dailyIcon}>📅</Text>
                 <Text style={[styles.dailyTitle, isRtl && styles.rtl]}>{t.admin.dailyQuestionTitle}</Text>
               </View>
 
+              <View style={styles.slotModeWrap}>
+                <View style={[styles.slotModeRow, flexRow(isRtl)]}>
+                  <Text style={[styles.slotModeLabel, isRtl && styles.rtl]}>{t.adminFive.modeTitle}</Text>
+                  <View style={[styles.slotModeSeg, flexRow(isRtl)]} accessibilityRole="radiogroup">
+                    {([3, 5] as const).map((n) => {
+                      const on = dailySlotCount === n;
+                      return (
+                        <TouchableOpacity
+                          key={n}
+                          style={[styles.slotModeBtn, on && styles.slotModeBtnOn]}
+                          onPress={() => handleSwitchSlotCount(n)}
+                          disabled={switchingSlotCount || dailyLoading}
+                          accessibilityRole="radio"
+                          accessibilityState={{ selected: on }}
+                          activeOpacity={0.85}
+                        >
+                          <Text style={[styles.slotModeBtnTxt, on && styles.slotModeBtnTxtOn]}>
+                            {n === 5 ? t.adminFive.modeFive : t.adminFive.modeThree}
+                          </Text>
+                        </TouchableOpacity>
+                      );
+                    })}
+                  </View>
+                </View>
+                {switchingSlotCount ? (
+                  <ActivityIndicator size="small" color={Colors.accent} />
+                ) : dailySlotCount === 3 ? (
+                  <Text style={[styles.slotModeHint, isRtl && styles.rtl]}>{t.adminFive.modeHint}</Text>
+                ) : null}
+              </View>
+
               {dailyLoading ? (
                 <ActivityIndicator size="small" color={Colors.accent} style={styles.spinner} />
               ) : (
-                DAILY_SLOTS.map((slot) => {
-                  const q = dailySlots[slot - 1];
+                slotsFor(dailySlotCount).map((slot) => {
+                  const q = dailySlots[slot - 1] ?? null;
                   const isEditingThis = !!q && editingQuestionId === q.id;
                   const isPicking = pickingSlot === slot;
                   return (
                     <View key={slot} style={[styles.dailySlotCard, slot > 1 && styles.dailySlotCardDivider]}>
                       <View style={[styles.dailySlotLabelRow, flexRow(isRtl)]}>
-                        <Text style={[styles.dailySlotLabel, isRtl && styles.rtl]}>{t.admin.dailySlotLabel(slot)}</Text>
+                        <Text style={[styles.dailySlotLabel, isRtl && styles.rtl]}>
+                          {dailySlotCount === 5 ? t.adminFive.slotName(slot) : t.admin.dailySlotLabel(slot)}
+                        </Text>
                         {q?.source === "auto" && (
                           <View style={styles.autoBadge}>
                             <Text style={styles.autoBadgeTxt}>{t.admin.dailyAutoBadge}</Text>
@@ -1661,6 +1737,14 @@ export default function AdminScreen() {
                               );
                             })()}
                             <View style={styles.typeTag}><Text style={styles.typeTagTxt}>{questionTypeLabel(q.question_type)}</Text></View>
+                            {!!q.topic && q.topic !== "story" && (
+                              <View style={styles.typeTag}>
+                                <Text style={styles.typeTagTxt}>{(t.today5.topics as Record<string, string>)[q.topic] ?? q.topic}</Text>
+                              </View>
+                            )}
+                            {!!q.valid_until && (
+                              <View style={styles.currentTag}><Text style={styles.currentTagTxt}>🔴 {t.today5.currentBadge}</Text></View>
+                            )}
                           </View>
                         </>
                       ) : (
@@ -1745,6 +1829,9 @@ export default function AdminScreen() {
                 </View>
               )}
             </View>
+
+            {/* KI-Vorschläge from real headlines — approve before they play. */}
+            <AdminWorldDrafts t={t} lang={lang} isRtl={isRtl} typeLabel={questionTypeLabel} />
 
             <View style={[styles.reviewStatsRow, flexRow(isRtl)]}>
               <Text style={[styles.reviewStatsTxt, isRtl && styles.rtl]}>
@@ -1996,6 +2083,9 @@ export default function AdminScreen() {
 
             {/* Suspend / unsuspend users (App Store Guideline 1.2) */}
             <AdminSuspensionsPanel t={t} isRtl={isRtl} currentUserId={currentUser?.id ?? null} />
+
+            {/* KI-Zwilling switch (off / admins / all) + counts only */}
+            <AdminTwinPanel t={t} isRtl={isRtl} />
           </View>
         )}
 
@@ -2316,6 +2406,17 @@ const styles = StyleSheet.create({
   dailySlotLabel: { ...Typography.label, color: Colors.accent, fontWeight: "800", textTransform: "uppercase", letterSpacing: 1 },
   autoBadge: { backgroundColor: Colors.amber + "33", borderColor: Colors.amber, borderWidth: 1, borderRadius: BorderRadius.sm, paddingHorizontal: 6, paddingVertical: 1 },
   autoBadgeTxt: { ...Typography.label, color: Colors.amber, fontWeight: "700", fontSize: 10 },
+  currentTag: { backgroundColor: Colors.redDim, borderColor: Colors.red, borderWidth: 1, borderRadius: BorderRadius.sm, paddingHorizontal: 6, paddingVertical: 1 },
+  currentTagTxt: { ...Typography.label, color: Colors.text, fontWeight: "800" },
+  slotModeWrap: { gap: Spacing.xs, marginBottom: Spacing.sm },
+  slotModeRow: { alignItems: "center", justifyContent: "space-between", gap: Spacing.sm },
+  slotModeLabel: { ...Typography.caption, color: Colors.sub, fontWeight: "800", flexShrink: 1 },
+  slotModeSeg: { borderWidth: 1, borderColor: Colors.border, borderRadius: BorderRadius.full, overflow: "hidden" },
+  slotModeBtn: { paddingHorizontal: Spacing.md, minHeight: 36, justifyContent: "center" },
+  slotModeBtnOn: { backgroundColor: Colors.gold },
+  slotModeBtnTxt: { ...Typography.caption, color: Colors.sub, fontWeight: "800" },
+  slotModeBtnTxtOn: { color: TextOnGold, fontWeight: "900" },
+  slotModeHint: { ...Typography.label, color: Colors.muted },
   dailyActions: { gap: Spacing.sm, marginTop: Spacing.xs },
   pickDailyBtn: { flex: 1, backgroundColor: Colors.accent, borderRadius: BorderRadius.md, paddingVertical: 10, alignItems: "center" },
   pickDailyBtnTxt: { ...Typography.button, color: "#fff" },

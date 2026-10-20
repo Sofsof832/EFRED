@@ -19,9 +19,17 @@
 // only if the RPC call actually fails) plus a per-emoji scale-pop —
 // native driver only (opacity/transform), same discipline as every other
 // animation in this app.
+//
+// "Lebendige Begleiter" pass: adding a reaction (not removing one) also
+// fires that reaction's companion element out of the pill — 🔥 Anka's
+// fire, 😂 Dschinn's lightning, 💯 Saqr's ice, 🤝 Layla's butterflies,
+// 😈 Fanak's fox-fire —
+// with a tiny cameo of the companion it feeds (components/CompanionFX.tsx's
+// ReactionBurst). It's mounted only for the ~1 s it plays, so a long feed
+// of ReactionBars costs nothing extra at rest.
 
 import React, { useEffect, useRef, useState } from "react";
-import { View, Text, TouchableOpacity, Animated, StyleSheet } from "react-native";
+import { View, Text, TouchableOpacity, Animated, StyleSheet, type LayoutChangeEvent } from "react-native";
 import * as Haptics from "expo-haptics";
 import { useRouter } from "expo-router";
 import { safeImpact } from "../lib/haptics";
@@ -34,12 +42,31 @@ import { translations } from "../lib/i18n";
 import { showAlert } from "../lib/alert";
 import { ugcErrorMessage } from "../lib/ugcErrors";
 import { maybeShowSignupNudge } from "../lib/signupNudge";
+import { ReactionBurst } from "./CompanionFX";
+import type { CompanionType } from "../lib/companions";
 
 // One per companion style — 😂 funny, 🔥 brave, 💯 honest, 🤝 empathy (see
 // STYLE_TO_COMPANION in lib/companions.ts and get_style_counts's emoji
 // mapping in reaction_companion_migration.sql). Was a 5-emoji set
 // (🥺/👏 had no companion mapping) before that migration.
-export const REACTION_EMOJIS = ["😂", "🔥", "💯", "🤝"] as const;
+// 😈 ("fies & frech") is the fifth: the one cheeky/negative-playful option,
+// feeding Fanak — supabase/sql/cheeky_reaction.sql must be live before a
+// build with it ships, or the server rejects the tap (silent rollback).
+export const REACTION_EMOJIS = ["😂", "🔥", "💯", "🤝", "😈"] as const;
+
+// Which companion each reaction feeds — the same mapping as
+// CompanionShowcase's STYLE_EMOJI + lib/companions.ts's STYLE_TO_COMPANION.
+const REACTION_COMPANION: Record<(typeof REACTION_EMOJIS)[number], CompanionType> = {
+  "😂": "dschinn",
+  "🔥": "anka",
+  "💯": "saqr",
+  "🤝": "layla",
+  "😈": "fanak",
+};
+
+// Side of the burst box centered on the tapped pill.
+const BURST_SIZE = 110;
+const BURST_MS = 1100;
 
 interface ReactionBarProps {
   answerId: string;
@@ -64,6 +91,19 @@ export function ReactionBar({ answerId, isRtl, isOwn }: ReactionBarProps) {
   const scaleAnims = useRef<Record<string, Animated.Value>>(
     Object.fromEntries(REACTION_EMOJIS.map((e) => [e, new Animated.Value(1)])) as Record<string, Animated.Value>
   ).current;
+  // Pill centers (relative to the row), recorded on layout so the burst
+  // can be centered on whichever pill was tapped — RTL row-reverse and
+  // wrapping included.
+  const pillCenters = useRef<Record<string, { x: number; y: number }>>({});
+  const [burst, setBurst] = useState<{ emoji: (typeof REACTION_EMOJIS)[number]; key: number } | null>(null);
+  const burstTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => { if (burstTimer.current) clearTimeout(burstTimer.current); }, []);
+
+  const playBurst = (emoji: (typeof REACTION_EMOJIS)[number]) => {
+    if (burstTimer.current) clearTimeout(burstTimer.current);
+    setBurst({ emoji, key: Date.now() });
+    burstTimer.current = setTimeout(() => setBurst(null), BURST_MS);
+  };
 
   useEffect(() => {
     let cancelled = false;
@@ -86,16 +126,19 @@ export function ReactionBar({ answerId, isRtl, isOwn }: ReactionBarProps) {
     return () => { cancelled = true; };
   }, [answerId]);
 
-  const handleTap = async (emoji: string) => {
+  const handleTap = async (emoji: (typeof REACTION_EMOJIS)[number]) => {
     if (!currentUser) {
       maybeShowSignupNudge(t, "react", () => router.push("/(tabs)/profile"));
       return;
     }
-    safeImpact(Haptics.ImpactFeedbackStyle.Light);
-    playSound("reaction");
-
     const previous = myReaction;
     const isSame = previous === emoji;
+
+    // Adding/switching is the moment worth celebrating (firmer tap + the
+    // companion burst); taking a reaction back stays a light, quiet tap.
+    safeImpact(isSame ? Haptics.ImpactFeedbackStyle.Light : Haptics.ImpactFeedbackStyle.Medium);
+    playSound("reaction");
+    if (!isSame) playBurst(emoji);
 
     // Optimistic update: same emoji tapped again -> remove it; a
     // different emoji (or none yet) -> switch/add, decrementing whatever
@@ -143,6 +186,8 @@ export function ReactionBar({ answerId, isRtl, isOwn }: ReactionBarProps) {
   // is purely a render decision, the fetch above is harmless either way.
   if (isOwn) return null;
 
+  const burstCenter = burst ? pillCenters.current[burst.emoji] : undefined;
+
   return (
     <View style={[styles.row, flexRow(isRtl)]}>
       {REACTION_EMOJIS.map((emoji) => {
@@ -152,6 +197,10 @@ export function ReactionBar({ answerId, isRtl, isOwn }: ReactionBarProps) {
           <TouchableOpacity
             key={emoji}
             style={[styles.pill, isReacted && styles.pillOn]}
+            onLayout={(e: LayoutChangeEvent) => {
+              const { x, y, width, height } = e.nativeEvent.layout;
+              pillCenters.current[emoji] = { x: x + width / 2, y: y + height / 2 };
+            }}
             onPress={() => handleTap(emoji)}
             activeOpacity={0.7}
             // P1.10 — pills are ~26-28px tall with only a 6px gap between
@@ -168,6 +217,14 @@ export function ReactionBar({ answerId, isRtl, isOwn }: ReactionBarProps) {
           </TouchableOpacity>
         );
       })}
+      {burst && burstCenter && (
+        <View
+          pointerEvents="none"
+          style={[styles.burst, { left: burstCenter.x - BURST_SIZE / 2, top: burstCenter.y - BURST_SIZE / 2 }]}
+        >
+          <ReactionBurst type={REACTION_COMPANION[burst.emoji]} size={BURST_SIZE} playKey={burst.key} />
+        </View>
+      )}
     </View>
   );
 }
@@ -189,4 +246,5 @@ const styles = StyleSheet.create({
   emoji: { fontSize: 15 },
   count: { ...Typography.caption, color: Colors.muted, fontWeight: "700" },
   countOn: { color: Colors.accent },
+  burst: { position: "absolute", width: BURST_SIZE, height: BURST_SIZE, zIndex: 10 },
 });

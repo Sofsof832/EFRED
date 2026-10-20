@@ -52,15 +52,22 @@ const STYLE_EMOJI: Record<StyleKey, string> = {
 // rationale — same idea, just a taller card to fit 3 stacked Q&A blocks.
 export const CARD_WIDTH = 360;
 export const CARD_HEIGHT = 780;
+// The 5-card day: four or five blocks in a compact layout (question on one
+// line, answer on two) and a slightly taller card. Callers size the capture
+// with this instead of CARD_HEIGHT.
+export function summaryCardHeight(itemCount: number): number {
+  return itemCount > 3 ? 900 : CARD_HEIGHT;
+}
 
 export function DailySummaryShareCard({
   lang, items, username, level, companion, companionStage, shareLink,
 }: DailySummaryShareCardProps) {
   const t = translations[lang];
   const isRtl = lang === "AR";
+  const compact = items.length > 3;
 
   return (
-    <View style={[styles.card, { width: CARD_WIDTH, height: CARD_HEIGHT }]}>
+    <View style={[styles.card, { width: CARD_WIDTH, height: summaryCardHeight(items.length) }]}>
       <LinearGradient
         colors={[Colors.accent + "30", "transparent", "transparent"]}
         start={{ x: 0, y: 0 }}
@@ -76,13 +83,13 @@ export function DailySummaryShareCard({
         </View>
 
         {/* ── Middle: one styled quote block per daily question ── */}
-        <View style={styles.qaList}>
+        <View style={[styles.qaList, compact && styles.qaListCompact]}>
           {items.map((item, i) => {
             const accentColor = item.style ? StyleColors[item.style] : Colors.accent;
             return (
               <View
                 key={i}
-                style={[styles.quoteCard, { borderColor: accentColor, backgroundColor: accentColor + "1A" }]}
+                style={[styles.quoteCard, compact && styles.quoteCardCompact, { borderColor: accentColor, backgroundColor: accentColor + "1A" }]}
               >
                 {item.style && (
                   <View style={[styles.styleBadge, { backgroundColor: accentColor + "26" }]}>
@@ -90,10 +97,10 @@ export function DailySummaryShareCard({
                     <Text style={[styles.styleBadgeTxt, { color: accentColor }]}>{t.common.styles[item.style]}</Text>
                   </View>
                 )}
-                <Text style={[styles.question, isRtl && styles.centerRtl]} numberOfLines={2}>
+                <Text style={[styles.question, isRtl && styles.centerRtl]} numberOfLines={compact ? 1 : 2}>
                   {item.questionText}
                 </Text>
-                <Text style={[styles.answerTxt, isRtl && styles.centerRtl]} numberOfLines={3}>
+                <Text style={[styles.answerTxt, compact && styles.answerTxtCompact, isRtl && styles.centerRtl]} numberOfLines={compact ? 2 : 3}>
                   “{item.answerText}”
                 </Text>
               </View>
@@ -143,6 +150,7 @@ const styles = StyleSheet.create({
   subhead: { fontSize: 13, fontWeight: "700", color: Colors.sub },
 
   qaList: { gap: Spacing.sm },
+  qaListCompact: { gap: 6 },
   quoteCard: {
     width: "100%",
     borderRadius: BorderRadius.lg,
@@ -151,6 +159,7 @@ const styles = StyleSheet.create({
     gap: Spacing.xs,
     alignItems: "center",
   },
+  quoteCardCompact: { paddingVertical: 10, paddingHorizontal: Spacing.md, gap: 2 },
   styleBadge: {
     flexDirection: "row",
     alignItems: "center",
@@ -176,6 +185,7 @@ const styles = StyleSheet.create({
     textAlign: "center",
     lineHeight: 20,
   },
+  answerTxtCompact: { fontSize: 14, lineHeight: 19 },
 
   bottomSection: { alignItems: "center", gap: Spacing.sm },
   badgeRow: { alignItems: "center", gap: 8 },

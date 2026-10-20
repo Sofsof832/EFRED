@@ -177,7 +177,8 @@ describe("first_answer_reaction_seen fires only where the author actually sees a
     expect(src).toMatch(/isFocused && phase === "results" && currentUser\?\.id && seenOwnId && isRealAnswerId\(seenOwnId\)/);
     // the own-answer card really shows the count to the author
     expect(src).toContain("t.home.reactionsCount(ownAnswer.reactionCount)");
-    expect(src).toContain("t.home.reactionsCount(winner.reactionCount)");
+    // ...and every card on the table (the trump included) shows its count
+    expect(src).toContain("t.home.reactionsCount(a.reactionCount)");
   });
 
   it("Notifications: only rows actually viewable on screen, not every loaded row", () => {

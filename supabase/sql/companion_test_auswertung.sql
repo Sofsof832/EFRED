@@ -291,11 +291,14 @@ team_ids(uid) as (
 -- Aktuelle companion_state (lebende Zustände, nicht historische Evolutions)
 styles as (
   select
-    case cs.style
+    -- ::text, damit die Abfrage auch VOR cheeky_reaction_enum.sql läuft
+    -- (ein Enum-Vergleich mit 'cheeky' würde sonst schon beim Parsen scheitern).
+    case cs.style::text
       when 'funny'   then '😂 funny'
       when 'brave'   then '🔥 brave'
       when 'honest'  then '💯 honest'
       when 'empathy' then '🤝 empathy'
+      when 'cheeky'  then '😈 cheeky'
       else             '(kein)' -- style IS NULL = noch keine Reaktionen
     end                                  as style,
     cs.stage,

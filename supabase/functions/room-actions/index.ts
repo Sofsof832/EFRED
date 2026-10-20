@@ -38,6 +38,41 @@ const corsHeaders = {
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
 };
 
+// JSON response shorthand — used by the code added in the "Party
+// entspannt & stabil" pass (set_room_timer, claim_host, re-join,
+// start_game's checks); the older paths keep their inline
+// `new Response(...)` as they were.
+function json(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { ...corsHeaders, "Content-Type": "application/json" },
+  });
+}
+
+// Minimum players per mode (start_game) — mirrored by each screen's
+// MIN_PLAYERS (app/(tabs)/play/*.tsx). Lowered for the small test rounds
+// the game is actually played in: "Der Hochstapler" works with 3 (one
+// impostor, two real answers to compare — the impostor still has to blend
+// in) and "Errate meine Antwort" with 2 (one answers, one predicts, roles
+// swap every round).
+const MIN_PLAYERS_BY_MODE: Record<string, number> = { whosaidit: 3, impostor: 3, guessme: 2 };
+
+// Answering countdown per room (rooms.timer_seconds, supabase/sql/
+// party_rescue.sql): null = "entspannt", no countdown at all (the default
+// for every new room); otherwise seconds per answer, within the column's
+// own CHECK range.
+function normalizeTimerSeconds(value: unknown): number | null {
+  if (typeof value !== "number" || !Number.isInteger(value)) return null;
+  return value >= 15 && value <= 180 ? value : null;
+}
+
+// claim_host: how long the host's app may stay silent (no room_heartbeat
+// check-in, every ~20 s while in a room) before another signed-in player
+// may take the room over. Longer in the lobby — that's where a host
+// typically switches apps for a minute to send the invite code around.
+const HOST_GONE_AFTER_SECONDS = 45;
+const HOST_GONE_IN_LOBBY_AFTER_SECONDS = 120;
+
 // Couple mode's 4 categories x 2 sub-levels each = 8 question-pool levels,
 // one every 3 rounds. This exact formula is duplicated in lib/couple.ts on
 // the client (round_number is synced via realtime, so both sides always
@@ -127,18 +162,32 @@ async function advanceRoomRound(
   // host_force_skip_guessme_round is the one exception — it advances out
   // of 'playing' instead, since the round being skipped never reached
   // scoring at all (see that case's comment for the full reasoning).
-  fromPhase: string = "scoring"
+  fromPhase: string = "scoring",
+  // stampRoundStart: write round_advanced_at = now() in the SAME update
+  // that starts the next round. Only for the modes whose clients anchor
+  // the answering countdown on it the instant phase/round change
+  // (whosaidit, guessme — see advance_round). Party and Couple must never
+  // pass it: for them close_round moves to the next round while players
+  // are still on the scoreboard, and a round_advanced_at change is their
+  // "host tapped Continue" signal (lib/roomGuards.ts stepRoundAdvance).
+  opts: { stampRoundStart?: boolean } = {}
 ): Promise<{ isLastRound: boolean; applied: boolean }> {
   const isLastRound = room.round_number >= room.total_rounds;
 
   if (isLastRound) {
-    const { data: updated } = await supabase
+    const { data: updated, error: endError } = await supabase
       .from("rooms")
       .update({ is_active: false, phase: "ended" })
       .eq("id", room.id)
       .eq("phase", fromPhase)
       .select("id")
       .maybeSingle();
+    if (endError) {
+      // Never silent again: a failed write here looks exactly like "someone
+      // else already advanced" to every caller, i.e. a room that hangs.
+      console.error("[advanceRoomRound] end update failed:", endError);
+      reportEdgeError("room-actions", endError, { step: "advanceRoomRound:end", room_id: room.id });
+    }
     return { isLastRound, applied: !!updated };
   } else {
     // Random next question, excluding everything already asked in this
@@ -157,18 +206,23 @@ async function advanceRoomRound(
     const nextQuestions = await fetchRandomQuestion(supabase, rpcParams);
     const nextQ = nextQuestions?.[0] ?? null;
 
-    const { data: updated } = await supabase
+    const { data: updated, error: advanceError } = await supabase
       .from("rooms")
       .update({
         round_number: room.round_number + 1,
         question_id: nextQ?.id,
         used_question_ids: nextQ ? [...usedIds, nextQ.id] : usedIds,
         phase: "playing",
+        ...(opts.stampRoundStart ? { round_advanced_at: new Date().toISOString() } : {}),
       })
       .eq("id", room.id)
       .eq("phase", fromPhase)
       .select("id")
       .maybeSingle();
+    if (advanceError) {
+      console.error("[advanceRoomRound] advance update failed:", advanceError);
+      reportEdgeError("room-actions", advanceError, { step: "advanceRoomRound:advance", room_id: room.id });
+    }
     return { isLastRound, applied: !!updated };
   }
 }
@@ -249,10 +303,17 @@ serve(withSentry("room-actions", async (req: Request) => {
   // without one) is skipped here entirely and goes unmetered; an IP-based
   // fallback for guests is a later TODO, not covered by this per-user
   // counter.
+  // create_room/join_room/start_game were 5/20/10 per hour — low enough
+  // that a single evening of test rounds (create, play, end, create
+  // again …) ran into "Too many requests", which every screen showed as a
+  // generic "couldn't create/join" error. Still a hard cap against
+  // scripted abuse, just one a real game night never reaches.
   const RATE_LIMITS: Record<string, { max: number; windowSeconds: number }> = {
-    create_room: { max: 5, windowSeconds: 3600 },
-    join_room: { max: 20, windowSeconds: 3600 },
-    start_game: { max: 10, windowSeconds: 3600 },
+    create_room: { max: 30, windowSeconds: 3600 },
+    join_room: { max: 60, windowSeconds: 3600 },
+    start_game: { max: 30, windowSeconds: 3600 },
+    set_room_timer: { max: 60, windowSeconds: 3600 },
+    claim_host: { max: 20, windowSeconds: 3600 },
     close_round: { max: 50, windowSeconds: 3600 },
     advance_round: { max: 50, windowSeconds: 3600 },
     skip_question: { max: 30, windowSeconds: 3600 },
@@ -307,7 +368,11 @@ serve(withSentry("room-actions", async (req: Request) => {
   switch (action) {
     // ── CREATE ROOM ────────────────────────────────────────
     case "create_room": {
-      const { tier, mode, total_rounds, is_live_event, creator_handle, max_players, category, start_round } = payload;
+      const { tier, mode, total_rounds, is_live_event, creator_handle, max_players, category, start_round, timer_seconds } = payload;
+      // null (the default) = no answering countdown. Only written when the
+      // host actually asked for one, so this deploy keeps creating rooms on
+      // a database that hasn't run party_rescue.sql yet (no such column).
+      const timerSeconds = normalizeTimerSeconds(timer_seconds);
       const isCouple = mode === "couple";
       const isParty = mode === "party";
       // "Wer hat das gesagt?" — a distinct game_mode (see
@@ -472,7 +537,7 @@ serve(withSentry("room-actions", async (req: Request) => {
         .from("rooms")
         .insert({
           code,
-          host_id: user.id,
+          host_id: user!.id,
           // Always null for a room created here now — only ever set for
           // the since-removed 2-player Duel room's guest host. Existing
           // Duel rooms from before this change keep whatever value they
@@ -495,6 +560,7 @@ serve(withSentry("room-actions", async (req: Request) => {
           voting_seconds: votingSeconds,
           is_live_event: is_live_event ?? false,
           creator_handle: creator_handle ?? null,
+          ...(timerSeconds !== null && !isCouple ? { timer_seconds: timerSeconds } : {}),
         })
         .select()
         .single();
@@ -509,7 +575,7 @@ serve(withSentry("room-actions", async (req: Request) => {
       // Auto-join host
       await supabase.from("room_participants").insert({
         room_id: room.id,
-        user_id: user.id,
+        user_id: user!.id,
         guest_name: null,
         is_ready: true,
       });
@@ -524,7 +590,7 @@ serve(withSentry("room-actions", async (req: Request) => {
     // see the auth gate above. A guest must provide guest_name; a signed-in
     // user joins under their real user_id as before.
     case "join_room": {
-      const { code, guest_name, expected_mode } = payload;
+      const { code, guest_name, expected_mode, rejoin } = payload;
 
       if (!user && !guest_name?.trim()) {
         return new Response(JSON.stringify({ error: "guest_name is required to join without an account" }), {
@@ -597,6 +663,36 @@ serve(withSentry("room-actions", async (req: Request) => {
         });
       }
 
+      // Coming back into a room this player is already in ("Zurück ins
+      // Spiel" after an app restart, a dropped connection, the mode-screen
+      // redirect): nothing to insert, and the capacity check below must
+      // not apply — a full room (Couple is always 2/2) used to turn every
+      // re-join into "Room is full". Signed-in players are matched by
+      // user_id. A guest has no identity beyond their nickname, so only an
+      // explicit rejoin (the app's own resume card, `rejoin: true`) reuses
+      // an existing guest row with that exact name instead of adding a
+      // second one.
+      if (user) {
+        const { data: existing } = await supabase
+          .from("room_participants")
+          .select("id")
+          .eq("room_id", room.id)
+          .eq("user_id", user.id)
+          .limit(1)
+          .maybeSingle();
+        if (existing) return json({ room, rejoined: true });
+      } else if (rejoin === true) {
+        const { data: existingGuest } = await supabase
+          .from("room_participants")
+          .select("id")
+          .eq("room_id", room.id)
+          .is("user_id", null)
+          .eq("guest_name", guest_name.trim())
+          .limit(1)
+          .maybeSingle();
+        if (existingGuest) return json({ room, rejoined: true });
+      }
+
       // Check capacity
       const { count } = await supabase
         .from("room_participants")
@@ -660,44 +756,28 @@ serve(withSentry("room-actions", async (req: Request) => {
           headers: { ...corsHeaders, "Content-Type": "application/json" },
         });
       }
-      // Min 3 players — can't be enforced at join time (a room always
+      // Minimum players — can't be enforced at join time (a room always
       // starts at 1 participant), so it lives here instead, mirrored
-      // client-side by a disabled Start button + hint (see
-      // app/(tabs)/play/whosaidit.tsx).
-      if (room.mode === "whosaidit") {
+      // client-side by a disabled Start button + hint (each mode screen's
+      // MIN_PLAYERS). See MIN_PLAYERS_BY_MODE for the numbers.
+      const minPlayers = MIN_PLAYERS_BY_MODE[room.mode];
+      if (minPlayers) {
         const { count: participantCount } = await supabase
           .from("room_participants")
           .select("id", { count: "exact", head: true })
           .eq("room_id", room_id);
-        if ((participantCount ?? 0) < 3) {
-          return new Response(JSON.stringify({ error: "Wer hat das gesagt? needs at least 3 players" }), {
-            status: 409,
-            headers: { ...corsHeaders, "Content-Type": "application/json" },
-          });
+        if ((participantCount ?? 0) < minPlayers) {
+          return json({ error: `This mode needs at least ${minPlayers} players`, min_players: minPlayers }, 409);
         }
       }
-      // Min 4 players (below that, deduction is trivial — with 3 players
-      // and one impostor, the other two are automatically "the real
-      // question" by elimination). Same enforcement point/reasoning as
-      // whosaidit's min-3 check above, mirrored client-side by a disabled
-      // Start button + hint (see app/(tabs)/play/impostor.tsx).
       if (room.mode === "impostor") {
-        const { count: participantCount } = await supabase
-          .from("room_participants")
-          .select("id", { count: "exact", head: true })
-          .eq("room_id", room_id);
-        if ((participantCount ?? 0) < 4) {
-          return new Response(JSON.stringify({ error: "Der Hochstapler needs at least 4 players" }), {
-            status: 409,
-            headers: { ...corsHeaders, "Content-Type": "application/json" },
-          });
-        }
         // Round 1's pair + impostor pick, BEFORE the phase flip below —
         // so by the time any client observes phase='playing' via the
         // `rooms` realtime UPDATE, get_my_question already has a row to
         // serve them. See supabase/sql/impostor_mode.sql's
         // deliberate-scope-decision #3 for why this RPC is called from
         // here (service role) rather than by the host's own client.
+        // Idempotent per (room, round), so a double-tapped Start is fine.
         const { error: startRoundError } = await supabase.rpc("start_impostor_round", {
           p_room_id: room_id,
           p_round_number: room.round_number,
@@ -711,21 +791,7 @@ serve(withSentry("room-actions", async (req: Request) => {
           });
         }
       }
-      // Min 3 players (target + 2 guessers — below that there's nobody
-      // left to predict). Same enforcement point/reasoning as whosaidit's
-      // and impostor's checks above, mirrored client-side by a disabled
-      // Start button + hint (see app/(tabs)/play/guessme.tsx).
       if (room.mode === "guessme") {
-        const { count: participantCount } = await supabase
-          .from("room_participants")
-          .select("id", { count: "exact", head: true })
-          .eq("room_id", room_id);
-        if ((participantCount ?? 0) < 3) {
-          return new Response(JSON.stringify({ error: "Errate meine Antwort needs at least 3 players" }), {
-            status: 409,
-            headers: { ...corsHeaders, "Content-Type": "application/json" },
-          });
-        }
         // Round 1's target (always the host — see
         // supabase/sql/guessme_mode.sql decision #6), BEFORE the phase
         // flip below — so by the time any client observes phase='playing'
@@ -745,18 +811,33 @@ serve(withSentry("room-actions", async (req: Request) => {
         }
       }
 
+      // Atomic lobby -> playing claim: a double-tapped Start (or two
+      // devices of the same host) can no longer both "start" the game —
+      // the second one finds phase already moved on and gets a clean 409.
+      // whosaidit/impostor/guessme anchor round 1's countdown on
+      // round_advanced_at, stamped in this same write; Party/Couple must
+      // not get it here (for them a round_advanced_at change means "host
+      // tapped Continue" — see advanceRoomRound's stampRoundStart).
+      const stampsRoundStart = room.mode === "whosaidit" || room.mode === "impostor" || room.mode === "guessme";
       const { data: updated, error } = await supabase
         .from("rooms")
-        .update({ phase: "playing" })
+        .update({
+          phase: "playing",
+          ...(stampsRoundStart ? { round_advanced_at: new Date().toISOString() } : {}),
+        })
         .eq("id", room_id)
+        .eq("phase", "lobby")
         .select()
-        .single();
+        .maybeSingle();
 
       if (error) {
         return new Response(JSON.stringify({ error }), {
           status: 500,
           headers: { ...corsHeaders, "Content-Type": "application/json" },
         });
+      }
+      if (!updated) {
+        return json({ error: "Game already started" }, 409);
       }
 
       return new Response(JSON.stringify({ room: updated }), {
@@ -778,7 +859,13 @@ serve(withSentry("room-actions", async (req: Request) => {
 
       const { data: room } = await supabase
         .from("rooms")
-        .select("host_id, mode, phase, round_number, total_rounds, used_question_ids, category")
+        // "id" is load-bearing: advanceRoomRound filters its update on
+        // room.id. It was missing here (and in host_force_skip_guessme_round)
+        // — the update then ran as id=eq.undefined, Postgres rejected it,
+        // `applied` came back false, and "Wer hat das gesagt?" / "Errate
+        // meine Antwort" could never leave round 1's reveal ("Weiter" did
+        // nothing).
+        .select("id, host_id, mode, phase, round_number, total_rounds, used_question_ids, category")
         .eq("id", room_id)
         .single();
 
@@ -794,7 +881,7 @@ serve(withSentry("room-actions", async (req: Request) => {
       // for them this stays exactly what it always was: a bare
       // round_advanced_at stamp.
       if (room.mode === "whosaidit" && room.phase === "scoring") {
-        const { applied } = await advanceRoomRound(supabase, room);
+        const { applied } = await advanceRoomRound(supabase, room, "scoring", { stampRoundStart: true });
         if (!applied) {
           // Another concurrent "Continue" tap already advanced this round.
           return new Response(JSON.stringify({ already_closed: true }), {
@@ -827,9 +914,15 @@ serve(withSentry("room-actions", async (req: Request) => {
             .eq("phase", "scoring");
         } else {
           const nextRound = room.round_number + 1;
+          // round_advanced_at rides along in the claim itself: the next
+          // round's countdown anchor must arrive in the SAME rooms UPDATE
+          // that tells every client the round started. It used to be a
+          // separate write after this one, so clients started the new
+          // round's countdown from the previous round's stamp — from round
+          // 3 on, the question appeared with its time already run out.
           const { data: claimed } = await supabase
             .from("rooms")
-            .update({ round_number: nextRound, phase: "playing" })
+            .update({ round_number: nextRound, phase: "playing", round_advanced_at: new Date().toISOString() })
             .eq("id", room_id)
             .eq("phase", "scoring")
             .select("id")
@@ -878,7 +971,7 @@ serve(withSentry("room-actions", async (req: Request) => {
             });
           }
         }
-        const { applied } = await advanceRoomRound(supabase, room);
+        const { applied } = await advanceRoomRound(supabase, room, "scoring", { stampRoundStart: true });
         if (!applied) {
           // Another concurrent "Continue" tap already advanced this round.
           return new Response(JSON.stringify({ already_closed: true }), {
@@ -887,6 +980,16 @@ serve(withSentry("room-actions", async (req: Request) => {
         }
       }
 
+      // whosaidit/impostor/guessme: done — their round start (and its
+      // round_advanced_at) was written atomically above, or this tap found
+      // the room no longer in 'scoring' (double tap, already advanced).
+      // Stamping again here would restart the countdown of a round that is
+      // already running for everyone.
+      if (room.mode === "whosaidit" || room.mode === "impostor" || room.mode === "guessme") {
+        return json({ ok: true });
+      }
+
+      // Party/Couple: the bare "host tapped Continue" stamp, as always.
       const { error } = await supabase
         .from("rooms")
         .update({ round_advanced_at: new Date().toISOString() })
@@ -1172,7 +1275,7 @@ serve(withSentry("room-actions", async (req: Request) => {
 
       const { data: room } = await supabase
         .from("rooms")
-        .select("host_id, mode, phase, round_number, total_rounds, used_question_ids, category")
+        .select("id, host_id, mode, phase, round_number, total_rounds, used_question_ids, category")
         .eq("id", room_id)
         .single();
 
@@ -1208,7 +1311,7 @@ serve(withSentry("room-actions", async (req: Request) => {
         }
       }
 
-      const { applied } = await advanceRoomRound(supabase, room, "playing");
+      const { applied } = await advanceRoomRound(supabase, room, "playing", { stampRoundStart: true });
       if (!applied) {
         return new Response(
           JSON.stringify({ already_closed: true }),
@@ -1545,6 +1648,35 @@ serve(withSentry("room-actions", async (req: Request) => {
 
           if (!winner.user_id) {
             await supabase.from("answers").update({ is_winner: true, xp_earned: xpAward }).eq("id", winner.id);
+            // A guest has no account to credit XP to, but they do have a
+            // scoreboard row — without this a guest could win every round
+            // and still finish with 0 points. Matched by the nickname
+            // stored on the answer (answers.guest_name, guest_answers_fix.sql);
+            // only when exactly one guest row carries it, so two guests who
+            // picked the same name never get each other's points. Read
+            // separately (not in the vote query above) so a database
+            // without that column still closes rounds normally.
+            const { data: guestAnswer } = await supabase
+              .from("answers")
+              .select("guest_name")
+              .eq("id", winner.id)
+              .maybeSingle();
+            const guestName = typeof guestAnswer?.guest_name === "string" ? guestAnswer.guest_name.trim() : "";
+            if (guestName) {
+              const { data: guestRows } = await supabase
+                .from("room_participants")
+                .select("id, score")
+                .eq("room_id", room_id)
+                .is("user_id", null)
+                .eq("guest_name", guestName)
+                .limit(2);
+              if (guestRows?.length === 1) {
+                await supabase
+                  .from("room_participants")
+                  .update({ score: (guestRows[0].score ?? 0) + xpAward })
+                  .eq("id", guestRows[0].id);
+              }
+            }
             continue;
           }
 
@@ -1627,6 +1759,140 @@ serve(withSentry("room-actions", async (req: Request) => {
         JSON.stringify({ winners, is_tie: isTie, game_over: isLastRound }),
         { headers: { ...corsHeaders, "Content-Type": "application/json" } }
       );
+    }
+
+    // ── SET ROOM TIMER (host only, lobby only) ─────────────
+    // The lobby's "Mit Zeitdruck" switch: null = entspannt (no answering
+    // countdown — the default), or seconds per answer. Lobby only, so
+    // nobody's running round ever changes pace mid-question. Needs
+    // rooms.timer_seconds (supabase/sql/party_rescue.sql) — without it this
+    // answers 409 timer_unavailable and the app keeps the room relaxed.
+    case "set_room_timer": {
+      const { room_id, timer_seconds } = payload;
+
+      const { data: room } = await supabase
+        .from("rooms")
+        .select("host_id, phase")
+        .eq("id", room_id)
+        .maybeSingle();
+
+      if (!room || !isRoomHost(room.host_id, user)) {
+        return new Response("Forbidden", { status: 403, headers: corsHeaders });
+      }
+      if (room.phase !== "lobby") {
+        return json({ error: "Game already started" }, 409);
+      }
+      const value = timer_seconds === null ? null : normalizeTimerSeconds(timer_seconds);
+      if (timer_seconds !== null && value === null) {
+        return json({ error: "Invalid timer_seconds (15–180 or null)" }, 400);
+      }
+
+      const { data: updated, error } = await supabase
+        .from("rooms")
+        .update({ timer_seconds: value })
+        .eq("id", room_id)
+        .eq("phase", "lobby")
+        .select()
+        .maybeSingle();
+      if (error) {
+        console.error("[set_room_timer] update failed:", error);
+        return json({ error: "Timer not available", reason: "timer_unavailable" }, 409);
+      }
+      if (!updated) {
+        return json({ error: "Game already started" }, 409);
+      }
+      return json({ room: updated });
+    }
+
+    // ── CLAIM HOST (any signed-in participant) ─────────────
+    // "Spielleitung übernehmen": the fix for a room that hangs because its
+    // host is gone (app killed, phone locked, walked off) — every
+    // host-only step (close a phase, Continue, skip) waits on them, and no
+    // existing override could help because the host is the one missing
+    // (MULTIPLAYER_EDGE_CASES.md #4/#5). Allowed only when the host's app
+    // has stopped checking in (room_presence, party_rescue.sql) for
+    // HOST_GONE_AFTER_SECONDS (lobby: HOST_GONE_IN_LOBBY_AFTER_SECONDS),
+    // and only for a player whose own app is checking in right now. A host
+    // with no check-in row at all (an app version without the heartbeat)
+    // is never taken over — unknown is not gone. The swap itself is
+    // atomic on the old host_id, so two players tapping at once can't both
+    // win. The SQL RPCs that check rooms.host_id (close_guessing_round,
+    // close_impostor_round, …) follow the new host automatically.
+    case "claim_host": {
+      const { room_id } = payload;
+
+      const { data: room } = await supabase
+        .from("rooms")
+        .select("id, host_id, phase, is_active")
+        .eq("id", room_id)
+        .maybeSingle();
+      if (!room) {
+        return json({ error: "Room not found or expired" }, 404);
+      }
+      if (!room.is_active || room.phase === "ended" || room.phase === "closed") {
+        return json({ error: "Room is over", reason: "room_over" }, 409);
+      }
+      if (room.host_id === user!.id) {
+        return json({ room, already_host: true });
+      }
+
+      const { data: me } = await supabase
+        .from("room_participants")
+        .select("id")
+        .eq("room_id", room_id)
+        .eq("user_id", user!.id)
+        .limit(1)
+        .maybeSingle();
+      if (!me) {
+        return new Response("Forbidden", { status: 403, headers: corsHeaders });
+      }
+
+      const { data: presence, error: presenceError } = await supabase
+        .from("room_presence")
+        .select("user_id, last_seen_at")
+        .eq("room_id", room_id);
+      if (presenceError) {
+        console.error("[claim_host] room_presence unavailable:", presenceError);
+        return json({ error: "Presence not available", reason: "presence_unavailable" }, 409);
+      }
+
+      const nowMs = Date.now();
+      const silentSeconds = (userId: string | null) => {
+        const row = (presence ?? []).find((p: { user_id: string }) => p.user_id === userId);
+        if (!row) return null;
+        const seenMs = Date.parse(row.last_seen_at);
+        return Number.isNaN(seenMs) ? null : Math.max(0, (nowMs - seenMs) / 1000);
+      };
+
+      const hostSilent = silentSeconds(room.host_id);
+      if (hostSilent === null) {
+        return json({ error: "Host status unknown", reason: "host_unknown" }, 409);
+      }
+      const threshold = room.phase === "lobby" ? HOST_GONE_IN_LOBBY_AFTER_SECONDS : HOST_GONE_AFTER_SECONDS;
+      if (hostSilent < threshold) {
+        return json({ error: "Host is still here", reason: "host_present", wait_seconds: Math.ceil(threshold - hostSilent) }, 409);
+      }
+      const mySilent = silentSeconds(user!.id);
+      if (mySilent === null || mySilent > HOST_GONE_AFTER_SECONDS) {
+        return json({ error: "Check in first", reason: "caller_not_present" }, 409);
+      }
+
+      const { data: claimed, error: claimError } = await supabase
+        .from("rooms")
+        .update({ host_id: user!.id })
+        .eq("id", room_id)
+        .eq("host_id", room.host_id)
+        .eq("is_active", true)
+        .select()
+        .maybeSingle();
+      if (claimError) {
+        return json({ error: claimError.message ?? "Claim failed" }, 500);
+      }
+      if (!claimed) {
+        return json({ error: "Someone else took over first", reason: "already_claimed" }, 409);
+      }
+      console.log("[claim_host] host taken over", { room_id, phase: room.phase, host_silent_s: Math.round(hostSilent) });
+      return json({ room: claimed });
     }
 
     // couple_reveal (the old "Das trifft es" single love-tap action) was

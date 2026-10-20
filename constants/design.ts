@@ -19,6 +19,19 @@ export const StyleColors: Record<StyleKey, string> = {
   empathy: "#A855F7",
 } as const;
 
+// Reaction-driven companion styles: the four answer styles above plus
+// "cheeky", which only ever comes from 😈 reactions (Fanak). No style
+// picker offers it, so StyleKey — pickers, answer badges, party modes —
+// stays the original four; only the companion/reaction surfaces use this.
+export type CompanionStyleKey = StyleKey | "cheeky";
+
+// StyleColors plus the reaction-only fifth style, for surfaces that chart a
+// player's reaction mix (public profile identity bar, Heute world mood).
+export const CompanionStyleColors: Record<CompanionStyleKey, string> = {
+  ...StyleColors,
+  cheeky: "#A3E635",
+};
+
 // ── Purple theme (2026-08) ──────────────────────────────────────────
 // Replaces both the old near-black dark theme and the LightColors pilot
 // (removed below — superseded). Every screen/component reads from this

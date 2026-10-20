@@ -342,6 +342,12 @@ function RootLayout() {
   //    actor_user_id/answer_id columns; here: the push payload's own
   //    field names) — not a new convention.
   const routeForNotificationData = (data: Record<string, unknown> | undefined) => {
+    // New KI-Vorschläge waiting for approval (supabase/functions/
+    // world-drafts) — only ever sent to admins; the Admin tab reviews them.
+    if (data?.type === "world_drafts") {
+      router.push(useAuthStore.getState().user?.isAdmin === true ? "/(tabs)/admin" : "/(tabs)");
+      return;
+    }
     if (data?.type === "engagement_follow" && typeof data.follower_id === "string") {
       router.push(`/player/${data.follower_id}`);
       return;

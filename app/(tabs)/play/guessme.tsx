@@ -64,6 +64,15 @@ import { QuestionAttribution } from "../../../components/QuestionAttribution";
 import { ARENAS } from "../../../lib/arenas";
 import { showAlert, confirmAlert } from "../../../lib/alert";
 import { alertIfUgcError } from "../../../lib/ugcAlert";
+import { useRoomLive, useAutoStep } from "../../../lib/useRoomLive";
+import {
+  roomTimerSeconds, answerDeadline, waitingOn, autoAdvanceKey, isPresent,
+  AUTO_ADVANCE_GRACE_MS,
+} from "../../../lib/partyFlow";
+import { roomErrorKind, roomErrorText } from "../../../lib/roomErrors";
+import { WaitingOn } from "../../../components/WaitingOn";
+import { HostRescueBanner } from "../../../components/HostRescueBanner";
+import { TimerToggle } from "../../../components/TimerToggle";
 
 type Phase = "entry" | "lobby" | "answering" | "predicting" | "judging" | "reveal" | "ended";
 
@@ -90,8 +99,11 @@ type RevealInfo = { targetUserId: string | null; targetAnswerText: string; predi
 // IMPOSTOR_COLOR comment for the one mode where this wasn't safe).
 const GUESSME_COLOR = PartyModeColors.guessme.fill;
 const GUESSME_COLOR_DARK = PartyModeColors.guessme.shadow;
-const ANSWER_TIME = 45;
-const MIN_PLAYERS = 3;
+// No fixed ANSWER_TIME anymore: relaxed (no countdown for the one who
+// answers) unless the host switched "Mit Zeitdruck" on — rooms.timer_seconds.
+// 2 players are enough: one answers, the other guesses, roles swap every
+// round (was 3).
+const MIN_PLAYERS = 2;
 const MAX_PLAYERS = 8;
 const MAX_CARDS = 8;
 const ROUND_RETRY_ATTEMPTS = 3;
@@ -136,7 +148,7 @@ export default function GuessmeScreen() {
   const langKey = lang.toLowerCase() as "de" | "ar" | "en";
   const isRtl = lang === "AR";
   const currentUser = useAuthStore((s) => s.user);
-  const { prefillCode } = useLocalSearchParams<{ prefillCode?: string }>();
+  const { prefillCode, autoJoin } = useLocalSearchParams<{ prefillCode?: string; autoJoin?: string }>();
 
   const { room, participants, isHost, setRoom, setParticipants, setChannel, setIsHost, leaveRoom } = useRoomStore();
 
@@ -147,7 +159,9 @@ export default function GuessmeScreen() {
   const [codeCopied, setCodeCopied] = useState(false);
 
   const [input, setInput] = useState("");
-  const [timeLeft, setTimeLeft] = useState(ANSWER_TIME);
+  const [timeLeft, setTimeLeft] = useState(0);
+  // Timed rooms only: the target's countdown reached zero on this device.
+  const [timeUp, setTimeUp] = useState(false);
   const [submitted, setSubmitted] = useState(false);
   const [myAnswerText, setMyAnswerText] = useState("");
   const [currentQuestion, setCurrentQuestion] = useState<{
@@ -190,6 +204,13 @@ export default function GuessmeScreen() {
   // so a timeout firing while the answer is still being saved (busy/
   // submitted are stale in that closure) can never send it a second time.
   const submitLockRef = useRef<string | null>(null);
+  // Fresh values for the countdown's expiry callback (created when the
+  // round started — reading state there saw the start values).
+  const inputRef = useRef("");
+  const submittedRef = useRef(false);
+  useEffect(() => { inputRef.current = input; }, [input]);
+  useEffect(() => { submittedRef.current = submitted; }, [submitted]);
+  const autoJoinDoneRef = useRef<string | null>(null);
 
   const fadeAnim = useRef(new Animated.Value(1)).current;
   const cardAnims = useRef(Array.from({ length: MAX_CARDS }, () => new Animated.Value(0))).current;
@@ -302,26 +323,19 @@ export default function GuessmeScreen() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [room?.phase, phase]);
 
-  // Anchored to room.round_advanced_at (+ANSWER_TIME) instead of counting
-  // down a local integer — a bare per-tick decrement drifts between
-  // devices (JS timer imprecision, worse under Android's more aggressive
-  // background/low-power throttling than iOS), and every client reading
-  // the same DB timestamp gives everyone the same countdown instead of
-  // each starting their own clock whenever their socket happened to
-  // receive the round-start update. Falls back to Date.now() when
-  // round_advanced_at isn't set yet (round 1 — start_game never writes
-  // it, see room-actions/index.ts). enterAnswering awaits
-  // fetchGuessmeRoundWithRetry before calling this — reading the deadline
-  // fresh here (not captured earlier) correctly reflects any time already
-  // lost to that retry loop, same as every other client's clock.
+  // The target's countdown — timed rooms only ("Mit Zeitdruck"); relaxed
+  // rooms (the default) have none. Anchored to room.round_advanced_at;
+  // lib/partyFlow.ts answerDeadline ignores an anchor that can't belong to
+  // this round (the previous round's stamp made the question appear with
+  // its time already up).
   const startTimer = () => {
     stopTimer();
+    setTimeUp(false);
     if (!isOwn()) return;
     const currentRoom = useRoomStore.getState().room;
-    const anchorMs = currentRoom?.round_advanced_at
-      ? new Date(currentRoom.round_advanced_at).getTime()
-      : Date.now();
-    const deadline = anchorMs + ANSWER_TIME * 1000;
+    const seconds = roomTimerSeconds(currentRoom);
+    if (!seconds) return;
+    const deadline = answerDeadline({ anchorIso: currentRoom?.round_advanced_at, seconds, nowMs: Date.now() });
 
     // Handle exists before the first tick; expiry fires exactly once.
     let lastRemaining = Infinity;
@@ -345,10 +359,13 @@ export default function GuessmeScreen() {
     timerStopRef.current?.();
     timerStopRef.current = null;
   };
+  // Time's up: whatever the target typed still counts (refs, not the stale
+  // state this callback was created with).
   const handleTimeUp = () => {
     stopTimer();
     if (!isOwn()) return;
-    if (input.trim() && !submitted) submitAnswer();
+    setTimeUp(true);
+    if (inputRef.current.trim() && !submittedRef.current) void submitAnswer();
   };
 
   // ── Room actions ───────────────────────────────────────────────
@@ -366,12 +383,42 @@ export default function GuessmeScreen() {
     });
     setChannel(channel);
 
-    if (roomRow.phase === "playing") enterAnswering();
-    else if (roomRow.phase === "predicting") enterPredicting();
+    if (roomRow.phase === "playing") void enterAnswering().then(restoreOwnProgress);
+    else if (roomRow.phase === "predicting") void enterPredicting().then(restoreOwnProgress);
     else if (roomRow.phase === "judging") enterJudging();
     else if (roomRow.phase === "scoring") enterReveal();
     else if (roomRow.phase === "ended") setPhase("ended");
     else setPhase("lobby");
+  };
+
+  // Back in a running round ("Zurück ins Spiel", app restart): the
+  // target's answer / a guesser's prediction already sent counts.
+  const restoreOwnProgress = async () => {
+    const me = currentUser?.id;
+    const currentRoom = useRoomStore.getState().room;
+    if (!me || !currentRoom) return;
+    try {
+      const rows = await roomsApi.getRoundProgress(currentRoom.id);
+      const mine = rows.find((r) => r.user_id === me);
+      if (!mine || !isOwn()) return;
+      if (currentRoom.phase === "playing" && mine.answered) {
+        submitLockRef.current = `${currentRoom.round_number}:${currentRoom.question_id}`;
+        stopTimer();
+        setSubmitted(true);
+        // Answered but the round never moved on (the app died in between):
+        // finish the target's own step now.
+        void handleCloseAnswering();
+      }
+      if (currentRoom.phase === "predicting" && mine.acted) setPredictionSubmitted(true);
+    } catch {
+      // Older database without get_round_progress — nothing to restore.
+    }
+  };
+
+  // Plain-words create/join/start errors (lib/roomErrors.ts).
+  const explainRoomError = (err: unknown, fallbackTitle: string, fallbackMsg: string) => {
+    const text = roomErrorText(roomErrorKind(err), t.partyFlow.errors, err);
+    showAlert(text ? "" : fallbackTitle, text ?? fallbackMsg);
   };
 
   const handleCreate = async (arenaId: string) => {
@@ -393,15 +440,15 @@ export default function GuessmeScreen() {
     } catch (err) {
       if (alertIfUgcError(err, t)) return;
       console.error("[Guessme] handleCreate failed:", err instanceof Error ? err.message : err);
-      showAlert(t.guessme.createFailedTitle, t.guessme.createFailedMsg);
+      explainRoomError(err, t.guessme.createFailedTitle, t.guessme.createFailedMsg);
     } finally {
       setPendingArenaId(null);
       setBusy(false);
     }
   };
 
-  const handleJoin = async () => {
-    const code = joinInput.trim().toUpperCase();
+  const handleJoin = async (codeOverride?: string) => {
+    const code = (codeOverride ?? joinInput).trim().toUpperCase();
     if (code.length < 6) {
       showAlert(t.guessme.invalidCodeTitle, t.guessme.invalidCodeMsg);
       return;
@@ -430,7 +477,7 @@ export default function GuessmeScreen() {
         showAlert(t.guessme.notLoggedInTitle, t.guessme.notLoggedInMsg);
         return;
       }
-      showAlert(t.guessme.invalidCodeTitle, t.guessme.invalidCodeMsg);
+      explainRoomError(err, t.guessme.invalidCodeTitle, t.guessme.invalidCodeMsg);
     } finally {
       setBusy(false);
     }
@@ -523,7 +570,7 @@ export default function GuessmeScreen() {
       await roomsApi.startGame(room.id);
     } catch (err) {
       console.error("[Guessme] startGame failed:", err instanceof Error ? err.message : err);
-      showAlert(t.guessme.createFailedTitle, t.guessme.createFailedMsg);
+      if (roomErrorKind(err) !== "already_started") explainRoomError(err, t.guessme.createFailedTitle, t.guessme.createFailedMsg);
     } finally {
       setBusy(false);
     }
@@ -553,6 +600,8 @@ export default function GuessmeScreen() {
     stopTimer();
     armForceAdvanceTimer();
     setInput("");
+    inputRef.current = "";
+    submittedRef.current = false;
     setSubmitted(false);
     setMyAnswerText("");
     setCurrentQuestion(null);
@@ -576,7 +625,8 @@ export default function GuessmeScreen() {
   const submitAnswer = async () => {
     if (!isOwn()) return;
     const currentRoom = useRoomStore.getState().room;
-    if (!input.trim() || busy || submitted || !currentRoom?.question_id) return;
+    const text = inputRef.current.trim();
+    if (!text || submittedRef.current || !currentRoom?.question_id) return;
     const submitKey = `${currentRoom.round_number}:${currentRoom.question_id}`;
     if (!canSubmitAnswer({ questionId: submitKey, submittedQuestionId: submitLockRef.current, timedOut: false, alreadyAnsweredOnServer: false })) return;
     submitLockRef.current = submitKey;
@@ -586,7 +636,7 @@ export default function GuessmeScreen() {
     try {
       await answersApi.submit({
         question_id: currentRoom.question_id,
-        text: input.trim(),
+        text,
         // No style-pick step in this mode — same as every other
         // Party/group mode now (see app/(tabs)/index.tsx's daily flow,
         // the first place this went null).
@@ -594,8 +644,9 @@ export default function GuessmeScreen() {
         language: lang.toLowerCase() as Enums<"language_code">,
         room_id: currentRoom.id,
       });
-      setMyAnswerText(input.trim());
+      setMyAnswerText(text);
       stopTimer();
+      submittedRef.current = true;
       setSubmitted(true);
       await handleCloseAnswering();
     } catch (err) {
@@ -675,6 +726,7 @@ export default function GuessmeScreen() {
     try {
       await roomsApi.submitPrediction(currentRoom.id, currentRoom.round_number, input.trim());
       setPredictionSubmitted(true);
+      live.refreshProgress();
     } catch (err) {
       console.error("[Guessme] submitPrediction failed:", err instanceof Error ? err.message : err);
       showAlert(t.guessme.createFailedTitle, t.guessme.createFailedMsg);
@@ -905,6 +957,63 @@ export default function GuessmeScreen() {
         : participants.find((p) => p.user_id === guessmeRound.target_user_id) ?? null,
     [participants, guessmeRound]
   );
+  // ── Live table state: who's here, who's done (lib/useRoomLive.ts,
+  // supabase/sql/party_rescue.sql) ───────────────────────────────
+  const ownRoomNow = isOwnRoom(room?.id, ownRoomIdRef.current);
+  const inRoom = !!room && ownRoomNow && phase !== "entry" && phase !== "ended";
+  const live = useRoomLive(inRoom ? room?.id : null, {
+    presenceEnabled: inRoom,
+    progressEnabled: inRoom && phase === "predicting",
+    progressKey: room ? `${room.round_number}:${phase}` : null,
+  });
+  const playerIds = useMemo(
+    () => participants.map((p) => p.user_id).filter((id): id is string => !!id),
+    [participants]
+  );
+  const waitingPlayers = useMemo(
+    () => participants
+      .filter((p) => !!p.user_id)
+      .map((p) => ({ userId: p.user_id as string, name: p.username ?? "?", avatarUrl: p.avatar_url ?? null })),
+    [participants]
+  );
+  const targetId = guessmeRound?.target_user_id ?? null;
+  // The one whose turn it is has stopped checking in — the host gets the
+  // skip/close buttons right away instead of after FORCE_ADVANCE_DELAY_MS.
+  const targetAway = !!targetId && !!live.presence && !isPresent(live.presence, targetId);
+  const hostCanForce = isHost && (forceAdvanceReady || targetAway);
+  const predictingWait = phase === "predicting" && live.progress && targetId
+    ? waitingOn({ playerIds, progress: live.progress, presence: live.presence, kind: "acted", exclude: [targetId] })
+    : null;
+  const timerSeconds = roomTimerSeconds(room);
+  const hostName = participants.find((p) => !!room?.host_id && p.user_id === room.host_id)?.username ?? "?";
+
+  // Everyone at the table has guessed → judging starts by itself: from the
+  // target's own app, or — target gone — from the host's (the host's
+  // force path). Once per round.
+  const stepKey = (step: string) => (room && inRoom ? autoAdvanceKey(room.id, room.round_number, step) : null);
+  useAutoStep(stepKey("predicting-done"), isTarget && phase === "predicting" && !!predictingWait?.allDone, AUTO_ADVANCE_GRACE_MS, () => {
+    const r = useRoomStore.getState().room;
+    if (r && isOwn()) roomsApi.closeGuessmePredicting(r.id).catch(() => undefined);
+  });
+  useAutoStep(
+    stepKey("predicting-done-target-away"),
+    isHost && !isTarget && targetAway && phase === "predicting" && !!predictingWait?.allDone,
+    AUTO_ADVANCE_GRACE_MS,
+    () => {
+      const r = useRoomStore.getState().room;
+      if (r && isOwn()) roomsApi.hostForceCloseGuessmePredicting(r.id).catch(() => undefined);
+    },
+  );
+
+  // "Zurück ins Spiel" from the Party tab lands here with ?autoJoin=CODE.
+  useEffect(() => {
+    if (typeof autoJoin !== "string" || !autoJoin || autoJoinDoneRef.current === autoJoin) return;
+    if (phase !== "entry" || busy || !currentUser) return;
+    autoJoinDoneRef.current = autoJoin;
+    void handleJoin(autoJoin);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [autoJoin, phase, busy, currentUser?.id]);
+
   // Same null-guard reasoning as targetParticipant above.
   const revealTargetParticipant = useMemo(
     () =>
@@ -931,7 +1040,8 @@ export default function GuessmeScreen() {
     (phase === "answering" || phase === "predicting") && room
       ? `${room.round_number}/${room.total_rounds}`
       : undefined;
-  const hudTimerSeconds = phase === "answering" && isTarget && !submitted ? timeLeft : undefined;
+  const hudTimerSeconds = phase === "answering" && isTarget && !submitted && timerSeconds ? timeLeft : undefined;
+  const hudStatusLabel = phase === "answering" && isTarget && !timerSeconds ? t.partyFlow.relaxedBadge : undefined;
   const hudPlayersLabel = phase === "lobby" ? `${participants.length}/${MAX_PLAYERS}` : undefined;
 
   return (
@@ -951,6 +1061,7 @@ export default function GuessmeScreen() {
           roundCompact={hudRoundCompact}
           timerSeconds={hudTimerSeconds}
           playersLabel={hudPlayersLabel}
+          statusLabel={hudStatusLabel}
           onExit={phase !== "entry" ? handleExitPress : undefined}
           accentColor={GUESSME_COLOR}
           accessory={
@@ -964,6 +1075,17 @@ export default function GuessmeScreen() {
             </View>
           }
         />
+
+        {inRoom && (
+          <HostRescueBanner
+            room={room}
+            myUserId={currentUser?.id ?? null}
+            presence={live.presence}
+            hostName={hostName}
+            isRtl={isRtl}
+            t={t.partyFlow}
+          />
+        )}
 
         <Animated.View style={{ opacity: fadeAnim }}>
 
@@ -1022,7 +1144,7 @@ export default function GuessmeScreen() {
                 />
                 <TouchableOpacity
                   style={[styles.joinBtn, (joinInput.trim().length < 6 || busy) && styles.joinBtnOff]}
-                  onPress={handleJoin}
+                  onPress={() => handleJoin()}
                   disabled={joinInput.trim().length < 6 || busy}
                   activeOpacity={0.85}
                 >
@@ -1064,6 +1186,8 @@ export default function GuessmeScreen() {
                   </View>
                 ))}
               </View>
+
+              <TimerToggle room={room} isHost={isHost} isRtl={isRtl} t={t.partyFlow} accentColor={GUESSME_COLOR} />
 
               {isHost ? (
                 <>
@@ -1108,6 +1232,7 @@ export default function GuessmeScreen() {
 
                   {!submitted ? (
                     <>
+                      {timeUp && <Text style={[styles.timeUpTxt, isRtl && styles.rtl]}>{t.partyFlow.timeUpMoveOn}</Text>}
                       <TextInput
                         style={[styles.answerInput, isRtl && styles.rtl]}
                         placeholder={t.guessme.placeholder}
@@ -1147,7 +1272,7 @@ export default function GuessmeScreen() {
                   <Text style={[styles.waitingTxt, isRtl && styles.rtl]}>
                     {t.guessme.waitingForTargetLabel(targetParticipant?.username ?? (guessmeRound?.target_user_id === null ? t.party.deletedUserLabel : "?"))}
                   </Text>
-                  {isHost && forceAdvanceReady && (
+                  {hostCanForce && (
                     <View style={styles.forceAdvanceWrap}>
                       <Text style={[styles.forceAdvanceWarning, isRtl && styles.rtl]}>{t.guessme.forceSkipWarning}</Text>
                       <TouchableOpacity onPress={handleForceSkipRound} disabled={busy} activeOpacity={0.85}>
@@ -1167,8 +1292,9 @@ export default function GuessmeScreen() {
             <View style={styles.answerWrap}>
               {isTarget ? (
                 <View style={styles.waitingCard}>
-                  <ActivityIndicator color={GUESSME_COLOR} />
+                  {!predictingWait?.allDone && <ActivityIndicator color={GUESSME_COLOR} />}
                   <Text style={[styles.waitingTxt, isRtl && styles.rtl]}>{t.guessme.waitingForPredictions}</Text>
+                  <WaitingOn isRtl={isRtl} t={t.partyFlow} players={waitingPlayers} result={predictingWait} accentColor={GUESSME_COLOR} />
                   <TouchableOpacity onPress={handleStartJudging} disabled={busy} activeOpacity={0.85}>
                     <View style={[styles.hostBtn, { borderColor: GUESSME_COLOR }]}>
                       <Text style={[styles.hostBtnTxt, { color: GUESSME_COLOR }]}>{t.guessme.startJudgingBtn}</Text>
@@ -1210,12 +1336,13 @@ export default function GuessmeScreen() {
                     </>
                   ) : (
                     <View style={styles.waitingCard}>
-                      <ActivityIndicator color={GUESSME_COLOR} />
+                      {!predictingWait?.allDone && <ActivityIndicator color={GUESSME_COLOR} />}
                       <Text style={[styles.waitingTxt, isRtl && styles.rtl]}>{t.guessme.predictionSubmittedWaiting}</Text>
+                      <WaitingOn isRtl={isRtl} t={t.partyFlow} players={waitingPlayers} result={predictingWait} accentColor={GUESSME_COLOR} />
                     </View>
                   )}
 
-                  {isHost && forceAdvanceReady && (
+                  {hostCanForce && (
                     <View style={styles.forceAdvanceWrap}>
                       <Text style={[styles.forceAdvanceWarning, isRtl && styles.rtl]}>{t.guessme.forceCloseWarning}</Text>
                       <TouchableOpacity onPress={handleForceClosePredicting} disabled={busy} activeOpacity={0.85}>
@@ -1282,7 +1409,7 @@ export default function GuessmeScreen() {
                 <View style={styles.waitingCard}>
                   <ActivityIndicator color={GUESSME_COLOR} />
                   <Text style={[styles.waitingTxt, isRtl && styles.rtl]}>{t.guessme.waitingForJudging}</Text>
-                  {isHost && forceAdvanceReady && (
+                  {hostCanForce && (
                     <View style={styles.forceAdvanceWrap}>
                       <Text style={[styles.forceAdvanceWarning, isRtl && styles.rtl]}>{t.guessme.forceCloseWarning}</Text>
                       <TouchableOpacity onPress={handleForceJudging} disabled={busy} activeOpacity={0.85}>
@@ -1435,6 +1562,7 @@ const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: Colors.bg },
   content: { padding: Spacing.lg, paddingBottom: Spacing.xxl },
   rtl: { textAlign: "right", writingDirection: "rtl" },
+  timeUpTxt: { ...Typography.caption, color: Colors.amber, fontWeight: "700", textAlign: "center", marginBottom: Spacing.sm },
 
   langPill: { flexDirection: "row", backgroundColor: Colors.surface, borderRadius: BorderRadius.full, padding: 2 },
   langBtn: { paddingHorizontal: 10, paddingVertical: 4, borderRadius: BorderRadius.full },

@@ -5,13 +5,14 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import { createClient, type SupabaseClient, type RealtimeChannel } from "@supabase/supabase-js";
 import { decode } from "base64-arraybuffer";
 import type { Database, Enums } from "./database.types";
-import type { StyleKey } from "../constants/design";
+import type { CompanionStyleKey } from "../constants/design";
 import { reportError } from "./sentry";
 import { isExpectedSafetyRejection } from "./ugcErrors";
 import { trackRoomChannel, breadcrumb, captureRealtimeProblem, type RoomResyncReason } from "./roomResync";
 import { shouldApplyRoomSnapshot } from "./roomGuards";
 import { DAILY_RESULTS_WINDOW, mergeOwnIntoWindow } from "./dailyResults";
 import { isMissingDailyDateColumnError } from "./dailyAnswerGuard";
+import { TWIN_CONSENT_VERSION, type TwinPortrait, type Trilingual } from "./twin";
 import { useRoomStore } from "../store";
 
 // Room resync (subscribeToRoom): does the freshly read row differ from the
@@ -375,10 +376,11 @@ export const questions = {
     return data;
   },
 
-  // Today's admin-confirmed daily questions — always either exactly 3
-  // (one per daily_slot 1/2/3) or 0, never a partial set: daily_date is
-  // only ever stamped by admin_confirm_daily_questions, which stamps all
-  // 3 slots in one statement (see supabase/sql/daily_confirm.sql).
+  // Today's daily questions — 3, or 5 once the 5-card switch is on
+  // (supabase/sql/daily_five.sql); the screen works with whatever count
+  // comes back. Since daily_five.sql each row may also carry its topic
+  // (Welt / Sport & Stars / KI lanes), answer options, a "Worum geht's?"
+  // context and a source.
   // Ordered so the Home/Heute screen always starts at slot 1 and steps
   // through in order. An empty array (not an error) is a valid, expected
   // outcome when the admin hasn't confirmed today's questions yet —
@@ -417,6 +419,15 @@ export const questions = {
       submitted_by_user_id: string | null; show_author: boolean;
       submitter: { username: string } | null;
       question_type: string;
+      // supabase/sql/daily_five.sql — absent (undefined) before it runs.
+      topic?: string | null;
+      answer_options?: unknown;
+      news_context_de?: string | null;
+      news_context_ar?: string | null;
+      news_context_en?: string | null;
+      news_source_name?: string | null;
+      news_source_url?: string | null;
+      valid_until?: string | null;
     }[];
   },
 
@@ -629,16 +640,23 @@ export const answers = {
     // (daily_answer_publication.sql) and derives it when absent; party
     // answers never send it.
     daily_date?: string | null;
+    // Picked answer option of an opinion card (0-based, questions.
+    // answer_options — supabase/sql/daily_five.sql); validated by the
+    // enforce_answer_choice trigger. Never sent when null.
+    choice?: number | null;
   }) => {
     const { data: { user } } = await supabase.auth.getUser();
 
-    const { daily_date, ...rest } = params;
-    const row = {
+    const { daily_date, choice, ...rest } = params;
+    const row: Record<string, unknown> = {
       ...rest,
       user_id: user?.id ?? null,
       guest_name: user ? null : params.guest_name ?? null,
       moderated: false,
     };
+    // Before daily_five.sql the column doesn't exist — the answer is then
+    // saved without its option rather than failing (see the retry below).
+    if (choice !== null && choice !== undefined) row.choice = choice;
     // `as any` — answers.daily_date isn't in the generated types yet.
     const insert = (withDate: boolean) => (supabase as any)
       .from("answers")
@@ -650,6 +668,11 @@ export const answers = {
     // dropped): save without the publication day rather than failing.
     if (error && daily_date && isMissingDailyDateColumnError(error)) {
       ({ data: answer, error } = await insert(false));
+    }
+    if (error && "choice" in row && isMissingColumnError(error, "choice")) {
+      delete row.choice;
+      ({ data: answer, error } = await insert(true));
+      if (error && daily_date && isMissingDailyDateColumnError(error)) ({ data: answer, error } = await insert(false));
     }
 
     // Moderation happens server-side BEFORE this insert succeeds — the
@@ -796,6 +819,22 @@ export const answers = {
     const merged = mergeOwnIntoWindow(windowRes.data ?? [], ownRes.error ? null : ownRes.data?.[0]);
     const blockedIds = await users.getBlockedIds();
     return blockedIds.size === 0 ? merged : merged.filter((a: any) => !a.user_id || !blockedIds.has(a.user_id));
+  },
+
+  // "So sieht's die Welt" — votes per answer option for one publication
+  // (get_daily_choice_split, supabase/sql/daily_five.sql). null when the
+  // function doesn't exist yet or fails — the card then just shows no bar.
+  getChoiceSplit: async (question_id: string, daily_date?: string | null): Promise<{ choice: number; votes: number }[] | null> => {
+    try {
+      const { data, error } = await (supabase as any).rpc("get_daily_choice_split", {
+        p_question_id: question_id,
+        p_daily_date: daily_date ?? null,
+      });
+      if (error) return null;
+      return ((data ?? []) as { choice: number; votes: number }[]).map((r) => ({ choice: Number(r.choice), votes: Number(r.votes) }));
+    } catch {
+      return null;
+    }
   },
 
   getForQuestion: async (question_id: string, room_id?: string, limit?: number) => {
@@ -1097,6 +1136,10 @@ export const rooms = {
     // lib/couple.ts: level index i starts at round i*3 + 1). Ignored by
     // every other mode.
     start_round?: number;
+    // Answering countdown in seconds ("Mit Zeitdruck"); omit for the
+    // default "entspannt" room without any countdown (rooms.timer_seconds,
+    // supabase/sql/party_rescue.sql).
+    timer_seconds?: number;
     // Guest duel creation only (mode:"party", max_players:2, no signed-in
     // user) — see room-actions/index.ts's create_room. Both required
     // together in that case; ignored otherwise (a logged-in creator's
@@ -1145,7 +1188,10 @@ export const rooms = {
   // inserts a room_participants row, rather than relying solely on the
   // client-side checks each screen's own handleJoin already does after the
   // fact (see supabase/functions/room-actions/index.ts's join_room).
-  join: async (code: string, guest_name?: string, expected_mode?: "party" | "couple" | "whosaidit" | "impostor" | "guessme") => {
+  // rejoin: the app's own "Zurück ins Spiel" — lets a guest re-enter under
+  // the nickname they already have in that room instead of being added a
+  // second time (signed-in players are always matched by account).
+  join: async (code: string, guest_name?: string, expected_mode?: "party" | "couple" | "whosaidit" | "impostor" | "guessme", rejoin?: boolean) => {
     const session = await supabase.auth.getSession();
     // Guests have no session — send the anon key so the Edge Function
     // still gets a well-formed (if unprivileged) bearer token instead of
@@ -1164,7 +1210,7 @@ export const rooms = {
           "Content-Type": "application/json",
           Authorization: `Bearer ${token}`,
         },
-        body: JSON.stringify({ action: "join_room", payload: { code, guest_name, expected_mode } }),
+        body: JSON.stringify({ action: "join_room", payload: { code, guest_name, expected_mode, ...(rejoin ? { rejoin: true } : {}) } }),
       });
     } catch (networkError) {
       console.error("[rooms.join] network error calling room-actions:", networkError);
@@ -2023,6 +2069,335 @@ export const rooms = {
     if (error) throw error;
     return data ?? [];
   },
+
+  // ── "Party entspannt & stabil" (supabase/sql/party_rescue.sql) ──
+  // All four RPCs answer "function not found" (PGRST202) on a database
+  // that hasn't run that file yet — callers treat that as "feature not
+  // available" (see isMissingFunctionError), never as a broken game.
+  // `(supabase as any)`: not in the generated types yet.
+
+  // "I'm still at the table" — every ~20 s while in a room
+  // (lib/useRoomHeartbeat.ts). false for guests / non-participants.
+  heartbeat: async (room_id: string): Promise<boolean> => {
+    const { data, error } = await (supabase as any).rpc("room_heartbeat", { p_room_id: room_id });
+    if (error) throw error;
+    return !!data;
+  },
+
+  // "I'm leaving" — marks the caller's own check-in as gone so nobody
+  // keeps waiting for them.
+  presenceLeave: async (room_id: string): Promise<boolean> => {
+    const { data, error } = await (supabase as any).rpc("room_presence_leave", { p_room_id: room_id });
+    if (error) throw error;
+    return !!data;
+  },
+
+  // Who checked in how many seconds ago (user ids + seconds only).
+  getRoomPresence: async (room_id: string): Promise<{ user_id: string; seconds_ago: number }[]> => {
+    const { data, error } = await (supabase as any).rpc("get_room_presence", { p_room_id: room_id });
+    if (error) throw error;
+    return (data ?? []) as { user_id: string; seconds_ago: number }[];
+  },
+
+  // Per player: answered the current question / did this phase's action.
+  // Booleans only — never answers, guesses or who voted for whom.
+  getRoundProgress: async (room_id: string): Promise<{ user_id: string; answered: boolean; acted: boolean }[]> => {
+    const { data, error } = await (supabase as any).rpc("get_round_progress", { p_room_id: room_id });
+    if (error) throw error;
+    return (data ?? []) as { user_id: string; answered: boolean; acted: boolean }[];
+  },
+
+  // Host, lobby only: null = entspannt (no countdown), or seconds per
+  // answer. Returns the updated room.
+  setRoomTimer: async (room_id: string, timer_seconds: number | null) => {
+    const body = await callRoomAction("set_room_timer", { room_id, timer_seconds });
+    return body.room as Record<string, unknown>;
+  },
+
+  // "Spielleitung übernehmen" — only succeeds when the host's app has gone
+  // quiet (room-actions' claim_host). Returns the room with the new host_id.
+  claimHost: async (room_id: string) => {
+    const body = await callRoomAction("claim_host", { room_id });
+    return { room: body.room as Record<string, unknown>, alreadyHost: !!body.already_host };
+  },
+};
+
+// PostgREST's "no such function" — the database hasn't run the SQL file
+// that adds it yet. Lets callers degrade quietly instead of erroring.
+// "column X does not exist" (Postgres 42703) or PostgREST's schema-cache
+// miss (PGRST204) for that column — an app that's ahead of the database.
+export function isMissingColumnError(err: unknown, column: string): boolean {
+  const e = err as { code?: string; message?: string; details?: string } | null;
+  if (!e) return false;
+  const text = `${e.message ?? ""} ${e.details ?? ""}`;
+  return (e.code === "42703" || e.code === "PGRST204") && text.includes(column);
+}
+
+export function isMissingFunctionError(err: unknown): boolean {
+  const e = err as { code?: string; message?: string } | null;
+  if (!e) return false;
+  if (e.code === "PGRST202" || e.code === "42883") return true;
+  return /could not find the function|function .* does not exist/i.test(String(e.message ?? ""));
+}
+
+// Shared POST to room-actions for the newer actions: throws
+// "room-actions <status>: <error>" (same shape as rooms.join, so
+// lib/roomErrors.ts reads every action the same way) and attaches the
+// server's `reason` code when it sent one.
+async function callRoomAction(action: string, payload: Record<string, unknown>): Promise<any> {
+  const session = await supabase.auth.getSession();
+  const token = session.data.session?.access_token ?? SUPABASE_ANON_KEY;
+  let res: Response;
+  try {
+    res = await fetch(`${SUPABASE_URL}/functions/v1/room-actions`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ action, payload }),
+    });
+  } catch (networkError) {
+    reportRoomActionFailure(action, "network", String(networkError));
+    throw networkError;
+  }
+  const text = await res.text();
+  let body: any = null;
+  try { body = text ? JSON.parse(text) : null; } catch { body = null; }
+  if (!res.ok) {
+    const message = (body && typeof body.error === "string" ? body.error : text) || "request failed";
+    reportRoomActionFailure(action, res.status, message);
+    const err = new Error(`room-actions ${res.status}: ${message}`) as Error & { reason?: string; status?: number };
+    err.status = res.status;
+    if (body && typeof body.reason === "string") err.reason = body.reason;
+    throw err;
+  }
+  return body ?? {};
+}
+
+// ── 5-CARD DAY + KI-VORSCHLÄGE (supabase/sql/daily_five.sql) ──────
+
+export interface AppConfig {
+  daily_slot_count: 3 | 5;
+  // KI-Zwilling for THIS player (ai_character.sql: off / admins / all).
+  twin_enabled: boolean;
+}
+
+export const appConfig = {
+  // Switches the app reads up front. Defaults (3 cards, twin off) whenever
+  // the function doesn't exist yet or the call fails.
+  get: async (): Promise<AppConfig> => {
+    try {
+      const { data, error } = await (supabase as any).rpc("get_app_config");
+      if (error || !data) return { daily_slot_count: 3, twin_enabled: false };
+      return { daily_slot_count: data.daily_slot_count === 5 ? 5 : 3, twin_enabled: data.twin_enabled === true };
+    } catch {
+      return { daily_slot_count: 3, twin_enabled: false };
+    }
+  },
+};
+
+export interface WorldDraftOption { de: string; ar: string; en: string; emoji?: string }
+
+export interface WorldDraft {
+  id: string;
+  created_at: string;
+  status: "pending" | "approved" | "rejected" | "expired";
+  topic: string;
+  question_type: string;
+  text_de: string;
+  text_ar: string;
+  text_en: string;
+  context_de: string | null;
+  context_ar: string | null;
+  context_en: string | null;
+  answer_options: WorldDraftOption[] | null;
+  source_name: string | null;
+  source_url: string | null;
+  source_published_at: string | null;
+  headline: string | null;
+  sensitivity: "low" | "medium" | "high";
+  rationale: string | null;
+  valid_from: string | null;
+  valid_until: string | null;
+  question_id: string | null;
+}
+
+export interface WorldDraftEdits {
+  text_de?: string;
+  text_ar?: string;
+  text_en?: string;
+  context_de?: string;
+  context_ar?: string;
+  context_en?: string;
+  answer_options?: WorldDraftOption[] | null;
+  topic?: string;
+  question_type?: string;
+  valid_from?: string;
+  valid_until?: string;
+  note?: string;
+}
+
+export interface WorldQuestionInput extends WorldDraftEdits {
+  topic: string;
+  text_de: string;
+  text_ar: string;
+  text_en: string;
+  source_name?: string;
+  source_url?: string;
+}
+
+export interface WorldDraftsRunSummary {
+  ok: boolean;
+  skipped?: "cooldown" | "daily_cap" | "no_headlines";
+  error?: string;
+  feeds: number;
+  failed_feeds: string[];
+  headlines: number;
+  created: number;
+  rejected: { index: number; reason: string }[];
+}
+
+// ── "Dein Charakter" + KI-Zwilling ────────────────────────────
+// Stats and consent are SQL (supabase/sql/ai_character.sql), the AI
+// actions run in the twin Edge Function. Everything here is about the
+// signed-in player only — the server never takes a user id from the app.
+export interface TwinStatus {
+  enabled: boolean;
+  consent: { granted_at: string; policy_version: string; include_sensitive: boolean } | null;
+  persona: { built_at: string; answers_used: number; include_sensitive: boolean } | null;
+  eligible_answers: number;
+  min_answers: number;
+}
+
+export interface CharacterStats {
+  answers: number;
+  days: number;
+  stories: number;
+  avg_length: number;
+  longest: number;
+  lanes: { world: number; sport: number; ai: number };
+  top_types: { type: string; n: number }[];
+  choices: number;
+  with_majority: number;
+  reactions_received: number;
+  streak_days: number | null;
+  member_since: string | null;
+  twin_guesses: number;
+  twin_hits: number;
+}
+
+export interface TwinPersonaRow {
+  built_at: string;
+  answers_used: number;
+  portrait: TwinPortrait;
+  twin_prompt: string;
+  include_sensitive: boolean;
+}
+
+export interface TwinMessage { id: string; role: "user" | "twin"; content: string; created_at: string }
+
+export interface TwinGuess { choice: number; reason: Trilingual | null; actual: number | null; existing?: boolean }
+
+export interface TwinAdminOverview {
+  mode: "off" | "admins" | "all";
+  consents: number;
+  revoked: number;
+  personas: number;
+  messages_7d: number;
+  guesses: number;
+  hits: number;
+}
+
+// Thrown by the twin calls: .reason is the server's error code
+// (rate_limited, model_failed, not_enough_answers, no_consent, …) or
+// "offline".
+async function callTwin(body: Record<string, unknown>): Promise<any> {
+  const session = await supabase.auth.getSession();
+  const token = session.data.session?.access_token;
+  if (!token) throw Object.assign(new Error("twin: not signed in"), { reason: "no_consent" });
+  let res: Response;
+  try {
+    res = await fetch(`${SUPABASE_URL}/functions/v1/twin`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+      body: JSON.stringify(body),
+    });
+  } catch (networkError) {
+    throw Object.assign(new Error(`twin: ${String(networkError)}`), { reason: "offline" });
+  }
+  const text = await res.text();
+  let parsed: any = null;
+  try { parsed = text ? JSON.parse(text) : null; } catch { parsed = null; }
+  if (!res.ok) {
+    const reason = typeof parsed?.error === "string" ? parsed.error : res.status === 404 ? "not_set_up" : "failed";
+    throw Object.assign(new Error(`twin ${res.status}: ${reason}`), { reason, status: res.status, detail: parsed });
+  }
+  return parsed ?? {};
+}
+
+export const twin = {
+  // null when ai_character.sql isn't in the database yet (or offline).
+  status: async (): Promise<TwinStatus | null> => {
+    const { data, error } = await (supabase as any).rpc("get_twin_status");
+    if (error || !data) return null;
+    return data as TwinStatus;
+  },
+  stats: async (): Promise<CharacterStats | null> => {
+    const { data, error } = await (supabase as any).rpc("get_my_character_stats");
+    if (error || !data) return null;
+    return data as CharacterStats;
+  },
+  persona: async (): Promise<TwinPersonaRow | null> => {
+    const { data, error } = await (supabase as any)
+      .from("user_personas")
+      .select("built_at, answers_used, portrait, twin_prompt, include_sensitive")
+      .maybeSingle();
+    if (error) return null;
+    return (data as TwinPersonaRow | null) ?? null;
+  },
+  // Newest last, like a chat.
+  messages: async (limit = 60): Promise<TwinMessage[]> => {
+    const { data, error } = await (supabase as any)
+      .from("twin_messages")
+      .select("id, role, content, created_at")
+      .order("created_at", { ascending: false })
+      .limit(limit);
+    if (error) return [];
+    return ((data ?? []) as TwinMessage[]).slice().reverse();
+  },
+  guessFor: async (questionId: string): Promise<TwinGuess | null> => {
+    const { data, error } = await (supabase as any)
+      .from("twin_predictions")
+      .select("predicted_choice, reason, actual_choice")
+      .eq("question_id", questionId)
+      .maybeSingle();
+    if (error || !data) return null;
+    return { choice: data.predicted_choice, reason: data.reason ?? null, actual: data.actual_choice ?? null, existing: true };
+  },
+  consent: async (includeSensitive: boolean): Promise<TwinStatus> => {
+    const { data, error } = await (supabase as any).rpc("set_twin_consent", {
+      p_grant: true,
+      p_include_sensitive: includeSensitive,
+      p_policy_version: TWIN_CONSENT_VERSION,
+    });
+    if (error) throw error;
+    return data as TwinStatus;
+  },
+  // Revoke = delete portrait, chat and guesses right away (in SQL).
+  revoke: async (): Promise<TwinStatus> => {
+    const { data, error } = await (supabase as any).rpc("set_twin_consent", { p_grant: false });
+    if (error) throw error;
+    return data as TwinStatus;
+  },
+  clearChat: async (): Promise<number> => {
+    const { data, error } = await (supabase as any).rpc("clear_twin_chat");
+    if (error) throw error;
+    return Number(data ?? 0);
+  },
+  build: async (): Promise<{ portrait: TwinPortrait; twin_prompt: string; answers_used: number }> => callTwin({ action: "build" }),
+  ask: async (message: string): Promise<{ reply: string }> => callTwin({ action: "ask", message }),
+  predict: async (questionId: string): Promise<TwinGuess> => {
+    const r = await callTwin({ action: "predict", question_id: questionId });
+    return { choice: Number(r.choice), reason: r.reason ?? null, actual: r.actual ?? null, existing: r.existing === true };
+  },
 };
 
 // ── DAILY STATS ──────────────────────────────────────────────
@@ -2050,8 +2425,11 @@ export const stats = {
     const { data, error } = await supabase.rpc("get_today_reaction_stats");
     if (error) throw error;
     const row = (data as any[])?.[0] ?? null;
+    // cheeky_count only exists once supabase/sql/cheeky_reaction.sql is
+    // live — undefined before that, which Heute treats as "no 😈 row yet".
     return row as {
-      funny_count: number; honest_count: number; brave_count: number; empathy_count: number; total_reactions: number;
+      funny_count: number; honest_count: number; brave_count: number; empathy_count: number;
+      cheeky_count?: number; total_reactions: number;
     } | null;
   },
 
@@ -2599,12 +2977,19 @@ export const admin = {
   // array — the caller indexes by each row's own daily_slot, not array
   // position.
   getDailyQuestions: async () => {
-    const { data, error } = await (supabase as any)
+    const base = "id, text_de, text_ar, text_en, category, tier, question_type, daily_slot, daily_date, source, display_number";
+    const run = (cols: string) => (supabase as any)
       .from("questions")
-      .select("id, text_de, text_ar, text_en, category, tier, question_type, daily_slot, daily_date, source, display_number")
+      .select(cols)
       .eq("is_daily", true)
       .not("daily_slot", "is", null)
       .order("daily_slot", { ascending: true });
+    // topic/valid_until arrive with supabase/sql/daily_five.sql — a
+    // database without it still gets the classic columns.
+    let { data, error } = await run(`${base}, topic, valid_until`);
+    if (error && (isMissingColumnError(error, "topic") || isMissingColumnError(error, "valid_until"))) {
+      ({ data, error } = await run(base));
+    }
     if (error) throw error;
     return data ?? [];
   },
@@ -2629,12 +3014,100 @@ export const admin = {
     return data[Math.floor(Math.random() * data.length)].id;
   },
 
-  // Stages questionId into daily_slot slot (1, 2, or 3) — see
-  // supabase/sql/daily_confirm.sql's admin_set_daily_slot. Not yet visible
-  // to players; confirmDailyQuestions below is what publishes it.
-  setDailySlot: async (slot: 1 | 2 | 3, questionId: string) => {
+  // Stages questionId into daily_slot slot (1-3, or 1-5 on a 5-card day)
+  // — see admin_set_daily_slot (supabase/sql/daily_five.sql). Not yet
+  // visible to players; confirmDailyQuestions below (or the next
+  // ensure_daily_questions run) publishes it.
+  setDailySlot: async (slot: number, questionId: string) => {
     const { error } = await supabase.rpc("admin_set_daily_slot", { p_slot: slot, question_id: questionId });
     if (error) throw error;
+  },
+
+  // The admin 🎲 for one slot, with the same rule as the automatic fill
+  // (lanes on cards 1-3). Falls back to "any active question" on a
+  // database without daily_five.sql.
+  pickDailyCandidate: async (slot: number): Promise<string | null> => {
+    const { data, error } = await (supabase as any).rpc("admin_pick_daily_candidate", { p_slot: slot });
+    if (error) {
+      if (isMissingFunctionError(error)) return admin.getRandomNonDailyQuestionId();
+      throw error;
+    }
+    return (data as string | null) ?? null;
+  },
+
+  // The 3 / 5 cards switch (admin_set_daily_slot_count): moves today's
+  // questions with it and fills new slots right away.
+  setDailySlotCount: async (count: 3 | 5): Promise<number> => {
+    const { data, error } = await (supabase as any).rpc("admin_set_daily_slot_count", { p_count: count });
+    if (error) throw error;
+    return Number(data);
+  },
+
+  // ── KI-Vorschläge (world_question_drafts, daily_five.sql) ──
+  listWorldDrafts: async (status: "pending" | "approved" | "rejected" | "expired" = "pending", limit = 50): Promise<WorldDraft[]> => {
+    const { data, error } = await (supabase as any).rpc("admin_list_world_drafts", { p_status: status, p_limit: limit });
+    if (error) throw error;
+    return (data ?? []) as WorldDraft[];
+  },
+
+  // Pending drafts still inside their window — the admin panel's badge.
+  // null when the function doesn't exist yet.
+  countWorldDrafts: async (): Promise<number | null> => {
+    const { data, error } = await (supabase as any).rpc("admin_count_world_drafts");
+    if (error) return null;
+    return Number(data ?? 0);
+  },
+
+  // approve -> the new question's id; reject -> null.
+  reviewWorldDraft: async (draftId: string, action: "approve" | "reject", fields: WorldDraftEdits = {}): Promise<string | null> => {
+    const { data, error } = await (supabase as any).rpc("admin_review_world_draft", {
+      p_draft_id: draftId,
+      p_action: action,
+      p_fields: fields,
+    });
+    if (error) throw error;
+    return (data as string | null) ?? null;
+  },
+
+  createWorldQuestion: async (fields: WorldQuestionInput): Promise<string> => {
+    const { data, error } = await (supabase as any).rpc("admin_create_world_question", { p_fields: fields });
+    if (error) throw error;
+    return data as string;
+  },
+
+  // "🪄 Vorschläge holen": runs the world-drafts Edge Function now and waits
+  // for its summary (~30-60 s). Throws Error with .reason = "no_api_key" |
+  // "forbidden" | "failed".
+  requestWorldDrafts: async (force = false): Promise<WorldDraftsRunSummary> => {
+    const session = await supabase.auth.getSession();
+    const token = session.data.session?.access_token;
+    if (!token) throw Object.assign(new Error("world-drafts: not signed in"), { reason: "forbidden" });
+    const res = await fetch(`${SUPABASE_URL}/functions/v1/world-drafts`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ force }),
+    });
+    const text = await res.text();
+    let body: any = null;
+    try { body = text ? JSON.parse(text) : null; } catch { body = null; }
+    if (!res.ok) {
+      const reason = body?.error === "no_api_key" ? "no_api_key" : res.status === 401 || res.status === 403 ? "forbidden" : "failed";
+      throw Object.assign(new Error(`world-drafts ${res.status}: ${body?.detail ?? body?.error ?? text}`), { reason, status: res.status });
+    }
+    return body as WorldDraftsRunSummary;
+  },
+
+  // ── KI-Zwilling switch (ai_character.sql) ──
+  setTwinMode: async (mode: "off" | "admins" | "all"): Promise<string> => {
+    const { data, error } = await (supabase as any).rpc("admin_set_twin_mode", { p_mode: mode });
+    if (error) throw error;
+    return String(data);
+  },
+  // null when ai_character.sql isn't in the database yet.
+  twinOverview: async (): Promise<TwinAdminOverview | null> => {
+    const { data, error } = await (supabase as any).rpc("admin_twin_overview");
+    if (error || !data) return null;
+    return data as TwinAdminOverview;
   },
 
   // Publishes whichever 3 questions currently occupy daily_slot 1/2/3 —
@@ -3155,8 +3628,9 @@ export const commentReactions = {
 // evolutions comment for why a queue of popups was deliberately not built.
 export interface PendingCompanionEvolution {
   id: string;
-  previous_style: StyleKey | null;
-  new_style: StyleKey | null;
+  // answer_style enum incl. 'cheeky' (😈 → Fanak, supabase/sql/cheeky_reaction_enum.sql)
+  previous_style: CompanionStyleKey | null;
+  new_style: CompanionStyleKey | null;
   previous_stage: number;
   new_stage: number;
   is_companion_change: boolean;
