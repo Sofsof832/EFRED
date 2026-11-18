@@ -39,7 +39,6 @@ import {
   KeyboardAvoidingView,
   Platform,
   ActivityIndicator,
-  Share,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useLocalSearchParams } from "expo-router";
@@ -48,7 +47,7 @@ import * as Haptics from "expo-haptics";
 import * as Clipboard from "expo-clipboard";
 import { safeImpact, safeNotification } from "../../../lib/haptics";
 import { playSound } from "../../../lib/sound";
-import { Colors, Spacing, Typography, BorderRadius, PartyModeColors } from "../../../constants/design";
+import { Colors, Spacing, Typography, BorderRadius, PartyGameTheme } from "../../../constants/design";
 import { useLangStore, useAuthStore, useRoomStore, type Room } from "../../../store";
 import { rooms as roomsApi, answers as answersApi, questions as questionsApi } from "../../../lib/supabase";
 import { isOwnRoom, shouldEnterFirstRound, startCountdown, canSubmitAnswer } from "../../../lib/roomGuards";
@@ -61,15 +60,21 @@ import { GameHUD } from "../../../components/GameHUD";
 import { PartyDailyHandoff } from "../../../components/PartyDailyHandoff";
 import { notePartyRoomPhase } from "../../../lib/partyAnalytics";
 import { QuestionAttribution } from "../../../components/QuestionAttribution";
-import { ARENAS } from "../../../lib/arenas";
+import { useArenas } from "../../../lib/useArenas";
+import { arenaTitlePrefix, pressArena } from "../../../lib/plusDecks";
+import { useGameEndAd } from "../../../lib/useGameEndAd";
+import { RoomStyleBanner } from "../../../components/RoomStyleBanner";
 import { showAlert, confirmAlert } from "../../../lib/alert";
 import { alertIfUgcError } from "../../../lib/ugcAlert";
 import { useRoomLive, useAutoStep } from "../../../lib/useRoomLive";
+import { useRoomWatch, pullRoom } from "../../../lib/useRoomWatch";
+import { PartyAutoNext, PARTY_AUTO_NEXT_SECONDS } from "../../../components/PartyAutoNext";
 import {
   roomTimerSeconds, answerDeadline, waitingOn, autoAdvanceKey, isPresent,
   AUTO_ADVANCE_GRACE_MS,
 } from "../../../lib/partyFlow";
 import { roomErrorKind, roomErrorText } from "../../../lib/roomErrors";
+import { shareRoomInvite } from "../../../lib/share";
 import { WaitingOn } from "../../../components/WaitingOn";
 import { HostRescueBanner } from "../../../components/HostRescueBanner";
 import { TimerToggle } from "../../../components/TimerToggle";
@@ -97,8 +102,9 @@ type RevealInfo = { targetUserId: string | null; targetAnswerText: string; predi
 // Text stays white throughout this file — safe here because
 // PartyModeColors.guessme.text is already white (see impostor.tsx's
 // IMPOSTOR_COLOR comment for the one mode where this wasn't safe).
-const GUESSME_COLOR = PartyModeColors.guessme.fill;
-const GUESSME_COLOR_DARK = PartyModeColors.guessme.shadow;
+// One look for every Party game (constants/design.ts PartyGameTheme).
+const GUESSME_COLOR = PartyGameTheme.accent;
+const GUESSME_COLOR_DARK = PartyGameTheme.accentDark;
 // No fixed ANSWER_TIME anymore: relaxed (no countdown for the one who
 // answers) unless the host switched "Mit Zeitdruck" on — rooms.timer_seconds.
 // 2 players are enough: one answers, the other guesses, roles swap every
@@ -142,6 +148,7 @@ async function refetchParticipants() {
 }
 
 export default function GuessmeScreen() {
+  const arenas = useArenas();
   const insets = useSafeAreaInsets();
   const { lang, setLang } = useLangStore();
   const t = translations[lang];
@@ -153,6 +160,7 @@ export default function GuessmeScreen() {
   const { room, participants, isHost, setRoom, setParticipants, setChannel, setIsHost, leaveRoom } = useRoomStore();
 
   const [phase, setPhase] = useState<Phase>("entry");
+  useGameEndAd(phase === "ended", "guessme");
   const [joinInput, setJoinInput] = useState("");
   const [busy, setBusy] = useState(false);
   const [pendingArenaId, setPendingArenaId] = useState<string | null>(null);
@@ -260,6 +268,20 @@ export default function GuessmeScreen() {
     if (room.phase === "ended") {
       stopTimer();
       setPhase("ended");
+      return;
+    }
+    // Missed the new round's start (lost realtime event, caught up by a
+    // resync/useRoomWatch): set up the new round first, then join the
+    // phase the room is in by now.
+    if (roundChanged && room.phase !== "playing") {
+      void enterAnswering().then(() => {
+        const now = useRoomStore.getState().room;
+        if (!now || !isOwnRoom(now.id, ownRoomIdRef.current)) return;
+        stopTimer();
+        if (now.phase === "predicting") enterPredicting();
+        else if (now.phase === "judging") enterJudging();
+        else if (now.phase === "scoring") enterReveal();
+      });
       return;
     }
     if (room.phase === "predicting" && !roundChanged) {
@@ -494,7 +516,7 @@ export default function GuessmeScreen() {
   const handleShareInvite = async () => {
     if (!room) return;
     try {
-      await Share.share({ message: t.guessme.shareMessage(room.code) });
+      await shareRoomInvite(t.guessme.shareMessage(room.code), "guessme", room.id);
     } catch {
       // Best-effort — the user may have dismissed the share sheet.
     }
@@ -915,6 +937,7 @@ export default function GuessmeScreen() {
     setBusy(true);
     try {
       await roomsApi.advanceRound(room.id);
+      void pullRoom(room.id);
     } catch (err) {
       console.error("[Guessme] advanceRound failed:", err instanceof Error ? err.message : err);
     } finally {
@@ -961,6 +984,7 @@ export default function GuessmeScreen() {
   // supabase/sql/party_rescue.sql) ───────────────────────────────
   const ownRoomNow = isOwnRoom(room?.id, ownRoomIdRef.current);
   const inRoom = !!room && ownRoomNow && phase !== "entry" && phase !== "ended";
+  useRoomWatch(inRoom ? room?.id : null, inRoom);
   const live = useRoomLive(inRoom ? room?.id : null, {
     presenceEnabled: inRoom,
     progressEnabled: inRoom && phase === "predicting",
@@ -1003,6 +1027,13 @@ export default function GuessmeScreen() {
       const r = useRoomStore.getState().room;
       if (r && isOwn()) roomsApi.hostForceCloseGuessmePredicting(r.id).catch(() => undefined);
     },
+  );
+  // Reveal -> next round on its own (PartyAutoNext shows the countdown).
+  useAutoStep(
+    phase === "reveal" ? stepKey("reveal-next") : null,
+    isHost && phase === "reveal" && !revealLoading,
+    PARTY_AUTO_NEXT_SECONDS * 1000,
+    () => { void handleAdvanceRound(); },
   );
 
   // "Zurück ins Spiel" from the Party tab lands here with ?autoJoin=CODE.
@@ -1098,14 +1129,14 @@ export default function GuessmeScreen() {
 
               <Text style={[styles.sectionLabel, isRtl && styles.rtl]}>{t.guessme.pickCategoryTitle}</Text>
               <View style={[styles.modeGrid, flexRow(isRtl)]}>
-                {ARENAS.map((a) => {
+                {arenas.map((a) => {
                   const isMixed = a.id === "mixed";
-                  const title = isMixed ? t.guessme.freePlayTitle : a.names[langKey];
+                  const title = isMixed ? t.guessme.freePlayTitle : arenaTitlePrefix(a) + a.names[langKey];
                   const subtitle = isMixed ? t.guessme.freePlaySubtitle : t.guessme.arenaCardSubtitle(a.names[langKey]);
                   return (
                     <TouchableOpacity
                       key={a.id}
-                      onPress={() => handleCreate(a.id)}
+                      onPress={() => pressArena(a, handleCreate)}
                       activeOpacity={0.85}
                       disabled={busy}
                       style={styles.modeCardWrap}
@@ -1155,6 +1186,7 @@ export default function GuessmeScreen() {
           )}
 
           {/* ══════════════ LOBBY ══════════════ */}
+          {phase === "lobby" && room && <RoomStyleBanner code={room.code} />}
           {phase === "lobby" && room && (
             <View>
               <LinearGradient
@@ -1494,18 +1526,18 @@ export default function GuessmeScreen() {
                 </>
               )}
 
-              {isHost ? (
-                <TouchableOpacity onPress={handleAdvanceRound} disabled={busy} activeOpacity={0.85}>
-                  <LinearGradient
-                    colors={[GUESSME_COLOR, GUESSME_COLOR_DARK]}
-                    start={{ x: 0, y: 0 }} end={{ x: 1, y: 0 }}
-                    style={styles.submitBtn}
-                  >
-                    {busy ? <ActivityIndicator color="#fff" /> : <Text style={styles.submitBtnTxt}>{t.guessme.continueBtn}</Text>}
-                  </LinearGradient>
-                </TouchableOpacity>
-              ) : (
-                <Text style={[styles.waitingTxt, isRtl && styles.rtl]}>{t.guessme.waitingForHost}</Text>
+              {/* The next round starts by itself — nobody waits for the
+                  host to find "Weiter"; the host can still go early. */}
+              {!revealLoading && (
+                <PartyAutoNext
+                  runKey={`${room.id}:${room.round_number}`}
+                  isLastRound={room.round_number >= room.total_rounds}
+                  isHost={isHost}
+                  busy={busy}
+                  onNow={handleAdvanceRound}
+                  labels={t.partyFlow}
+                  isRtl={isRtl}
+                />
               )}
             </View>
           )}

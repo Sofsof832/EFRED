@@ -26,7 +26,6 @@ import {
   KeyboardAvoidingView,
   Platform,
   ActivityIndicator,
-  Share,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useLocalSearchParams } from "expo-router";
@@ -36,8 +35,8 @@ import * as Clipboard from "expo-clipboard";
 import ViewShot from "react-native-view-shot";
 import { safeImpact, safeNotification } from "../../../lib/haptics";
 import { playSound } from "../../../lib/sound";
-import { captureAndShare } from "../../../lib/share";
-import { Colors, Spacing, Typography, BorderRadius, CoupleColors } from "../../../constants/design";
+import { captureAndShare, shareRoomInvite } from "../../../lib/share";
+import { Colors, Spacing, Typography, BorderRadius, PartyGameTheme } from "../../../constants/design";
 import { useLangStore, useAuthStore, useRoomStore, useGameStore, type Room } from "../../../store";
 import { rooms as roomsApi, answers as answersApi, questions as questionsApi } from "../../../lib/supabase";
 import { isOwnRoom, shouldEnterFirstRound } from "../../../lib/roomGuards";
@@ -754,7 +753,7 @@ export default function CoupleScreen() {
   const handleShareInvite = async () => {
     if (!room) return;
     try {
-      await Share.share({ message: t.couple.shareMessage(room.code) });
+      await shareRoomInvite(t.couple.shareMessage(room.code), "couple", room.id);
     } catch {
       // Best-effort — the user may have dismissed the share sheet.
     }
@@ -1002,7 +1001,7 @@ export default function CoupleScreen() {
           timerSeconds={hudTimerSeconds}
           playersLabel={hudPlayersLabel}
           onExit={phase !== "entry" ? handleExitPress : undefined}
-          accentColor={CoupleColors.to}
+          accentColor={PartyGameTheme.accent}
           accessory={
             <View style={styles.langPill}>
               {LANGS.map((l) => (
@@ -1052,7 +1051,7 @@ export default function CoupleScreen() {
 
               <TouchableOpacity onPress={handleCreate} activeOpacity={0.85} disabled={busy}>
                 <LinearGradient
-                  colors={[CoupleColors.from, CoupleColors.to]}
+                  colors={[PartyGameTheme.accent, PartyGameTheme.accentDark]}
                   start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }}
                   style={styles.createBtn}
                 >
@@ -1115,7 +1114,7 @@ export default function CoupleScreen() {
           {phase === "lobby" && room && (
             <View>
               <LinearGradient
-                colors={[CoupleColors.from, CoupleColors.to]}
+                colors={[PartyGameTheme.accent, PartyGameTheme.accentDark]}
                 start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }}
                 style={styles.codeCard}
               >
@@ -1143,7 +1142,7 @@ export default function CoupleScreen() {
 
               {participants.length < 2 && (
                 <View style={styles.waitingCard}>
-                  <ActivityIndicator color={CoupleColors.to} />
+                  <ActivityIndicator color={PartyGameTheme.accent} />
                   <Text style={[styles.waitingTxt, isRtl && styles.rtl]}>{t.couple.waitingForPartner}</Text>
                 </View>
               )}
@@ -1186,7 +1185,7 @@ export default function CoupleScreen() {
                   />
                   <TouchableOpacity onPress={submitAnswer} disabled={!input.trim() || busy} activeOpacity={0.85}>
                     <LinearGradient
-                      colors={[CoupleColors.from, CoupleColors.to]}
+                      colors={[PartyGameTheme.accent, PartyGameTheme.accentDark]}
                       start={{ x: 0, y: 0 }} end={{ x: 1, y: 0 }}
                       style={[styles.submitBtn, (!input.trim() || busy) && styles.submitBtnOff]}
                     >
@@ -1196,7 +1195,7 @@ export default function CoupleScreen() {
                 </>
               ) : (
                 <View style={styles.waitingCard}>
-                  <ActivityIndicator color={CoupleColors.to} />
+                  <ActivityIndicator color={PartyGameTheme.accent} />
                   <Text style={[styles.waitingTxt, isRtl && styles.rtl]}>{t.couple.waitingForPartner}</Text>
                 </View>
               )}
@@ -1280,7 +1279,7 @@ export default function CoupleScreen() {
                 currentUser ? (
                   <TouchableOpacity onPress={handleAdvanceRound} disabled={busy} activeOpacity={0.85}>
                     <LinearGradient
-                      colors={[CoupleColors.from, CoupleColors.to]}
+                      colors={[PartyGameTheme.accent, PartyGameTheme.accentDark]}
                       start={{ x: 0, y: 0 }} end={{ x: 1, y: 0 }}
                       style={styles.nextBtn}
                     >
@@ -1317,7 +1316,7 @@ export default function CoupleScreen() {
 
               <TouchableOpacity onPress={handleShareCompat} disabled={shareBusy} activeOpacity={0.85} style={styles.shareCompatBtn}>
                 {shareBusy
-                  ? <ActivityIndicator color={CoupleColors.to} />
+                  ? <ActivityIndicator color={PartyGameTheme.accent} />
                   : <Text style={styles.shareCompatBtnTxt}>{t.couple.shareCompatButton}</Text>}
               </TouchableOpacity>
 
@@ -1335,7 +1334,7 @@ export default function CoupleScreen() {
 
               <TouchableOpacity onPress={handleLeave} activeOpacity={0.85}>
                 <LinearGradient
-                  colors={[CoupleColors.from, CoupleColors.to]}
+                  colors={[PartyGameTheme.accent, PartyGameTheme.accentDark]}
                   start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }}
                   style={styles.submitBtn}
                 >
@@ -1375,7 +1374,7 @@ const styles = StyleSheet.create({
 
   langPill: { flexDirection: "row", backgroundColor: Colors.surface, borderRadius: BorderRadius.full, padding: 2 },
   langBtn: { paddingHorizontal: 10, paddingVertical: 4, borderRadius: BorderRadius.full },
-  langBtnOn: { backgroundColor: CoupleColors.to },
+  langBtnOn: { backgroundColor: PartyGameTheme.accent },
   langTxt: { ...Typography.caption, color: Colors.muted, fontWeight: "700" },
   langTxtOn: { color: "#fff" },
 
@@ -1407,7 +1406,7 @@ const styles = StyleSheet.create({
     borderWidth: 1, borderColor: Colors.border, padding: Spacing.md, color: Colors.text,
     letterSpacing: 4, textAlign: "center", fontWeight: "700",
   },
-  joinBtn: { backgroundColor: CoupleColors.to, borderRadius: BorderRadius.md, paddingHorizontal: Spacing.lg, justifyContent: "center" },
+  joinBtn: { backgroundColor: PartyGameTheme.accent, borderRadius: BorderRadius.md, paddingHorizontal: Spacing.lg, justifyContent: "center" },
   joinBtnOff: { opacity: 0.4 },
   joinBtnTxt: { ...Typography.button, color: "#fff" },
 
@@ -1429,12 +1428,12 @@ const styles = StyleSheet.create({
     borderRadius: BorderRadius.full, paddingVertical: 6, paddingHorizontal: Spacing.md,
     borderWidth: 1, borderColor: Colors.border,
   },
-  playerChipYou: { borderColor: CoupleColors.to },
+  playerChipYou: { borderColor: PartyGameTheme.accent },
   playerName: { ...Typography.caption, color: Colors.text, fontWeight: "600" },
 
   waitingCard: { alignItems: "center", gap: Spacing.sm, paddingVertical: Spacing.xl },
   waitingTxt: { ...Typography.body, color: Colors.sub, textAlign: "center" },
-  nudgeTxt: { ...Typography.caption, color: CoupleColors.to, textAlign: "center", marginBottom: Spacing.sm },
+  nudgeTxt: { ...Typography.caption, color: PartyGameTheme.accent, textAlign: "center", marginBottom: Spacing.sm },
 
   levelUpWrap: { alignItems: "center", paddingTop: Spacing.xxl },
   levelUpEmoji: { fontSize: 56, marginBottom: Spacing.md },
@@ -1460,7 +1459,7 @@ const styles = StyleSheet.create({
     flex: 1, backgroundColor: Colors.surface, borderRadius: BorderRadius.lg, borderWidth: 1,
     borderColor: Colors.border, padding: Spacing.md, minHeight: 140,
   },
-  revealCardLabel: { ...Typography.label, color: CoupleColors.to, marginBottom: Spacing.xs, textAlign: "center" },
+  revealCardLabel: { ...Typography.label, color: PartyGameTheme.accent, marginBottom: Spacing.xs, textAlign: "center" },
   revealCardTxt: { ...Typography.body, color: Colors.text, textAlign: "center" },
   heartBetween: { fontSize: 28, marginTop: Spacing.lg },
 
@@ -1474,13 +1473,13 @@ const styles = StyleSheet.create({
     backgroundColor: Colors.surface, borderRadius: BorderRadius.xl, borderWidth: 2,
     borderColor: Colors.border, paddingVertical: Spacing.md,
   },
-  agreeBtnPicked: { borderColor: CoupleColors.to, backgroundColor: CoupleColors.to + "1A" },
+  agreeBtnPicked: { borderColor: PartyGameTheme.accent, backgroundColor: PartyGameTheme.accent + "1A" },
   agreeBtnDimmed: { opacity: 0.4 },
   agreeBtnEmoji: { fontSize: 36 },
   agreeBtnTxt: { ...Typography.caption, color: Colors.text, fontWeight: "700", textAlign: "center" },
 
   matchToast: {
-    position: "absolute", top: 0, alignSelf: "center", backgroundColor: CoupleColors.from,
+    position: "absolute", top: 0, alignSelf: "center", backgroundColor: PartyGameTheme.accentDark,
     borderRadius: BorderRadius.full, paddingVertical: Spacing.xs, paddingHorizontal: Spacing.md,
   },
   matchToastTxt: { ...Typography.caption, color: "#fff", fontWeight: "700" },
@@ -1492,18 +1491,18 @@ const styles = StyleSheet.create({
   floatingHeartTxt: { fontSize: 18 },
 
   // ── End-of-game compatibility score ──
-  compatPercentage: { fontSize: 56, fontWeight: "900", color: CoupleColors.to, marginTop: Spacing.md },
+  compatPercentage: { fontSize: 56, fontWeight: "900", color: PartyGameTheme.accent, marginTop: Spacing.md },
   compatMeterTrack: {
     width: "100%", height: 14, borderRadius: BorderRadius.full, backgroundColor: Colors.surfaceHigh,
     overflow: "hidden", marginTop: Spacing.sm, borderWidth: 1, borderColor: Colors.border,
   },
-  compatMeterFill: { height: "100%", borderRadius: BorderRadius.full, backgroundColor: CoupleColors.to },
+  compatMeterFill: { height: "100%", borderRadius: BorderRadius.full, backgroundColor: PartyGameTheme.accent },
   compatCountTxt: { ...Typography.caption, color: Colors.muted, marginTop: -Spacing.sm, marginBottom: Spacing.lg },
   shareCompatBtn: {
-    borderRadius: BorderRadius.lg, borderWidth: 1.5, borderColor: CoupleColors.to,
+    borderRadius: BorderRadius.lg, borderWidth: 1.5, borderColor: PartyGameTheme.accent,
     paddingVertical: Spacing.sm, paddingHorizontal: Spacing.xl, alignItems: "center", marginBottom: Spacing.md,
   },
-  shareCompatBtnTxt: { ...Typography.button, color: CoupleColors.to },
+  shareCompatBtnTxt: { ...Typography.button, color: PartyGameTheme.accent },
   // Off-screen ShareCard mount point — see the render comment above for why
   // it must still be mounted (not display:none) for the "Teilen" button to
   // capture it. Same pattern party.tsx uses for its own off-screen ShareCard.

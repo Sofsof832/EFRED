@@ -26,7 +26,7 @@ import { useLangStore, useProgressStore, useAuthStore, useNotificationStore } fr
 import { translations, type Lang } from "../../lib/i18n";
 import { flexRow } from "../../lib/rtl";
 import { useAccentColor } from "../../lib/useAccentColor";
-import { supabase, auth, questions as questionsApi, answers as answersApi, stats as statsApi, social } from "../../lib/supabase";
+import { supabase, auth, questions as questionsApi, answers as answersApi, stats as statsApi, social, engagement as engagementApi } from "../../lib/supabase";
 import type { Enums } from "../../lib/database.types";
 import { Avatar } from "../../components/Avatar";
 import { ComboBadge } from "../../components/ComboBadge";
@@ -56,7 +56,7 @@ import {
   decideDraftRestore, isDuplicateDailyAnswerError, isInvalidDailyDateError, publicationKey, hasAnsweredPublication,
 } from "../../lib/dailyAnswerGuard";
 import { answerPromptFor, applyStarter } from "../../lib/answerStarters";
-import { requestPermissionAndEnable, syncDailyReminder, shouldShowReEnablePrompt, maybeRetryPushTokenRegistration, scheduleCliffhangerReminder, isCliffhangerReminderScheduled } from "../../lib/notifications";
+import { requestPermissionAndEnable, syncDailyReminder, syncStreakGuard, shouldShowReEnablePrompt, maybeRetryPushTokenRegistration, scheduleCliffhangerReminder, isCliffhangerReminderScheduled } from "../../lib/notifications";
 import { ReactionBar } from "../../components/ReactionBar";
 import { ReportModal } from "../../components/ReportModal";
 import { CommentSection } from "../../components/CommentSection";
@@ -247,7 +247,22 @@ export default function HomeScreen() {
   // lets handleAnswerNow keep a draft only when returning to that same
   // question (lib/dailyTimer.ts draftOnReturn).
   const draftQuestionIdRef = useRef<string | null>(null);
-  const resetTimerExpiry = () => {
+  // Questions whose 90 s already ran out this session (key: id|daily date).
+  // Leaving the card (peek, next card) and coming back must not hand out a
+  // fresh 90 s — the expiry sticks to the question.
+  const expiredTimerKeysRef = useRef<Set<string>>(new Set());
+  const timerKeyRef = useRef<string | null>(null);
+  const timerKey = (questionId: string | null | undefined, dailyDate: string | null | undefined) =>
+    `${questionId ?? ""}|${dailyDate ?? ""}`;
+  const resetTimerExpiry = (questionId?: string | null, dailyDate?: string | null) => {
+    if (questionId && expiredTimerKeysRef.current.has(timerKey(questionId, dailyDate))) {
+      timeLeftRef.current = 0;
+      timerExpiredRef.current = true;
+      setTimerExpired(true);
+      setTimerStarted(true);
+      setTimeLeft(0);
+      return;
+    }
     timeLeftRef.current = ANSWER_TIME;
     timerExpiredRef.current = false;
     setTimerExpired(false);
@@ -1146,7 +1161,13 @@ export default function HomeScreen() {
         const rows = await answersApi.getDailyResults(questionId, dailyDate);
         console.log(`[Home] results refetch: question_id=${questionId} -> ${rows?.length ?? 0} answers`);
         if (cancelled || activeQuestionIdRef.current !== questionId || !rows || rows.length === 0) return;
-        const mapped: Answer[] = rows.map((r: any) => mapAnswerRow(r, r.id === submittedAnswerId.current));
+        // Own = the answer just sent, or any row written by this account (after
+        // an app restart submittedAnswerId is empty, and the player's own
+        // answer must not show a follow button or a reaction bar).
+        const myId = useAuthStore.getState().user?.id;
+        const mapped: Answer[] = rows.map((r: any) =>
+          mapAnswerRow(r, r.id === submittedAnswerId.current || (r.user_id != null && r.user_id === myId))
+        );
         // Own answer may have fallen outside the fetched window (newest N) —
         // keep it visible rather than letting the player lose sight of
         // their own submission, same merge shape as syncAnswerToBackend.
@@ -1486,6 +1507,10 @@ export default function HomeScreen() {
     // Chained after the stats write (see statsDone above).
     const persistedAnswerId = real.id;
     void statsDone.then(() => syncXPToBackend(persistedAnswerId));
+    // Push to the people who follow this player: "@x hat heute mitgespielt"
+    // — the server sends it only for the first card of the day, so five
+    // cards never mean five pushes. Fire-and-forget, never throws.
+    void engagementApi.notifyFriendAnswered(persistedAnswerId);
     // This whole function is fire-and-forget from submitAnswer
     // (not awaited by the phase-transition code), so by the time either
     // network round-trip below resolves, a fast player may have already
@@ -1813,8 +1838,12 @@ export default function HomeScreen() {
   const handleInputChange = (text: string) => {
     const next = text.slice(0, answerMax);
     draftQuestionIdRef.current = effectiveQuestionId;
+    // Time is up: the card is closed for writing (what was typed in time
+    // can still be played with the send button).
+    if (timerExpiredRef.current) return;
     if (!timerStarted && next.length > 0) {
       setTimerStarted(true);
+      timerKeyRef.current = timerKey(effectiveQuestionId, effectiveDailyDate);
       // Story cards (lib/dailyFive.ts usesTimer) take as long as they take.
       if (timerOn) startTimer();
     }
@@ -1856,6 +1885,7 @@ export default function HomeScreen() {
         isGuest: outcome.isGuest,
       });
       timerExpiredRef.current = true;
+      if (timerKeyRef.current) expiredTimerKeysRef.current.add(timerKeyRef.current);
       setTimerExpired(true);
     });
   };
@@ -2029,6 +2059,15 @@ export default function HomeScreen() {
       won: false,
     });
     addAnsweredQuestionId(publicationKey(effectiveQuestionId, effectiveDailyDate));
+    // Re-plan local reminders right away instead of on the next app open:
+    // with every card answered today's 19:00 slot goes, and the first
+    // answer of the day moves the streak warning to tomorrow evening.
+    const answeredNow = useAuthStore.getState().answeredQuestionIds;
+    if (dailyQuestions.length > 0 && dailyQuestions.every((r) => hasAnsweredPublication(answeredNow, r.id, r.daily_date))) {
+      syncDailyReminder(lang, true).catch(() => {});
+    } else if (streakResult.changed) {
+      syncStreakGuard(lang).catch(() => {});
+    }
     animateXP(xpResult.xpGained);
     if (xpResult.leveledUp) triggerLevelUp(xpResult.newLevel);
     // Phase 12 — changed:true means this genuinely moved streakDays today
@@ -2179,7 +2218,7 @@ export default function HomeScreen() {
   const handleNotificationPromptYes = async () => {
     setNotifBusy(true);
     try {
-      const granted = await requestPermissionAndEnable(lang);
+      const granted = await requestPermissionAndEnable(lang, "first_answer_prompt");
       if (!granted) showAlert("", t.notifications.permissionDeniedMsg);
     } catch (err) {
       console.error("[Home] notification permission request failed:", err);
@@ -2216,7 +2255,7 @@ export default function HomeScreen() {
     setTimeLeft(ANSWER_TIME);
     setTimerStarted(false);
     funnelRoundRef.current = newDailyFunnelRound();
-    resetTimerExpiry();
+    resetTimerExpiry(questionId, dailyDate);
     progressAnim.setValue(1);
     xpAnim.setValue(0);
     xpSlide.setValue(30);
@@ -2254,7 +2293,7 @@ export default function HomeScreen() {
     setTimeLeft(ANSWER_TIME);
     setTimerStarted(false);
     funnelRoundRef.current = newDailyFunnelRound();
-    resetTimerExpiry();
+    resetTimerExpiry(effectiveQuestionId, effectiveDailyDate);
     progressAnim.setValue(1);
     xpAnim.setValue(0);
     xpSlide.setValue(30);
@@ -2607,7 +2646,7 @@ export default function HomeScreen() {
         head={
           <View style={[styles.authorRow, flexRow(isRtl)]}>
             {renderAuthorLabel(a)}
-            {!a.isOwn && a.userId && currentUser && (() => {
+            {!a.isOwn && a.userId && currentUser && a.userId !== currentUser.id && (() => {
               const uid = a.userId as string;
               const isFollowing = followingIds.has(uid);
               return (
@@ -2837,6 +2876,7 @@ export default function HomeScreen() {
                               selectionColor={cardSuit.ink}
                               value={input}
                               onChangeText={handleInputChange}
+                              editable={!timerExpired}
                               multiline
                               maxLength={answerMax}
                               textAlignVertical="top"
@@ -2892,7 +2932,7 @@ export default function HomeScreen() {
                     on the player's own answer (the one that feeds it). */}
                 <View pointerEvents="none" style={[styles.cardCompanionWrap, { [isRtl ? "left" : "right"]: 14 } as any]}>
                   {companion ? (
-                    <Companion type={companion.id} stage={companionStage} size={70} mood={stageCompanionMood} />
+                    <Companion type={companion.id} stage={companionStage} size={70} mood={stageCompanionMood} render3d />
                   ) : (
                     <CompanionEgg size={70} />
                   )}
@@ -3288,7 +3328,7 @@ export default function HomeScreen() {
           <Animated.View pointerEvents="none" style={[styles.levelUpWrap, { opacity: goldTextOpacity }]}>
             <View style={styles.levelUpCompanion}>
               {companion ? (
-                <Companion ref={levelUpCompanionRef} type={companion.id} stage={companionStage} size={110} mood="hype" />
+                <Companion ref={levelUpCompanionRef} type={companion.id} stage={companionStage} size={110} mood="hype" render3d />
               ) : (
                 <CompanionEgg size={110} />
               )}

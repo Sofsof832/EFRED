@@ -11,33 +11,35 @@ import type { CompanionType } from "../lib/companions";
 export type StageImages = [ImageSourcePropType, ImageSourcePropType, ImageSourcePropType, ImageSourcePropType, ImageSourcePropType];
 
 export const COMPANION_IMAGES: Record<CompanionType, StageImages> = {
+  // The four painted companions use their 3D-rendered stills so the collection
+  // grid shows the same quality as the 3D stage, without the GL start-up cost.
   anka: [
-    require("../assets/companions/anka_1.png"),
-    require("../assets/companions/anka_2.png"),
-    require("../assets/companions/anka_3.png"),
-    require("../assets/companions/anka_4.png"),
-    require("../assets/companions/anka_5.png"),
+    require("../assets/companions3d/stills/anka_1.webp"),
+    require("../assets/companions3d/stills/anka_2.webp"),
+    require("../assets/companions3d/stills/anka_3.webp"),
+    require("../assets/companions3d/stills/anka_4.webp"),
+    require("../assets/companions3d/stills/anka_5.webp"),
   ],
   dschinn: [
-    require("../assets/companions/dschinn_1.png"),
-    require("../assets/companions/dschinn_2.png"),
-    require("../assets/companions/dschinn_3.png"),
-    require("../assets/companions/dschinn_4.png"),
-    require("../assets/companions/dschinn_5.png"),
+    require("../assets/companions3d/stills/dschinn_1.webp"),
+    require("../assets/companions3d/stills/dschinn_2.webp"),
+    require("../assets/companions3d/stills/dschinn_3.webp"),
+    require("../assets/companions3d/stills/dschinn_4.webp"),
+    require("../assets/companions3d/stills/dschinn_5.webp"),
   ],
   saqr: [
-    require("../assets/companions/saqr_1.png"),
-    require("../assets/companions/saqr_2.png"),
-    require("../assets/companions/saqr_3.png"),
-    require("../assets/companions/saqr_4.png"),
-    require("../assets/companions/saqr_5.png"),
+    require("../assets/companions3d/stills/saqr_1.webp"),
+    require("../assets/companions3d/stills/saqr_2.webp"),
+    require("../assets/companions3d/stills/saqr_3.webp"),
+    require("../assets/companions3d/stills/saqr_4.webp"),
+    require("../assets/companions3d/stills/saqr_5.webp"),
   ],
   layla: [
-    require("../assets/companions/layla_1.png"),
-    require("../assets/companions/layla_2.png"),
-    require("../assets/companions/layla_3.png"),
-    require("../assets/companions/layla_4.png"),
-    require("../assets/companions/layla_5.png"),
+    require("../assets/companions3d/stills/layla_1.webp"),
+    require("../assets/companions3d/stills/layla_2.webp"),
+    require("../assets/companions3d/stills/layla_3.webp"),
+    require("../assets/companions3d/stills/layla_4.webp"),
+    require("../assets/companions3d/stills/layla_5.webp"),
   ],
   // Vector-drawn placeholder art (see assets/companions/README.md) until the
   // painted versions in the same style as the other four exist.

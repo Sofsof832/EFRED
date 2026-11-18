@@ -18,9 +18,11 @@
                   "preview":  {
                                   "channel":  "preview",
                                   "distribution":  "internal",
+                                  "autoIncrement":  true,
                                   "ios":  {
                                               "simulator":  false,
-                                              "distribution":  "store"
+                                              "distribution":  "store",
+                                              "image":  "macos-sequoia-15.6-xcode-26.2"
                                           },
                                   "android":  {
                                                   "buildType":  "apk"

@@ -493,6 +493,16 @@ serve(withSentry("room-actions", async (req: Request) => {
       // would filter every round on a category no question has, silently
       // starving get_random_question for the room's whole lifetime.
       if (normalizedCategory === "mixed") normalizedCategory = null;
+      // Plus decks (supabase/sql/efred_plus.sql): while a deck is still
+      // Plus-first only a member may host it — the app already locks the
+      // tile, this is the server-side check. Anything else (no Plus, SQL
+      // not run yet, lookup failed) falls back to the mixed pool.
+      if (normalizedCategory?.startsWith("plusdeck_")) {
+        const { data: deckOk, error: deckErr } = await supabase.rpc("plus_deck_allowed", {
+          p_category: normalizedCategory, p_user: user?.id ?? null,
+        });
+        if (deckErr || deckOk !== true) normalizedCategory = null;
+      }
 
       // Generate unique code
       let code: string;

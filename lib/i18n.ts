@@ -1,3 +1,5 @@
+import { joinUrl } from "./links";
+
 export type Lang = "DE" | "AR" | "EN";
 export const LANGS: Lang[] = ["EN", "DE", "AR"];
 
@@ -298,6 +300,174 @@ export interface Translations {
     allResults: string;
     playAgain: string;
   };
+  // EFRED Plus + ads (app/plus.tsx, app/plus-look.tsx, app/plus-stats.tsx,
+  // components/PlusEntry.tsx, components/AdBanner.tsx).
+  plus: {
+    name: string;
+    badge: string;
+    founderBadge: string;
+    tagline: string;
+    benefitTitle: { noAds: string; looks: string; decks: string; streak: string; room: string; stats: string; badge: string; founder: string };
+    benefitBody: { noAds: string; looks: string; decks: string; streak: string; room: string; stats: string; badge: string; founder: string };
+    streakSaveReady: string;
+    streakSaveUsed: (date: string) => string;
+    openRoom: string;
+    roomTitle: string;
+    roomIntro: string;
+    roomTheme: string;
+    roomGreeting: string;
+    roomGreetingPlaceholder: string;
+    roomPreviewTitle: (host: string) => string;
+    roomDisallowed: string;
+    monthly: string;
+    annual: string;
+    perMonth: string;
+    perYear: string;
+    save: (pct: number) => string;
+    trial: (days: number) => string;
+    cta: string;
+    ctaTrial: (days: number) => string;
+    restore: string;
+    restoreNone: string;
+    legal: string;
+    terms: string;
+    privacy: string;
+    soon: string;
+    signInFirst: string;
+    purchaseFailed: string;
+    welcomeTitle: string;
+    welcomeBody: string;
+    memberTitle: string;
+    memberFounder: string;
+    renews: (date: string) => string;
+    ends: (date: string) => string;
+    manage: string;
+    openLooks: string;
+    openStats: string;
+    entryTitle: string;
+    entrySub: string;
+    entryMemberSub: string;
+    adFree: string;
+    adLabel: string;
+    removeAds: string;
+    skin: string;
+    skinOriginal: string;
+    sourceGift: string;
+    sourceAdmin: string;
+    adminTitle: string;
+    adminIntro: string;
+    adminSearch: string;
+    adminPaying: (n: number) => string;
+    adminGrant: (days: number | null) => string;
+    adminRevoke: string;
+    adminGifts: string;
+    adminNoGifts: string;
+    adminUntil: (date: string) => string;
+    adminForever: string;
+    adminExpired: string;
+    adminHasStore: string;
+    adminIsAdmin: string;
+    adminHasGift: string;
+    adminFailed: string;
+    adminEntry: string;
+    looksTitle: string;
+    looksIntro: string;
+    aura: string;
+    emblem: string;
+    frame: string;
+    none: string;
+    save_: string;
+    saved: string;
+    saveFailed: string;
+    lockedHint: string;
+    tryFree: string;
+    tryFreeSub: string;
+    trialActive: (hours: number) => string;
+    trialTooSoon: string;
+    adUnavailable: string;
+    statsTitle: string;
+    statsLocked: string;
+    statAnswers: string;
+    statActiveDays: string;
+    statLongestStreak: string;
+    statWins: string;
+    statVotes: string;
+    statReactions: string;
+    statBestHour: string;
+    statPercentile: (pct: number) => string;
+    statWeeks: string;
+    statWeekdays: string;
+    weekdayShort: [string, string, string, string, string, string, string];
+    statCategories: string;
+    statTopReactions: string;
+    statTopAnswer: string;
+    statLanguages: string;
+    statsEmpty: string;
+    hourLabel: (h: number) => string;
+  };
+  // Creator-Bühne (app/stage/host.tsx, app/stage/[code].tsx).
+  stage: {
+    title: string;
+    liveWith: (host: string) => string;
+    namePlaceholder: string;
+    answerPlaceholder: string;
+    send: string;
+    sent: (host: string) => string;
+    answersCount: (n: number) => string;
+    shownTitle: string;
+    noneShown: string;
+    winner: string;
+    closed: string;
+    notFound: string;
+    loading: string;
+    errRateLimited: string;
+    errDisallowed: string;
+    errFull: string;
+    errDuplicate: string;
+    errFailed: string;
+    hostIntro: string;
+    questionPlaceholder: string;
+    open: string;
+    linkLabel: string;
+    copyLink: string;
+    copied: string;
+    shareLink: string;
+    shareMessage: (question: string, url: string) => string;
+    pending: string;
+    shownTab: string;
+    hiddenTab: string;
+    show: string;
+    hide: string;
+    pickWinner: string;
+    empty: string;
+    counts: (total: number, pending: number) => string;
+    closeRound: string;
+    newRound: string;
+    roundClosed: string;
+    notCreator: string;
+    profileEntry: string;
+    profileEntrySub: string;
+    bigView: string;
+    listView: string;
+  };
+  // Language comparison on answers (lib/answerLanguage.ts).
+  worldAnswers: {
+    compareTitle: string;
+    all: string;
+    langName: { de: string; ar: string; en: string };
+  };
+  // Links from outside (lib/links.ts): /join/<CODE> landing, the web
+  // build's "get the app" banner.
+  webLinks: {
+    joinLoading: string;
+    joinNotFound: string;
+    goHome: string;
+    getAppTitle: string;
+    getAppBody: string;
+    appStore: string;
+    playStore: string;
+    dismiss: string;
+  };
   party: {
     question: string;
     playWithFriends: string;
@@ -431,6 +601,12 @@ export interface Translations {
     passwordLabel: string;
     submitLogin: string;
     submitSignup: string;
+    emailTakenMsg: string;
+    usernameTakenMsg: string;
+    birthYearLabel: string;
+    birthYearPlaceholder: string;
+    birthYearInvalidMsg: string;
+    tooYoungMsg: (minAge: number) => string;
     legalTextBefore: string;
     legalTextTerms: string;
     legalTextBetween: string;
@@ -646,6 +822,10 @@ export interface Translations {
     doneCount: (done: number, total: number) => string;
     hostMoveOnBtn: string;
     relaxedBadge: string;
+    // Reveal screens of the round-based modes: the next round starts by itself.
+    autoNextIn: (seconds: number) => string;
+    autoEndIn: (seconds: number) => string;
+    autoNextNow: string;
     timerOff: string;
     timerOn: (seconds: number) => string;
     timerHostHint: string;
@@ -897,6 +1077,7 @@ export interface Translations {
     prePromptYes: string;
     prePromptLater: string;
     dailyReminderBody: string;
+    streakGuardBody: (days: number) => string;
     settingsLabel: string;
     settingsHint: string;
     permissionDeniedMsg: string;
@@ -926,6 +1107,12 @@ export interface Translations {
     answerRemovedText: string;
     commentRemovedText: string;
     profileQuestionPublishedText: (name: string) => string;
+    // "Alle" | "Für dich" (friends' answers to today's cards)
+    allTab: string;
+    forYouTab: string;
+    forYouEmpty: string;
+    forYouNoFollows: string;
+    forYouFindFriends: string;
     justNowLabel: string;
     minutesAgoLabel: (n: number) => string;
     hoursAgoLabel: (n: number) => string;
@@ -1772,8 +1959,8 @@ export const translations: Record<Lang, Translations> = {
         perspective:  { placeholder: "Wie siehst du das aus deiner Sicht?", starters: ["Aus meiner Sicht", "Ich kann verstehen, dass"] },
       },
       starterChipA11y: (s) => `Satzanfang einfügen: ${s}`,
-      timeUpDraftKept: (s) => `⏰ Die ${s} Sekunden sind vorbei – deine Antwort bleibt erhalten. Du kannst sie weiter bearbeiten und absenden, wann du willst. Nichts wird automatisch gesendet.`,
-      timeUpEmpty: (s) => `⏰ Die ${s} Sekunden sind vorbei – du kannst trotzdem noch antworten und selbst absenden.`,
+      timeUpDraftKept: (s) => `⏰ Die ${s} Sekunden sind vorbei – schreiben geht nicht mehr. Spiel jetzt aus, was du geschrieben hast.`,
+      timeUpEmpty: (s) => `⏰ Die ${s} Sekunden sind vorbei – diese Karte ist verfallen. Schau dir die Antworten an oder nimm die nächste Karte.`,
       alreadyAnsweredMsg: "Du hast diese Frage mit deinem Konto schon beantwortet. Hier ist deine gespeicherte Antwort – eine zweite Antwort ist nicht möglich.",
       yourAnswerTitle: "Deine Antwort",
       ownNoReactionsYet: "Noch keine Reaktionen – die anderen sehen deine Antwort jetzt.",
@@ -1817,6 +2004,177 @@ export const translations: Record<Lang, Translations> = {
       allResults:  "Alle Ergebnisse",
       playAgain:   "↺  Neue Runde",
     },
+    plus: {
+      name:         "EFRED Plus",
+      badge:        "PLUS",
+      founderBadge: "GRÜNDER",
+      tagline:      "Dein EFRED. Ohne Werbung, mit deinem Look.",
+      benefitTitle: { noAds: "Keine Werbung", looks: "Begleiter-Skins", decks: "Exklusive Decks", streak: "Streak-Schutz", room: "Dein Raum-Design", stats: "Deine Statistiken", badge: "Plus-Abzeichen", founder: "Gründer-Status" },
+      streakSaveReady: "🛡️ Streak-Schutz bereit: Ein verpasster Tag pro Monat kostet dich nicht deine Serie.",
+      streakSaveUsed:  (d) => `🛡️ Streak-Schutz diesen Monat genutzt (${d}). Nächsten Monat ist er wieder da.`,
+      openRoom:        "Raum-Design",
+      roomTitle:       "Raum-Design",
+      roomIntro:       "So begrüßt dein Raum alle, die beitreten.",
+      roomTheme:       "Farbe",
+      roomGreeting:    "Begrüßung",
+      roomGreetingPlaceholder: "z. B. Willkommen in meiner Runde!",
+      roomPreviewTitle: (h) => `👑 Raum von @${h}`,
+      roomDisallowed:  "Diese Begrüßung können wir so nicht annehmen.",
+      benefitBody:  {
+        noAds:   "Nie wieder Anzeigen – nicht nach Runden, nicht im Profil.",
+        looks:   "Verwandle deinen Begleiter komplett: Goldkönig, Kosmos, Neon, Eiskristall und mehr – mit eigenem Leuchten und Effekten. Dazu Krone, Zylinder oder Sonnenbrille. Alle sehen es auf deinem Profil.",
+        decks:   "Jeden Monat ein neues Kartendeck zuerst für Plus. Als Gastgeber schaltest du es für deine ganze Runde frei.",
+        streak:  "Einmal im Monat darfst du einen Tag verpassen, ohne deine Serie zu verlieren.",
+        room:    "Deine Räume begrüßen alle mit deiner Farbe und deinem Spruch.",
+        stats:   "Beste Uhrzeit, stärkste Antwort, längste Serie, Reaktionen und dein Platz in der Community.",
+        badge:   "Die Krone neben deinem Namen zeigt allen: Du gehörst dazu.",
+        founder: "Wer jetzt dabei ist, bleibt Gründer-Mitglied – das Abzeichen gibt es später nicht mehr.",
+      },
+      monthly:      "Monatlich",
+      annual:       "Jährlich",
+      perMonth:     "pro Monat",
+      perYear:      "pro Jahr",
+      save:         (p) => `${p} % sparen`,
+      trial:        (d) => `${d} Tage gratis testen`,
+      cta:          "Plus holen",
+      ctaTrial:     (d) => `${d} Tage gratis starten`,
+      restore:      "Käufe wiederherstellen",
+      restoreNone:  "Kein aktives Abo gefunden.",
+      legal:        "Das Abo verlängert sich automatisch zum angezeigten Preis, bis du es kündigst. Kündigen kannst du jederzeit in den Einstellungen deines Stores, spätestens 24 Stunden vor Ablauf.",
+      terms:        "Nutzungsbedingungen",
+      privacy:      "Datenschutz",
+      soon:         "EFRED Plus startet bald.",
+      signInFirst:  "Melde dich an, um EFRED Plus zu holen.",
+      purchaseFailed: "Der Kauf hat nicht geklappt. Es wurde nichts abgebucht.",
+      welcomeTitle: "Willkommen bei EFRED Plus 👑",
+      welcomeBody:  "Schön, dass du dabei bist. Die Werbung ist weg – jetzt gib deinem Begleiter seinen Look.",
+      memberTitle:  "Du bist Plus-Mitglied",
+      memberFounder: "Gründer-Mitglied",
+      renews:       (d) => `Verlängert sich am ${d}`,
+      ends:         (d) => `Läuft bis ${d}`,
+      manage:       "Abo verwalten",
+      openLooks:    "Begleiter-Look",
+      openStats:    "Meine Statistiken",
+      entryTitle:   "✨ EFRED Plus",
+      entrySub:     "Keine Werbung, eigener Look, Statistiken",
+      entryMemberSub: "Look, Statistiken, Abo",
+      adFree:       "Werbefrei mit Plus",
+      adLabel:      "Anzeige",
+      removeAds:    "Werbung entfernen",
+      skin:         "Skin",
+      skinOriginal: "Original",
+      sourceGift:   "Dein Plus ist ein Geschenk von EFRED.",
+      sourceAdmin:  "Als Admin hast du Plus automatisch.",
+      adminTitle:   "Plus verwalten",
+      adminIntro:   "Schalte Plus für Spieler frei – für Creator, Freunde oder Tester. Admins haben Plus automatisch.",
+      adminSearch:  "Benutzername suchen …",
+      adminPaying:  (n) => `${n} zahlende Mitglieder`,
+      adminGrant:   (d) => d === null ? "Dauerhaft" : d >= 365 ? "1 Jahr" : `${d} Tage`,
+      adminRevoke:  "Entziehen",
+      adminGifts:   "Freigeschaltet",
+      adminNoGifts: "Noch niemand freigeschaltet.",
+      adminUntil:   (d) => `bis ${d}`,
+      adminForever: "dauerhaft",
+      adminExpired: "abgelaufen",
+      adminHasStore: "zahlt selbst",
+      adminIsAdmin: "Admin",
+      adminHasGift: "freigeschaltet",
+      adminFailed:  "Das hat nicht geklappt.",
+      adminEntry:   "👑 Plus verwalten",
+      looksTitle:   "Begleiter-Look",
+      looksIntro:   "So sehen dich alle auf deinem Profil.",
+      aura:         "Aura",
+      emblem:       "Outfit",
+      frame:        "Namensfarbe",
+      none:         "Ohne",
+      save_:        "Look speichern",
+      saved:        "Gespeichert ✓",
+      saveFailed:   "Speichern hat nicht geklappt.",
+      lockedHint:   "Looks gehören zu EFRED Plus.",
+      tryFree:      "24 Stunden gratis ausprobieren",
+      tryFreeSub:   "Schau ein kurzes Video",
+      trialActive:  (h) => `Looks noch ${h} Std. freigeschaltet`,
+      trialTooSoon: "Das geht einmal am Tag. Morgen wieder!",
+      adUnavailable: "Gerade ist kein Video verfügbar. Versuch es später.",
+      statsTitle:   "Meine Statistiken",
+      statsLocked:  "Die Statistiken gehören zu EFRED Plus.",
+      statAnswers:  "Antworten",
+      statActiveDays: "Aktive Tage",
+      statLongestStreak: "Längste Serie",
+      statWins:     "Siege",
+      statVotes:    "Stimmen",
+      statReactions: "Reaktionen",
+      statBestHour: "Deine beste Uhrzeit",
+      statPercentile: (p) => `Mehr XP als ${p} % aller Spieler`,
+      statWeeks:    "Letzte 12 Wochen",
+      statWeekdays: "Deine Wochentage",
+      weekdayShort: ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"],
+      statCategories: "Lieblingskategorien",
+      statTopReactions: "So reagieren andere auf dich",
+      statTopAnswer: "Deine stärkste Antwort",
+      statLanguages: "Deine Sprachen",
+      statsEmpty:   "Noch keine Daten – beantworte ein paar Fragen.",
+      hourLabel:    (h) => `${h} Uhr`,
+    },
+    stage: {
+      title:             "Creator-Bühne",
+      liveWith:          (h) => `Live mit @${h}`,
+      namePlaceholder:   "Dein Name",
+      answerPlaceholder: "Deine Antwort …",
+      send:              "Senden",
+      sent:              (h) => `Angekommen! @${h} sieht deine Antwort zuerst und entscheidet, ob sie gezeigt wird.`,
+      answersCount:      (n) => n === 1 ? "1 Antwort" : `${n} Antworten`,
+      shownTitle:        "Gerade auf der Bühne",
+      noneShown:         "Noch keine Antwort auf der Bühne.",
+      winner:            "🏆 Gewinner",
+      closed:            "Diese Runde ist vorbei. Danke fürs Mitmachen!",
+      notFound:          "Diese Bühne gibt es nicht. Prüf den Link.",
+      loading:           "Bühne wird geladen …",
+      errRateLimited:    "Kurz durchatmen – gleich kannst du wieder senden.",
+      errDisallowed:     "Diese Antwort können wir so nicht annehmen.",
+      errFull:           "Du hast für diese Runde schon genug Antworten geschickt.",
+      errDuplicate:      "Diese Antwort hast du schon geschickt.",
+      errFailed:         "Senden hat nicht geklappt. Versuch es nochmal.",
+      hostIntro:         "Stell deinen Live-Zuschauern eine Frage. Sie antworten im Browser ohne App – du siehst alles zuerst und entscheidest, was gezeigt wird.",
+      questionPlaceholder: "Deine Frage an die Zuschauer …",
+      open:              "Bühne öffnen",
+      linkLabel:         "Link für deine Zuschauer",
+      copyLink:          "Link kopieren",
+      copied:            "Kopiert ✓",
+      shareLink:         "Teilen",
+      shareMessage:      (q, url) => `${q}\nAntworte hier, ohne App: ${url}`,
+      pending:           "Neu",
+      shownTab:          "Gezeigt",
+      hiddenTab:         "Ausgeblendet",
+      show:              "Zeigen",
+      hide:              "Ausblenden",
+      pickWinner:        "Gewinner",
+      empty:             "Noch keine Antworten. Teile den Link im Live.",
+      counts:            (t, p) => `${t} Antworten · ${p} neu`,
+      closeRound:        "Runde beenden",
+      newRound:          "Neue Runde",
+      roundClosed:       "Runde beendet.",
+      notCreator:        "Die Creator-Bühne ist nur für freigeschaltete Creator.",
+      profileEntry:      "🎤 Creator-Bühne",
+      profileEntrySub:   "Frag deine Live-Zuschauer",
+      bigView:           "Bühnen-Ansicht",
+      listView:          "Liste",
+    },
+    worldAnswers: {
+      compareTitle:   "So antwortet die Welt",
+      all:            "Alle",
+      langName:       { de: "Deutsch", ar: "Arabisch", en: "Englisch" },
+    },
+    webLinks: {
+      joinLoading:  "Raum wird gesucht …",
+      joinNotFound: "Diesen Raum gibt es nicht mehr. Vielleicht ist das Spiel schon vorbei.",
+      goHome:       "Zur Startseite",
+      getAppTitle:  "EFRED als App",
+      getAppBody:   "Tägliche Karten, Begleiter und Benachrichtigungen gibt es in der App.",
+      appStore:     "App Store",
+      playStore:    "Google Play",
+      dismiss:      "Schließen",
+    },
     party: {
       question:         "Was wäre wenn du für einen Monat kein Internet hättest?",
       playWithFriends:  "Spiele mit Freunden",
@@ -1845,7 +2203,7 @@ export const translations: Record<Lang, Translations> = {
       copyCode:         "📋 Code kopieren",
       copiedConfirm:    "Kopiert!",
       shareInvite:      "📤 Teilen",
-      shareMessage:     (code) => `Spiel mit mir bei EFRED! 🎮 Code: ${code} — lade die App und tritt bei: efred.app`,
+      shareMessage:     (code) => `Spiel mit mir bei EFRED! 🎮 Code: ${code} — tritt hier bei, auch ohne App: ${joinUrl(code)}`,
       playersReady:     (n) => `${n} Spieler bereit`,
       startGame:        "Spiel starten",
       hostHint:         "Nur der Host kann das Spiel starten",
@@ -1922,6 +2280,12 @@ export const translations: Record<Lang, Translations> = {
       passwordLabel:       "Passwort",
       submitLogin:         "Einloggen",
       submitSignup:        "Profil erstellen",
+      emailTakenMsg:       "Mit dieser E-Mail gibt es schon ein Konto. Melde dich bitte an.",
+      usernameTakenMsg:    "Dieser Benutzername ist schon vergeben. Bitte wähle einen anderen.",
+      birthYearLabel:      "Geburtsjahr",
+      birthYearPlaceholder: "z. B. 1998",
+      birthYearInvalidMsg: "Bitte gib dein Geburtsjahr mit vier Ziffern ein.",
+      tooYoungMsg:         (minAge) => `efred ist ab ${minAge} Jahren. Ein Konto kannst du leider noch nicht anlegen.`,
       legalTextBefore:     "Mit der Registrierung stimmst du unseren ",
       legalTextTerms:      "Nutzungsbedingungen",
       legalTextBetween:    " und der ",
@@ -2075,6 +2439,9 @@ export const translations: Record<Lang, Translations> = {
       doneCount:          (done, total) => `${done}/${total} fertig`,
       hostMoveOnBtn:      "Nicht mehr warten — weiter",
       relaxedBadge:       "😌 Entspannt · kein Zeitdruck",
+      autoNextIn:         (s) => `⏭ Nächste Runde in ${s} s`,
+      autoEndIn:          (s) => `🏁 Endstand in ${s} s`,
+      autoNextNow:        "Jetzt weiter",
       timerOff:           "😌 Ohne Zeitdruck",
       timerOn:            (s) => `⏱ Mit Zeitdruck · ${s} s`,
       timerHostHint:      "Tippen zum Umschalten",
@@ -2348,6 +2715,7 @@ export const translations: Record<Lang, Translations> = {
       prePromptYes:        "Ja, erinnere mich",
       prePromptLater:      "Später",
       dailyReminderBody:   "🌍 Die Welt denkt heute über etwas Neues nach...",
+      streakGuardBody:     (days) => `🔥 Dein Streak von ${days} ${days === 1 ? "Tag" : "Tagen"} endet heute Nacht. Eine Karte reicht, um ihn zu halten.`,
       timeCapsuleReadyBody: "📬 Eine Nachricht von dir wartet!",
       settingsLabel:       "Tägliche Erinnerung",
       settingsHint:        "Erinnert dich um 19 Uhr, falls du die Tagesfragen noch nicht beantwortet hast.",
@@ -2367,6 +2735,11 @@ export const translations: Record<Lang, Translations> = {
       answerRemovedText:  "Deine Antwort wurde entfernt.",
       commentRemovedText: "Dein Kommentar wurde entfernt.",
       profileQuestionPublishedText: (name) => `${name} hat eine neue Frage veröffentlicht`,
+      allTab:          "Alle",
+      forYouTab:       "Für dich",
+      forYouEmpty:     "Von deinen Freunden hat heute noch niemand gespielt. Schau später nochmal rein.",
+      forYouNoFollows: "Folge Freunden – dann siehst du hier, was sie heute auf die Karten geantwortet haben.",
+      forYouFindFriends: "Freunde finden",
       justNowLabel:    "Gerade eben",
       minutesAgoLabel: (n) => `vor ${n} Min.`,
       hoursAgoLabel:   (n) => `vor ${n} Std.`,
@@ -2473,7 +2846,7 @@ export const translations: Record<Lang, Translations> = {
       copyCode:             "📋 Code kopieren",
       copiedConfirm:        "Kopiert!",
       shareInvite:          "📤 Teilen",
-      shareMessage:         (code) => `Lass uns bei EFRED spielen 💜 Code: ${code}`,
+      shareMessage:         (code) => `Lass uns bei EFRED spielen 💜 Code: ${code} — ${joinUrl(code)}`,
       waitingForPartner:    "Warte auf deinen Partner…",
       levelNames:           ["Erster Blick", "Schmetterlinge", "Funkenflug", "Verlangen", "Echte Worte", "Angekommen", "Ungeschützt", "Seelenbund"],
       levelUpTitle:    (i) => ([
@@ -2546,7 +2919,7 @@ export const translations: Record<Lang, Translations> = {
       copyCode:             "📋 Code kopieren",
       copiedConfirm:        "Kopiert!",
       shareInvite:          "📤 Teilen",
-      shareMessage:         (code) => `Spiel mit mir "Wer hat das gesagt?" bei EFRED! 🕵️ Code: ${code} — lade die App und tritt bei: efred.app`,
+      shareMessage:         (code) => `Spiel mit mir "Wer hat das gesagt?" bei EFRED! 🕵️ Code: ${code} — tritt hier bei, auch ohne App: ${joinUrl(code)}`,
       playersReady:         (n) => `${n} Spieler bereit`,
       startGame:            "Spiel starten",
       hostHint:             "Nur der Host kann das Spiel starten",
@@ -2599,7 +2972,7 @@ export const translations: Record<Lang, Translations> = {
       copyCode:             "📋 Code kopieren",
       copiedConfirm:        "Kopiert!",
       shareInvite:          "📤 Teilen",
-      shareMessage:         (code) => `Spiel mit mir "Der Hochstapler" bei EFRED! 🎭 Code: ${code} — lade die App und tritt bei: efred.app`,
+      shareMessage:         (code) => `Spiel mit mir "Der Hochstapler" bei EFRED! 🎭 Code: ${code} — tritt hier bei, auch ohne App: ${joinUrl(code)}`,
       playersReady:         (n) => `${n} Spieler bereit`,
       startGame:            "Spiel starten",
       hostHint:             "Nur der Host kann das Spiel starten",
@@ -2658,7 +3031,7 @@ export const translations: Record<Lang, Translations> = {
       copyCode:                     "📋 Code kopieren",
       copiedConfirm:                "Kopiert!",
       shareInvite:                  "📤 Teilen",
-      shareMessage:                 (code) => `Spiel mit mir "Errate meine Antwort" bei EFRED! 🔮 Code: ${code} — lade die App und tritt bei: efred.app`,
+      shareMessage:                 (code) => `Spiel mit mir "Errate meine Antwort" bei EFRED! 🔮 Code: ${code} — tritt hier bei, auch ohne App: ${joinUrl(code)}`,
       playersReady:                 (n) => `${n} Spieler bereit`,
       startGame:                    "Spiel starten",
       hostHint:                     "Nur der Host kann das Spiel starten",
@@ -3123,8 +3496,8 @@ export const translations: Record<Lang, Translations> = {
         perspective:  { placeholder: "كيف ترى ذلك من وجهة نظرك؟", starters: ["من وجهة نظري،", "أفهم أن"] },
       },
       starterChipA11y: (s) => `إدراج بداية الجملة: ${s}`,
-      timeUpDraftKept: (s) => `⏰ انتهت الـ${s} ثانية – إجابتك محفوظة هنا. يمكنك متابعة تعديلها وإرسالها متى شئت. لن يُرسل شيء تلقائياً.`,
-      timeUpEmpty: (s) => `⏰ انتهت الـ${s} ثانية – ما زال بإمكانك كتابة إجابة وإرسالها بنفسك.`,
+      timeUpDraftKept: (s) => `⏰ انتهت الـ${s} ثانية – لم يعد بإمكانك الكتابة. العب الآن ما كتبته.`,
+      timeUpEmpty: (s) => `⏰ انتهت الـ${s} ثانية – انتهت صلاحية هذه البطاقة. شاهد الإجابات أو خذ البطاقة التالية.`,
       alreadyAnsweredMsg: "لقد أجبت عن هذا السؤال بحسابك من قبل. هذه إجابتك المحفوظة – لا يمكن إرسال إجابة ثانية.",
       yourAnswerTitle: "إجابتك",
       ownNoReactionsYet: "لا توجد تفاعلات بعد – يمكن للآخرين رؤية إجابتك الآن.",
@@ -3168,6 +3541,178 @@ export const translations: Record<Lang, Translations> = {
       allResults:  "جميع النتائج",
       playAgain:   "↺  جولة جديدة",
     },
+    plus: {
+      name:         "EFRED Plus",
+      badge:        "PLUS",
+      founderBadge: "مؤسِّس",
+      tagline:      "EFRED على طريقتك. بلا إعلانات وبمظهرك الخاص.",
+      benefitTitle: { noAds: "بلا إعلانات", looks: "هيئات المرافق", decks: "مجموعات حصرية", streak: "حماية السلسلة", room: "تصميم غرفتك", stats: "إحصاءاتك", badge: "شارة Plus", founder: "لقب المؤسِّس" },
+      streakSaveReady: "🛡️ حماية السلسلة جاهزة: يوم واحد فائت في الشهر لا يُفقدك سلسلتك.",
+      streakSaveUsed:  (d) => `🛡️ استُخدمت حماية السلسلة هذا الشهر (${d}). تعود الشهر القادم.`,
+      openRoom:        "تصميم الغرفة",
+      roomTitle:       "تصميم الغرفة",
+      roomIntro:       "هكذا ترحّب غرفتك بكل من ينضم.",
+      roomTheme:       "اللون",
+      roomGreeting:    "الترحيب",
+      roomGreetingPlaceholder: "مثلًا: أهلًا بكم في جلستي!",
+      roomPreviewTitle: (h) => `👑 غرفة @${h}`,
+      roomDisallowed:  "لا يمكننا قبول هذا الترحيب بهذا الشكل.",
+      benefitBody:  {
+        noAds:   "لا إعلانات بعد اليوم – لا بعد الجولات ولا في الملف الشخصي.",
+        looks:   "حوّل مرافقك بالكامل: الملك الذهبي، الكون، نيون، بلّور الجليد وغيرها – بتوهّج ومؤثرات خاصة. ومعها تاج أو قبعة أو نظارة شمسية. الجميع يراه في ملفك.",
+        decks:   "كل شهر مجموعة بطاقات جديدة لأعضاء Plus أولًا. وحين تستضيف، تفتحها لكل من في غرفتك.",
+        streak:  "مرة في الشهر يمكنك تفويت يوم دون أن تخسر سلسلتك.",
+        room:    "غرفك ترحّب بالجميع بلونك وعبارتك.",
+        stats:   "أفضل ساعة لك، أقوى إجابة، أطول سلسلة، التفاعلات وترتيبك بين اللاعبين.",
+        badge:   "التاج بجانب اسمك يُظهر للجميع أنك من الأعضاء.",
+        founder: "من ينضم الآن يبقى عضوًا مؤسِّسًا – هذه الشارة لن تتوفر لاحقًا.",
+      },
+      monthly:      "شهري",
+      annual:       "سنوي",
+      perMonth:     "شهريًا",
+      perYear:      "سنويًا",
+      save:         (p) => `وفّر ${p}٪`,
+      trial:        (d) => `${d} أيام تجربة مجانية`,
+      cta:          "احصل على Plus",
+      ctaTrial:     (d) => `ابدأ ${d} أيام مجانًا`,
+      restore:      "استعادة المشتريات",
+      restoreNone:  "لم نجد اشتراكًا فعّالًا.",
+      legal:        "يتجدد الاشتراك تلقائيًا بالسعر المعروض حتى تلغيه. يمكنك الإلغاء في أي وقت من إعدادات المتجر، قبل 24 ساعة على الأقل من موعد التجديد.",
+      terms:        "شروط الاستخدام",
+      privacy:      "الخصوصية",
+      soon:         "EFRED Plus قريبًا.",
+      signInFirst:  "سجّل الدخول للحصول على EFRED Plus.",
+      purchaseFailed: "لم تكتمل عملية الشراء. لم يُخصم أي مبلغ.",
+      welcomeTitle: "أهلًا بك في EFRED Plus 👑",
+      welcomeBody:  "سعداء بانضمامك. اختفت الإعلانات – والآن اختر مظهر مرافقك.",
+      memberTitle:  "أنت عضو Plus",
+      memberFounder: "عضو مؤسِّس",
+      renews:       (d) => `يتجدد في ${d}`,
+      ends:         (d) => `ينتهي في ${d}`,
+      manage:       "إدارة الاشتراك",
+      openLooks:    "مظهر المرافق",
+      openStats:    "إحصاءاتي",
+      entryTitle:   "✨ EFRED Plus",
+      entrySub:     "بلا إعلانات، مظهر خاص، إحصاءات",
+      entryMemberSub: "المظهر، الإحصاءات، الاشتراك",
+      adFree:       "بلا إعلانات مع Plus",
+      adLabel:      "إعلان",
+      removeAds:    "إزالة الإعلانات",
+      skin:         "الهيئة",
+      skinOriginal: "الأصلي",
+      sourceGift:   "اشتراكك في Plus هدية من EFRED.",
+      sourceAdmin:  "بصفتك مشرفًا، لديك Plus تلقائيًا.",
+      adminTitle:   "إدارة Plus",
+      adminIntro:   "فعّل Plus للاعبين – لصنّاع المحتوى أو الأصدقاء أو المختبرين. المشرفون لديهم Plus تلقائيًا.",
+      adminSearch:  "ابحث عن اسم المستخدم …",
+      adminPaying:  (n) => `${n} أعضاء يدفعون`,
+      adminGrant:   (d) => d === null ? "دائم" : d >= 365 ? "سنة" : `${d} يومًا`,
+      adminRevoke:  "سحب",
+      adminGifts:   "المفعَّلون",
+      adminNoGifts: "لم يُفعَّل أحد بعد.",
+      adminUntil:   (d) => `حتى ${d}`,
+      adminForever: "دائم",
+      adminExpired: "منتهٍ",
+      adminHasStore: "يدفع بنفسه",
+      adminIsAdmin: "مشرف",
+      adminHasGift: "مفعَّل",
+      adminFailed:  "تعذّر تنفيذ ذلك.",
+      adminEntry:   "👑 إدارة Plus",
+
+      looksTitle:   "مظهر المرافق",
+      looksIntro:   "هكذا يراك الجميع في ملفك الشخصي.",
+      aura:         "الهالة",
+      emblem:       "الزيّ",
+      frame:        "لون الاسم",
+      none:         "بدون",
+      save_:        "حفظ المظهر",
+      saved:        "تم الحفظ ✓",
+      saveFailed:   "تعذّر الحفظ.",
+      lockedHint:   "المظاهر جزء من EFRED Plus.",
+      tryFree:      "جرّبها 24 ساعة مجانًا",
+      tryFreeSub:   "شاهد فيديو قصيرًا",
+      trialActive:  (h) => `المظاهر متاحة لـ ${h} ساعة أخرى`,
+      trialTooSoon: "هذا متاح مرة في اليوم. عُد غدًا!",
+      adUnavailable: "لا يوجد فيديو متاح الآن. حاول لاحقًا.",
+      statsTitle:   "إحصاءاتي",
+      statsLocked:  "الإحصاءات جزء من EFRED Plus.",
+      statAnswers:  "إجابات",
+      statActiveDays: "أيام نشطة",
+      statLongestStreak: "أطول سلسلة",
+      statWins:     "انتصارات",
+      statVotes:    "أصوات",
+      statReactions: "تفاعلات",
+      statBestHour: "أفضل ساعة لك",
+      statPercentile: (p) => `نقاطك أكثر من ${p}٪ من اللاعبين`,
+      statWeeks:    "آخر 12 أسبوعًا",
+      statWeekdays: "أيامك في الأسبوع",
+      weekdayShort: ["إث", "ثل", "أر", "خم", "جم", "سب", "أح"],
+      statCategories: "فئاتك المفضلة",
+      statTopReactions: "هكذا يتفاعل الآخرون معك",
+      statTopAnswer: "أقوى إجابة لك",
+      statLanguages: "لغاتك",
+      statsEmpty:   "لا توجد بيانات بعد – أجب عن بعض الأسئلة.",
+      hourLabel:    (h) => `الساعة ${h}`,
+    },
+    stage: {
+      title:             "منصة صانع المحتوى",
+      liveWith:          (h) => `بث مباشر مع @${h}`,
+      namePlaceholder:   "اسمك",
+      answerPlaceholder: "إجابتك …",
+      send:              "إرسال",
+      sent:              (h) => `وصلت! @${h} يرى إجابتك أولًا ويقرر إن كانت ستُعرض.`,
+      answersCount:      (n) => n === 1 ? "إجابة واحدة" : `${n} إجابات`,
+      shownTitle:        "على المنصة الآن",
+      noneShown:         "لم تُعرض أي إجابة بعد.",
+      winner:            "🏆 الفائز",
+      closed:            "انتهت هذه الجولة. شكرًا لمشاركتك!",
+      notFound:          "هذه المنصة غير موجودة. تحقق من الرابط.",
+      loading:           "جارٍ تحميل المنصة …",
+      errRateLimited:    "خذ نفسًا – يمكنك الإرسال بعد قليل.",
+      errDisallowed:     "لا يمكننا قبول هذه الإجابة بهذا الشكل.",
+      errFull:           "أرسلت ما يكفي من الإجابات لهذه الجولة.",
+      errDuplicate:      "أرسلت هذه الإجابة من قبل.",
+      errFailed:         "تعذّر الإرسال. حاول مرة أخرى.",
+      hostIntro:         "اطرح سؤالًا على متابعيك في البث. يجيبون من المتصفح بدون تطبيق – وأنت ترى كل شيء أولًا وتقرر ما يُعرض.",
+      questionPlaceholder: "سؤالك للمتابعين …",
+      open:              "افتح المنصة",
+      linkLabel:         "رابط لمتابعيك",
+      copyLink:          "نسخ الرابط",
+      copied:            "تم النسخ ✓",
+      shareLink:         "مشاركة",
+      shareMessage:      (q, url) => `${q}\nأجب من هنا بدون تطبيق: ${url}`,
+      pending:           "جديد",
+      shownTab:          "معروضة",
+      hiddenTab:         "مخفية",
+      show:              "اعرض",
+      hide:              "أخفِ",
+      pickWinner:        "الفائز",
+      empty:             "لا توجد إجابات بعد. شارك الرابط في البث.",
+      counts:            (t, p) => `${t} إجابة · ${p} جديدة`,
+      closeRound:        "إنهاء الجولة",
+      newRound:          "جولة جديدة",
+      roundClosed:       "انتهت الجولة.",
+      notCreator:        "منصة صانع المحتوى متاحة فقط لصنّاع المحتوى المفعّلين.",
+      profileEntry:      "🎤 منصة صانع المحتوى",
+      profileEntrySub:   "اسأل متابعيك في البث",
+      bigView:           "عرض المنصة",
+      listView:          "القائمة",
+    },
+    worldAnswers: {
+      compareTitle:   "هكذا يجيب العالم",
+      all:            "الكل",
+      langName:       { de: "الألمانية", ar: "العربية", en: "الإنجليزية" },
+    },
+    webLinks: {
+      joinLoading:  "جارٍ البحث عن الغرفة …",
+      joinNotFound: "هذه الغرفة لم تعد موجودة. ربما انتهت اللعبة.",
+      goHome:       "إلى الصفحة الرئيسية",
+      getAppTitle:  "EFRED كتطبيق",
+      getAppBody:   "البطاقات اليومية والرفاق والإشعارات متاحة في التطبيق.",
+      appStore:     "App Store",
+      playStore:    "Google Play",
+      dismiss:      "إغلاق",
+    },
     party: {
       question:         "ماذا لو لم يكن لديك إنترنت لمدة شهر؟",
       playWithFriends:  "العب مع الأصدقاء",
@@ -3196,7 +3741,7 @@ export const translations: Record<Lang, Translations> = {
       copyCode:         "📋 انسخ الكود",
       copiedConfirm:    "اتنسخ!",
       shareInvite:      "📤 شارك",
-      shareMessage:     (code) => `العب معايا في EFRED! 🎮 الكود: ${code} — نزّل الأبليكيشن واعمل انضمام: efred.app`,
+      shareMessage:     (code) => `العب معايا في EFRED! 🎮 الكود: ${code} — انضم من هنا، حتى بدون التطبيق: ${joinUrl(code)}`,
       playersReady:     (n) => `${n} لاعبون جاهزون`,
       startGame:        "ابدأ اللعبة",
       hostHint:         "فقط المضيف يمكنه بدء اللعبة",
@@ -3273,6 +3818,12 @@ export const translations: Record<Lang, Translations> = {
       passwordLabel:       "كلمة المرور",
       submitLogin:         "تسجيل الدخول",
       submitSignup:        "إنشاء ملف شخصي",
+      emailTakenMsg:       "يوجد حساب بهذا البريد الإلكتروني بالفعل. يرجى تسجيل الدخول.",
+      usernameTakenMsg:    "اسم المستخدم هذا مستخدم بالفعل. يرجى اختيار اسم آخر.",
+      birthYearLabel:      "سنة الميلاد",
+      birthYearPlaceholder: "مثلاً 1998",
+      birthYearInvalidMsg: "يرجى إدخال سنة ميلادك بأربعة أرقام.",
+      tooYoungMsg:         (minAge) => `efred متاح لمن هم في سن ${minAge} عامًا فأكثر. لا يمكنك إنشاء حساب بعد.`,
       legalTextBefore:     "بالتسجيل، أنت توافق على ",
       legalTextTerms:      "شروط الاستخدام",
       legalTextBetween:    " و",
@@ -3421,6 +3972,9 @@ export const translations: Record<Lang, Translations> = {
       doneCount:          (done, total) => `${done}/${total} خلّصوا`,
       hostMoveOnBtn:      "مش هنستنى — كمّل",
       relaxedBadge:       "😌 براحتكم · من غير وقت",
+      autoNextIn:         (s) => `⏭ الجولة التالية بعد ${s} ث`,
+      autoEndIn:          (s) => `🏁 النتيجة النهائية بعد ${s} ث`,
+      autoNextNow:        "التالي الآن",
       timerOff:           "😌 من غير ضغط وقت",
       timerOn:            (s) => `⏱ بضغط وقت · ${s} ث`,
       timerHostHint:      "دوس عشان تغيّر",
@@ -3695,6 +4249,7 @@ export const translations: Record<Lang, Translations> = {
       prePromptYes:        "نعم، ذكّرني",
       prePromptLater:      "لاحقاً",
       dailyReminderBody:   "🌍 العالم يفكر اليوم بشيء جديد...",
+      streakGuardBody:     (days) => `🔥 سلسلتك (${days}) تنتهي الليلة. بطاقة واحدة تكفي للحفاظ عليها.`,
       timeCapsuleReadyBody: "📬 رسالة منك بانتظارك!",
       settingsLabel:       "تذكير يومي",
       settingsHint:        "يذكّرك الساعة 7 مساءً إذا لم تُجب على أسئلة اليوم بعد.",
@@ -3714,6 +4269,11 @@ export const translations: Record<Lang, Translations> = {
       answerRemovedText:  "تمت إزالة إجابتك.",
       commentRemovedText: "تمت إزالة تعليقك.",
       profileQuestionPublishedText: (name) => `نشر ${name} سؤالاً جديداً`,
+      allTab:          "الكل",
+      forYouTab:       "لك",
+      forYouEmpty:     "لم يلعب أحد من أصدقائك اليوم بعد. عد لاحقاً.",
+      forYouNoFollows: "تابع أصدقاءك – وسترى هنا إجاباتهم على بطاقات اليوم.",
+      forYouFindFriends: "ابحث عن أصدقاء",
       justNowLabel:    "الآن",
       minutesAgoLabel: (n) => `منذ ${n} ${n === 1 ? "دقيقة" : "دقائق"}`,
       hoursAgoLabel:   (n) => `منذ ${n} ${n === 1 ? "ساعة" : "ساعات"}`,
@@ -3820,7 +4380,7 @@ export const translations: Record<Lang, Translations> = {
       copyCode:             "📋 انسخ الكود",
       copiedConfirm:        "اتنسخ!",
       shareInvite:          "📤 شارك",
-      shareMessage:         (code) => `خلينا نلعب سوا في EFRED 💜 الكود: ${code}`,
+      shareMessage:         (code) => `خلينا نلعب سوا في EFRED 💜 الكود: ${code} — ${joinUrl(code)}`,
       waitingForPartner:    "بنستنى شريكك…",
       levelNames:           ["أول نظرة", "فراشات", "شرارة", "شغف", "كلام صادق", "وصلنا", "بلا دروع", "رابطة الروح"],
       levelUpTitle:    (i) => ([
@@ -3897,7 +4457,7 @@ export const translations: Record<Lang, Translations> = {
       copyCode:             "📋 انسخ الكود",
       copiedConfirm:        "اتنسخ!",
       shareInvite:          "📤 شارك",
-      shareMessage:         (code) => `العب معايا "مين قال كده؟" في EFRED! 🕵️ الكود: ${code} — نزّل التطبيق وانضم: efred.app`,
+      shareMessage:         (code) => `العب معايا "مين قال كده؟" في EFRED! 🕵️ الكود: ${code} — انضم من هنا، حتى بدون التطبيق: ${joinUrl(code)}`,
       playersReady:         (n) => `${n} لاعب جاهز`,
       startGame:            "ابدأ اللعبة",
       hostHint:             "الهوست بس هو اللي يقدر يبدأ اللعبة",
@@ -3950,7 +4510,7 @@ export const translations: Record<Lang, Translations> = {
       copyCode:             "📋 انسخ الكود",
       copiedConfirm:        "اتنسخ!",
       shareInvite:          "📤 شارك",
-      shareMessage:         (code) => `العب معايا "الدخيل" في EFRED! 🎭 الكود: ${code} — نزّل التطبيق وانضم: efred.app`,
+      shareMessage:         (code) => `العب معايا "الدخيل" في EFRED! 🎭 الكود: ${code} — انضم من هنا، حتى بدون التطبيق: ${joinUrl(code)}`,
       playersReady:         (n) => `${n} لاعب جاهز`,
       startGame:            "ابدأ اللعبة",
       hostHint:             "الهوست بس هو اللي يقدر يبدأ اللعبة",
@@ -4009,7 +4569,7 @@ export const translations: Record<Lang, Translations> = {
       copyCode:                       "📋 انسخ الكود",
       copiedConfirm:                  "اتنسخ!",
       shareInvite:                    "📤 شارك",
-      shareMessage:                   (code) => `العب معايا "خمّن إجابتي" في EFRED! 🔮 الكود: ${code} — نزّل التطبيق وانضم: efred.app`,
+      shareMessage:                   (code) => `العب معايا "خمّن إجابتي" في EFRED! 🔮 الكود: ${code} — انضم من هنا، حتى بدون التطبيق: ${joinUrl(code)}`,
       playersReady:                   (n) => `${n} لاعب جاهز`,
       startGame:                      "ابدأ اللعبة",
       hostHint:                       "الهوست بس هو اللي يقدر يبدأ اللعبة",
@@ -4474,8 +5034,8 @@ export const translations: Record<Lang, Translations> = {
         perspective:  { placeholder: "How do you see it from where you stand?", starters: ["From my point of view,", "I can understand that"] },
       },
       starterChipA11y: (s) => `Insert sentence starter: ${s}`,
-      timeUpDraftKept: (s) => `⏰ The ${s} seconds are up – your answer stays here. You can keep editing it and send it whenever you like. Nothing is sent automatically.`,
-      timeUpEmpty: (s) => `⏰ The ${s} seconds are up – you can still write an answer and send it yourself.`,
+      timeUpDraftKept: (s) => `⏰ The ${s} seconds are up – no more writing. Play what you wrote now.`,
+      timeUpEmpty: (s) => `⏰ The ${s} seconds are up – this card has expired. Look at the answers or take the next card.`,
       alreadyAnsweredMsg: "You already answered this question with your account. Here is your saved answer – a second answer isn't possible.",
       yourAnswerTitle: "Your answer",
       ownNoReactionsYet: "No reactions yet – others can see your answer now.",
@@ -4519,6 +5079,177 @@ export const translations: Record<Lang, Translations> = {
       allResults:  "All results",
       playAgain:   "↺  New round",
     },
+    plus: {
+      name:         "EFRED Plus",
+      badge:        "PLUS",
+      founderBadge: "FOUNDER",
+      tagline:      "Your EFRED. No ads, your own look.",
+      benefitTitle: { noAds: "No ads", looks: "Companion skins", decks: "Exclusive decks", streak: "Streak shield", room: "Your room design", stats: "Your statistics", badge: "Plus badge", founder: "Founder status" },
+      streakSaveReady: "🛡️ Streak shield ready: one missed day a month won't cost you your run.",
+      streakSaveUsed:  (d) => `🛡️ Streak shield used this month (${d}). It's back next month.`,
+      openRoom:        "Room design",
+      roomTitle:       "Room design",
+      roomIntro:       "This is how your room greets everyone who joins.",
+      roomTheme:       "Colour",
+      roomGreeting:    "Greeting",
+      roomGreetingPlaceholder: "e.g. Welcome to my round!",
+      roomPreviewTitle: (h) => `👑 @${h}'s room`,
+      roomDisallowed:  "We can't accept this greeting as it is.",
+      benefitBody:  {
+        noAds:   "No more ads – not after rounds, not on your profile.",
+        looks:   "Transform your companion completely: Golden King, Cosmos, Neon, Ice Crystal and more – each with its own glow and effects. Add a crown, top hat or shades. Everyone sees it on your profile.",
+        decks:   "A new card deck every month, first for Plus. When you host, you unlock it for your whole group.",
+        streak:  "Once a month you can miss a day without losing your run.",
+        room:    "Your rooms greet everyone with your colour and your line.",
+        stats:   "Best hour, strongest answer, longest run, reactions and where you stand in the community.",
+        badge:   "The crown next to your name shows everyone you're a member.",
+        founder: "Join now and you stay a founding member – the badge won't be available later.",
+      },
+      monthly:      "Monthly",
+      annual:       "Yearly",
+      perMonth:     "per month",
+      perYear:      "per year",
+      save:         (p) => `Save ${p}%`,
+      trial:        (d) => `${d}-day free trial`,
+      cta:          "Get Plus",
+      ctaTrial:     (d) => `Start ${d} days free`,
+      restore:      "Restore purchases",
+      restoreNone:  "No active subscription found.",
+      legal:        "The subscription renews automatically at the price shown until you cancel. You can cancel any time in your store settings, at least 24 hours before it renews.",
+      terms:        "Terms of Service",
+      privacy:      "Privacy",
+      soon:         "EFRED Plus is coming soon.",
+      signInFirst:  "Sign in to get EFRED Plus.",
+      purchaseFailed: "The purchase didn't go through. You weren't charged.",
+      welcomeTitle: "Welcome to EFRED Plus 👑",
+      welcomeBody:  "Great to have you. The ads are gone – now give your companion its look.",
+      memberTitle:  "You're a Plus member",
+      memberFounder: "Founding member",
+      renews:       (d) => `Renews on ${d}`,
+      ends:         (d) => `Ends on ${d}`,
+      manage:       "Manage subscription",
+      openLooks:    "Companion look",
+      openStats:    "My statistics",
+      entryTitle:   "✨ EFRED Plus",
+      entrySub:     "No ads, your own look, statistics",
+      entryMemberSub: "Look, statistics, subscription",
+      adFree:       "Ad-free with Plus",
+      adLabel:      "Ad",
+      removeAds:    "Remove ads",
+      skin:         "Skin",
+      skinOriginal: "Original",
+      sourceGift:   "Your Plus is a gift from EFRED.",
+      sourceAdmin:  "As an admin you have Plus automatically.",
+      adminTitle:   "Manage Plus",
+      adminIntro:   "Unlock Plus for players – creators, friends or testers. Admins have Plus automatically.",
+      adminSearch:  "Search username …",
+      adminPaying:  (n) => `${n} paying members`,
+      adminGrant:   (d) => d === null ? "Permanent" : d >= 365 ? "1 year" : `${d} days`,
+      adminRevoke:  "Revoke",
+      adminGifts:   "Unlocked",
+      adminNoGifts: "Nobody unlocked yet.",
+      adminUntil:   (d) => `until ${d}`,
+      adminForever: "permanent",
+      adminExpired: "expired",
+      adminHasStore: "pays",
+      adminIsAdmin: "admin",
+      adminHasGift: "unlocked",
+      adminFailed:  "That didn't work.",
+      adminEntry:   "👑 Manage Plus",
+      looksTitle:   "Companion look",
+      looksIntro:   "This is how everyone sees you on your profile.",
+      aura:         "Aura",
+      emblem:       "Outfit",
+      frame:        "Name colour",
+      none:         "None",
+      save_:        "Save look",
+      saved:        "Saved ✓",
+      saveFailed:   "Saving didn't work.",
+      lockedHint:   "Looks are part of EFRED Plus.",
+      tryFree:      "Try free for 24 hours",
+      tryFreeSub:   "Watch a short video",
+      trialActive:  (h) => `Looks unlocked for ${h} more h`,
+      trialTooSoon: "That works once a day. Back tomorrow!",
+      adUnavailable: "No video available right now. Try again later.",
+      statsTitle:   "My statistics",
+      statsLocked:  "Statistics are part of EFRED Plus.",
+      statAnswers:  "Answers",
+      statActiveDays: "Active days",
+      statLongestStreak: "Longest run",
+      statWins:     "Wins",
+      statVotes:    "Votes",
+      statReactions: "Reactions",
+      statBestHour: "Your best hour",
+      statPercentile: (p) => `More XP than ${p}% of all players`,
+      statWeeks:    "Last 12 weeks",
+      statWeekdays: "Your weekdays",
+      weekdayShort: ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"],
+      statCategories: "Favourite categories",
+      statTopReactions: "How others react to you",
+      statTopAnswer: "Your strongest answer",
+      statLanguages: "Your languages",
+      statsEmpty:   "No data yet – answer a few questions.",
+      hourLabel:    (h) => `${h}:00`,
+    },
+    stage: {
+      title:             "Creator Stage",
+      liveWith:          (h) => `Live with @${h}`,
+      namePlaceholder:   "Your name",
+      answerPlaceholder: "Your answer …",
+      send:              "Send",
+      sent:              (h) => `Got it! @${h} sees your answer first and decides whether to show it.`,
+      answersCount:      (n) => n === 1 ? "1 answer" : `${n} answers`,
+      shownTitle:        "On stage now",
+      noneShown:         "No answer on stage yet.",
+      winner:            "🏆 Winner",
+      closed:            "This round is over. Thanks for playing!",
+      notFound:          "This stage doesn't exist. Check the link.",
+      loading:           "Loading the stage …",
+      errRateLimited:    "Take a breath – you can send again in a moment.",
+      errDisallowed:     "We can't accept this answer as it is.",
+      errFull:           "You've sent enough answers for this round.",
+      errDuplicate:      "You already sent this answer.",
+      errFailed:         "Sending didn't work. Try again.",
+      hostIntro:         "Ask your live viewers a question. They answer in the browser, no app needed – you see everything first and decide what's shown.",
+      questionPlaceholder: "Your question for the viewers …",
+      open:              "Open the stage",
+      linkLabel:         "Link for your viewers",
+      copyLink:          "Copy link",
+      copied:            "Copied ✓",
+      shareLink:         "Share",
+      shareMessage:      (q, url) => `${q}\nAnswer here, no app needed: ${url}`,
+      pending:           "New",
+      shownTab:          "Shown",
+      hiddenTab:         "Hidden",
+      show:              "Show",
+      hide:              "Hide",
+      pickWinner:        "Winner",
+      empty:             "No answers yet. Share the link in your live.",
+      counts:            (t, p) => `${t} answers · ${p} new`,
+      closeRound:        "End round",
+      newRound:          "New round",
+      roundClosed:       "Round ended.",
+      notCreator:        "The Creator Stage is only for approved creators.",
+      profileEntry:      "🎤 Creator Stage",
+      profileEntrySub:   "Ask your live viewers",
+      bigView:           "Stage view",
+      listView:          "List",
+    },
+    worldAnswers: {
+      compareTitle:   "How the world answers",
+      all:            "All",
+      langName:       { de: "German", ar: "Arabic", en: "English" },
+    },
+    webLinks: {
+      joinLoading:  "Looking for the room …",
+      joinNotFound: "This room doesn't exist anymore. The game may be over.",
+      goHome:       "Go to home",
+      getAppTitle:  "EFRED as an app",
+      getAppBody:   "Daily cards, companions and notifications are in the app.",
+      appStore:     "App Store",
+      playStore:    "Google Play",
+      dismiss:      "Close",
+    },
     party: {
       question:         "What if you had no internet for a month?",
       playWithFriends:  "Play with friends",
@@ -4547,7 +5278,7 @@ export const translations: Record<Lang, Translations> = {
       copyCode:         "📋 Copy code",
       copiedConfirm:    "Copied!",
       shareInvite:      "📤 Share",
-      shareMessage:     (code) => `Play with me on EFRED! 🎮 Code: ${code} — download the app and join: efred.app`,
+      shareMessage:     (code) => `Play with me on EFRED! 🎮 Code: ${code} — join here, no app needed: ${joinUrl(code)}`,
       playersReady:     (n) => `${n} players ready`,
       startGame:        "Start game",
       hostHint:         "Only the host can start the game",
@@ -4624,6 +5355,12 @@ export const translations: Record<Lang, Translations> = {
       passwordLabel:       "Password",
       submitLogin:         "Log in",
       submitSignup:        "Create profile",
+      emailTakenMsg:       "There is already an account with this email. Please log in.",
+      usernameTakenMsg:    "This username is already taken. Please choose another one.",
+      birthYearLabel:      "Year of birth",
+      birthYearPlaceholder: "e.g. 1998",
+      birthYearInvalidMsg: "Please enter your year of birth with four digits.",
+      tooYoungMsg:         (minAge) => `efred is for ages ${minAge} and up. You can't create an account yet.`,
       legalTextBefore:     "By signing up you agree to our ",
       legalTextTerms:      "Terms of Service",
       legalTextBetween:    " and ",
@@ -4769,6 +5506,9 @@ export const translations: Record<Lang, Translations> = {
       doneCount:          (done, total) => `${done}/${total} done`,
       hostMoveOnBtn:      "Don't wait — move on",
       relaxedBadge:       "😌 Relaxed · no timer",
+      autoNextIn:         (s) => `⏭ Next round in ${s}s`,
+      autoEndIn:          (s) => `🏁 Final scores in ${s}s`,
+      autoNextNow:        "Next now",
       timerOff:           "😌 No time pressure",
       timerOn:            (s) => `⏱ Timed · ${s}s`,
       timerHostHint:      "Tap to switch",
@@ -5042,6 +5782,7 @@ export const translations: Record<Lang, Translations> = {
       prePromptYes:        "Yes, remind me",
       prePromptLater:      "Later",
       dailyReminderBody:   "🌍 The world is thinking about something new today...",
+      streakGuardBody:     (days) => `🔥 Your ${days}-day streak ends tonight. One card keeps it alive.`,
       timeCapsuleReadyBody: "📬 A message from you is waiting!",
       settingsLabel:       "Daily Reminder",
       settingsHint:        "Reminds you at 7 PM if you haven't answered today's questions yet.",
@@ -5061,6 +5802,11 @@ export const translations: Record<Lang, Translations> = {
       answerRemovedText:  "Your answer was removed.",
       commentRemovedText: "Your comment was removed.",
       profileQuestionPublishedText: (name) => `${name} posted a new question`,
+      allTab:          "All",
+      forYouTab:       "For you",
+      forYouEmpty:     "None of your friends has played today yet. Check back later.",
+      forYouNoFollows: "Follow friends – then you'll see their answers to today's cards here.",
+      forYouFindFriends: "Find friends",
       justNowLabel:    "Just now",
       minutesAgoLabel: (n) => `${n}m ago`,
       hoursAgoLabel:   (n) => `${n}h ago`,
@@ -5167,7 +5913,7 @@ export const translations: Record<Lang, Translations> = {
       copyCode:             "📋 Copy code",
       copiedConfirm:        "Copied!",
       shareInvite:          "📤 Share",
-      shareMessage:         (code) => `Let's play EFRED together 💜 Code: ${code}`,
+      shareMessage:         (code) => `Let's play EFRED together 💜 Code: ${code} — ${joinUrl(code)}`,
       waitingForPartner:    "Waiting for your partner…",
       levelNames:           ["First Glance", "Butterflies", "Sparks", "Longing", "Real Talk", "Arrived", "Unguarded", "Soul Bond"],
       levelUpTitle:    (i) => ([
@@ -5240,7 +5986,7 @@ export const translations: Record<Lang, Translations> = {
       copyCode:             "📋 Copy code",
       copiedConfirm:        "Copied!",
       shareInvite:          "📤 Share",
-      shareMessage:         (code) => `Play "Who said it?" with me on EFRED! 🕵️ Code: ${code} — download the app and join: efred.app`,
+      shareMessage:         (code) => `Play "Who said it?" with me on EFRED! 🕵️ Code: ${code} — join here, no app needed: ${joinUrl(code)}`,
       playersReady:         (n) => `${n} players ready`,
       startGame:            "Start game",
       hostHint:             "Only the host can start the game",
@@ -5293,7 +6039,7 @@ export const translations: Record<Lang, Translations> = {
       copyCode:             "📋 Copy code",
       copiedConfirm:        "Copied!",
       shareInvite:          "📤 Share",
-      shareMessage:         (code) => `Play "The Impostor" with me on EFRED! 🎭 Code: ${code} — download the app and join: efred.app`,
+      shareMessage:         (code) => `Play "The Impostor" with me on EFRED! 🎭 Code: ${code} — join here, no app needed: ${joinUrl(code)}`,
       playersReady:         (n) => `${n} players ready`,
       startGame:            "Start game",
       hostHint:             "Only the host can start the game",
@@ -5352,7 +6098,7 @@ export const translations: Record<Lang, Translations> = {
       copyCode:                       "📋 Copy code",
       copiedConfirm:                  "Copied!",
       shareInvite:                    "📤 Share",
-      shareMessage:                   (code) => `Play "Guess My Answer" with me on EFRED! 🔮 Code: ${code} — download the app and join: efred.app`,
+      shareMessage:                   (code) => `Play "Guess My Answer" with me on EFRED! 🔮 Code: ${code} — join here, no app needed: ${joinUrl(code)}`,
       playersReady:                   (n) => `${n} players ready`,
       startGame:                      "Start game",
       hostHint:                       "Only the host can start the game",

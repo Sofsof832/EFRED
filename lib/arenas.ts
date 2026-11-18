@@ -25,6 +25,10 @@ export interface Arena {
   icon: string;
   names: { de: string; ar: string; en: string };
   colors: [string, string];
+  // Plus decks (lib/plusDecks.ts): plus = still Plus-first, locked = this
+  // player can't open it yet (tapping leads to the paywall).
+  plus?: boolean;
+  locked?: boolean;
 }
 
 export const ARENAS: Arena[] = [

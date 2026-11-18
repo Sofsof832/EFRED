@@ -1,6 +1,6 @@
 import "react-native-url-polyfill/auto";
 import { Component, useEffect, useRef, useState, type ReactNode } from "react";
-import { ScrollView, Text, View } from "react-native";
+import { Platform, ScrollView, Text, View } from "react-native";
 import { Stack, useRouter, useNavigationContainerRef, usePathname } from "expo-router";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import AsyncStorage from "@react-native-async-storage/async-storage";
@@ -9,6 +9,9 @@ import * as Linking from "expo-linking";
 import { Audio } from "expo-av";
 import { Colors } from "../constants/design";
 import { ONBOARDED_KEY } from "./onboarding";
+import { isDeepLinkedPath } from "../lib/links";
+import { usePlusBootstrap } from "../lib/usePlus";
+import { GetAppBanner } from "../components/GetAppBanner";
 import { supabase, auth, calibrateServerClock } from "../lib/supabase";
 import { useAuthStore, useProgressStore, type User } from "../store";
 import { recoveryLink } from "../lib/recoveryLink";
@@ -56,6 +59,20 @@ Notifications.setNotificationHandler({
     shouldSetBadge: false,
   }),
 });
+
+// Android 8+ shows a notification only through a channel, and Android 13+
+// does not even show the permission dialog before one exists — without it
+// the opt-in could end as "denied" with no dialog, so no push token was
+// ever saved. notify-engagement sends to channelId "default". Module scope:
+// created before any permission request can run.
+if (Platform.OS === "android") {
+  Notifications.setNotificationChannelAsync("default", {
+    name: "efred",
+    importance: Notifications.AndroidImportance.HIGH,
+    vibrationPattern: [0, 200, 120, 200],
+    lightColor: "#6D28D9",
+  }).catch((err) => console.warn("[notifications] channel setup failed:", err));
+}
 
 // Was missing entirely (found 2026-07-27 debugging "sound doesn't play on
 // iOS at all"): without an explicit AVAudioSession category set up front,
@@ -120,6 +137,8 @@ function RootLayout() {
 
   const router = useRouter();
   const pathname = usePathname();
+  // EFRED Plus status + own companion look (lib/usePlus.ts).
+  usePlusBootstrap();
 
   // Phase 6 P0 — true app-open/session-start signal, independent of
   // whether the user ever visits Feed. Before this, lib/analytics.ts's
@@ -293,7 +312,7 @@ function RootLayout() {
   useEffect(() => {
     if (!ready || !navReady || didRedirect.current) return;
     didRedirect.current = true;
-    const isDeepLinkedContentRoute = pathname.startsWith("/answer/") || pathname.startsWith("/player/");
+    const isDeepLinkedContentRoute = isDeepLinkedPath(pathname);
     if (needsOnboarding && pathname !== "/reset-password" && !isDeepLinkedContentRoute) {
       router.replace("/onboarding");
     }
@@ -365,6 +384,8 @@ function RootLayout() {
     if (
       (data?.type === "engagement_comment" ||
         data?.type === "engagement_reaction" ||
+        // A followed player's answer to one of today's cards.
+        data?.type === "engagement_friend_answered" ||
         // Comment reaction (engagement_notifications_v2.sql) — same
         // /answer/<id> destination as comment/reaction above.
         data?.type === "engagement_comment_reaction") &&
@@ -428,6 +449,10 @@ function RootLayout() {
               overlays whatever screen is already showing rather than
               redirecting anywhere. */}
           <TutorialOverlay />
+          {/* Web build: store offer on pages opened from a shared link
+              (answer, profile, stage) — those have no tab bar it could
+              cover. Renders nothing in the native app. */}
+          {Platform.OS === "web" && isDeepLinkedPath(pathname) && !pathname.startsWith("/join/") && pathname !== "/stage/host" && <GetAppBanner />}
         </>
       )}
     </SafeAreaProvider>

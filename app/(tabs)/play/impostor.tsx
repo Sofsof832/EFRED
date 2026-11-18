@@ -32,7 +32,6 @@ import {
   KeyboardAvoidingView,
   Platform,
   ActivityIndicator,
-  Share,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useLocalSearchParams } from "expo-router";
@@ -41,7 +40,7 @@ import * as Haptics from "expo-haptics";
 import * as Clipboard from "expo-clipboard";
 import { safeImpact, safeNotification } from "../../../lib/haptics";
 import { playSound } from "../../../lib/sound";
-import { Colors, Spacing, Typography, BorderRadius, PartyModeColors } from "../../../constants/design";
+import { Colors, Spacing, Typography, BorderRadius, PartyGameTheme } from "../../../constants/design";
 import { useLangStore, useAuthStore, useRoomStore, type Room } from "../../../store";
 import { rooms as roomsApi, answers as answersApi, questions as questionsApi, serverNow } from "../../../lib/supabase";
 import { isOwnRoom, shouldEnterFirstRound, startCountdown, canSubmitAnswer } from "../../../lib/roomGuards";
@@ -54,15 +53,21 @@ import { GameHUD } from "../../../components/GameHUD";
 import { PartyDailyHandoff } from "../../../components/PartyDailyHandoff";
 import { notePartyRoomPhase } from "../../../lib/partyAnalytics";
 import { QuestionAttribution } from "../../../components/QuestionAttribution";
-import { ARENAS } from "../../../lib/arenas";
+import { useArenas } from "../../../lib/useArenas";
+import { arenaTitlePrefix, pressArena } from "../../../lib/plusDecks";
+import { useGameEndAd } from "../../../lib/useGameEndAd";
+import { RoomStyleBanner } from "../../../components/RoomStyleBanner";
 import { showAlert, confirmAlert } from "../../../lib/alert";
 import { alertIfUgcError } from "../../../lib/ugcAlert";
 import { useRoomLive, useAutoStep } from "../../../lib/useRoomLive";
+import { useRoomWatch, pullRoom } from "../../../lib/useRoomWatch";
+import { PartyAutoNext, PARTY_AUTO_NEXT_SECONDS } from "../../../components/PartyAutoNext";
 import {
   roomTimerSeconds, answerDeadline, waitingOn, autoAdvanceKey,
   AUTO_ADVANCE_GRACE_MS, TIMEOUT_GRACE_MS,
 } from "../../../lib/partyFlow";
 import { roomErrorKind, roomErrorText } from "../../../lib/roomErrors";
+import { shareRoomInvite } from "../../../lib/share";
 import { WaitingOn } from "../../../components/WaitingOn";
 import { HostRescueBanner } from "../../../components/HostRescueBanner";
 import { TimerToggle } from "../../../components/TimerToggle";
@@ -95,9 +100,10 @@ type RevealInfo = { impostorUserId: string | null; variantAText: string; variant
 // because PartyModeColors.impostor.text is already white, unlike
 // whosaidit's teal (which pairs with dark text and isn't reconciled for
 // that reason — see whosaidit.tsx's WHOSAIDIT_COLOR comment).
-const IMPOSTOR_COLOR = PartyModeColors.impostor.fill;
-const IMPOSTOR_COLOR_DARK = PartyModeColors.impostor.shadow; // gradient's dark stop, same source as the fill above
-const VARIANT_A_COLOR = "#5DCAA5";
+// One look for every Party game (constants/design.ts PartyGameTheme).
+const IMPOSTOR_COLOR = PartyGameTheme.accent;
+const IMPOSTOR_COLOR_DARK = PartyGameTheme.accentDark; // gradient's dark stop, same source as the fill above
+const VARIANT_A_COLOR = PartyGameTheme.contrast;
 // No fixed ANSWER_TIME anymore: relaxed (no countdown) unless the host
 // switched "Mit Zeitdruck" on — rooms.timer_seconds (lib/partyFlow.ts).
 // 3 players are enough: one impostor, two real answers to compare (was 4;
@@ -150,6 +156,7 @@ async function refetchParticipants() {
 }
 
 export default function ImpostorScreen() {
+  const arenas = useArenas();
   const insets = useSafeAreaInsets();
   const { lang, setLang } = useLangStore();
   const t = translations[lang];
@@ -161,6 +168,7 @@ export default function ImpostorScreen() {
   const { room, participants, isHost, setRoom, setParticipants, setChannel, setIsHost, leaveRoom } = useRoomStore();
 
   const [phase, setPhase] = useState<Phase>("entry");
+  useGameEndAd(phase === "ended", "impostor");
   const [joinInput, setJoinInput] = useState("");
   const [busy, setBusy] = useState(false);
   const [pendingArenaId, setPendingArenaId] = useState<string | null>(null);
@@ -247,6 +255,19 @@ export default function ImpostorScreen() {
     if (room.phase === "ended") {
       stopTimer();
       setPhase("ended");
+      return;
+    }
+    // Missed the new round's start (lost realtime event, caught up by a
+    // resync/useRoomWatch): set up the new round first (own question),
+    // then join the phase the room is in by now.
+    if (roundChanged && room.phase !== "playing") {
+      void enterAnswering().then(() => {
+        const now = useRoomStore.getState().room;
+        if (!now || !isOwnRoom(now.id, ownRoomIdRef.current)) return;
+        stopTimer();
+        if (now.phase === "accusing") enterAccusing();
+        else if (now.phase === "scoring") enterReveal();
+      });
       return;
     }
     if (room.phase === "accusing" && !roundChanged) {
@@ -475,7 +496,7 @@ export default function ImpostorScreen() {
   const handleShareInvite = async () => {
     if (!room) return;
     try {
-      await Share.share({ message: t.impostor.shareMessage(room.code) });
+      await shareRoomInvite(t.impostor.shareMessage(room.code), "impostor", room.id);
     } catch {
       // Best-effort — the user may have dismissed the share sheet.
     }
@@ -763,6 +784,7 @@ export default function ImpostorScreen() {
     setBusy(true);
     try {
       await roomsApi.advanceRound(room.id);
+      void pullRoom(room.id);
     } catch (err) {
       console.error("[Impostor] advanceRound failed:", err instanceof Error ? err.message : err);
     } finally {
@@ -849,6 +871,7 @@ export default function ImpostorScreen() {
   // supabase/sql/party_rescue.sql) ───────────────────────────────
   const ownRoomNow = isOwnRoom(room?.id, ownRoomIdRef.current);
   const inRoom = !!room && ownRoomNow && phase !== "entry" && phase !== "ended";
+  useRoomWatch(inRoom ? room?.id : null, inRoom);
   const live = useRoomLive(inRoom ? room?.id : null, {
     presenceEnabled: inRoom,
     progressEnabled: inRoom && (phase === "answering" || phase === "accusing"),
@@ -894,6 +917,13 @@ export default function ImpostorScreen() {
   );
   useAutoStep(stepKey("answering-timeout"), isHost && phase === "answering" && timeUp, TIMEOUT_GRACE_MS, autoCloseAnswering);
   useAutoStep(stepKey("accusing-done"), isHost && phase === "accusing" && !!accusingWait?.allDone, AUTO_ADVANCE_GRACE_MS, autoCloseAccusing);
+  // Reveal -> next round on its own (PartyAutoNext shows the countdown).
+  useAutoStep(
+    phase === "reveal" ? stepKey("reveal-next") : null,
+    isHost && phase === "reveal" && !revealLoading,
+    PARTY_AUTO_NEXT_SECONDS * 1000,
+    () => { void handleAdvanceRound(); },
+  );
 
   // "Zurück ins Spiel" from the Party tab lands here with ?autoJoin=CODE.
   useEffect(() => {
@@ -978,14 +1008,14 @@ export default function ImpostorScreen() {
 
               <Text style={[styles.sectionLabel, isRtl && styles.rtl]}>{t.impostor.pickCategoryTitle}</Text>
               <View style={[styles.modeGrid, flexRow(isRtl)]}>
-                {ARENAS.map((a) => {
+                {arenas.map((a) => {
                   const isMixed = a.id === "mixed";
-                  const title = isMixed ? t.impostor.freePlayTitle : a.names[langKey];
+                  const title = isMixed ? t.impostor.freePlayTitle : arenaTitlePrefix(a) + a.names[langKey];
                   const subtitle = isMixed ? t.impostor.freePlaySubtitle : t.impostor.arenaCardSubtitle(a.names[langKey]);
                   return (
                     <TouchableOpacity
                       key={a.id}
-                      onPress={() => handleCreate(a.id)}
+                      onPress={() => pressArena(a, handleCreate)}
                       activeOpacity={0.85}
                       disabled={busy}
                       style={styles.modeCardWrap}
@@ -1035,6 +1065,7 @@ export default function ImpostorScreen() {
           )}
 
           {/* ══════════════ LOBBY ══════════════ */}
+          {phase === "lobby" && room && <RoomStyleBanner code={room.code} />}
           {phase === "lobby" && room && (
             <View>
               <LinearGradient
@@ -1334,18 +1365,18 @@ export default function ImpostorScreen() {
                 </>
               )}
 
-              {isHost ? (
-                <TouchableOpacity onPress={handleAdvanceRound} disabled={busy} activeOpacity={0.85}>
-                  <LinearGradient
-                    colors={[IMPOSTOR_COLOR, IMPOSTOR_COLOR_DARK]}
-                    start={{ x: 0, y: 0 }} end={{ x: 1, y: 0 }}
-                    style={styles.submitBtn}
-                  >
-                    {busy ? <ActivityIndicator color="#fff" /> : <Text style={styles.submitBtnTxt}>{t.impostor.continueBtn}</Text>}
-                  </LinearGradient>
-                </TouchableOpacity>
-              ) : (
-                <Text style={[styles.waitingTxt, isRtl && styles.rtl]}>{t.impostor.waitingForHost}</Text>
+              {/* The next round starts by itself — nobody waits for the
+                  host to find "Weiter"; the host can still go early. */}
+              {!revealLoading && (
+                <PartyAutoNext
+                  runKey={`${room.id}:${room.round_number}`}
+                  isLastRound={room.round_number >= room.total_rounds}
+                  isHost={isHost}
+                  busy={busy}
+                  onNow={handleAdvanceRound}
+                  labels={t.partyFlow}
+                  isRtl={isRtl}
+                />
               )}
             </View>
           )}

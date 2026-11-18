@@ -13,6 +13,10 @@ import { flexRow } from "../../lib/rtl";
 import { Avatar } from "../../components/Avatar";
 import { CommentSection } from "../../components/CommentSection";
 import { Companion, CompanionEgg } from "../../components/Companion";
+import { CompanionLookView } from "../../components/CompanionLookView";
+import { PlusBadge } from "../../components/PlusBadge";
+import { useLookOf } from "../../lib/usePlus";
+import { frameById } from "../../lib/plus";
 import { ProfileQuestionSection } from "../../components/ProfileQuestionSection";
 import { companionForStyle, stageForStyleCount, dominantStyleFromCounts } from "../../lib/companions";
 import { rankForLevel } from "../../lib/ranks";
@@ -70,6 +74,8 @@ export default function PlayerProfileScreen() {
   const insets = useSafeAreaInsets();
   const router = useRouter();
   const { id } = useLocalSearchParams<{ id: string }>();
+  const theirLook = useLookOf(id);
+  const theirFrame = frameById(theirLook.frame);
   const { lang } = useLangStore();
   const t = translations[lang];
   const isRtl = lang === "AR";
@@ -310,7 +316,8 @@ export default function PlayerProfileScreen() {
             <Avatar uri={profile.avatar_url} label={profile.display_name ?? profile.username} size={80} />
           </View>
         </View>
-        <Text style={styles.displayName}>{profile.display_name ?? profile.username}</Text>
+        <Text style={[styles.displayName, theirFrame && { color: theirFrame.colors[0] }]}>{profile.display_name ?? profile.username}</Text>
+        {theirLook.plus && <PlusBadge founder={theirLook.founder} />}
         <Text style={styles.handle}>@{profile.username}</Text>
 
         {!!profile.bio && (
@@ -359,7 +366,9 @@ export default function PlayerProfileScreen() {
       <View style={styles.companionSection}>
         {companion ? (
           <>
-            <Companion type={companion.id} stage={companionStage} size={140} />
+            <CompanionLookView look={theirLook} size={140}>
+              <Companion type={companion.id} stage={companionStage} size={140} render3d interactive outfit={theirLook.emblem} skin={theirLook.skin} />
+            </CompanionLookView>
             <Text style={[styles.companionName, isRtl && styles.rtl]}>
               {t.companion.stageLine(companion.stageNames[langKey][companionStage - 1], companionStage)}
             </Text>

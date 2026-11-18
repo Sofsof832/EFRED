@@ -6,6 +6,7 @@ import { persist, createJSONStorage } from "zustand/middleware";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import type { RealtimeChannel } from "@supabase/supabase-js";
 import { levelForXP } from "../lib/leveling";
+import { nextStreakOnAnswer, setStreakSaveAvailable, streakBrokenOnOpen, streakSaveAvailable } from "../lib/streakSave";
 import { removeKeysForQuestions } from "../lib/dailyAnswerGuard";
 
 // ── Types ─────────────────────────────────────────────────────
@@ -477,7 +478,8 @@ interface ProgressState {
   skipsOnLastSkipDate?: number;
 
   addXP: (amount: number) => AddXPResult;
-  recordAnswerSubmitted: () => { days: number; changed: boolean };
+  // saved: the Plus Streak-Schutz forgave one missed day (lib/streakSave.ts).
+  recordAnswerSubmitted: () => { days: number; changed: boolean; saved?: boolean };
   checkStreakOnOpen: () => { broken: boolean };
   // Call once per concluded round (Home/Solo/Party), win or not — increments
   // winStreak on a win, resets it to 0 otherwise. Returns the new streak so
@@ -547,18 +549,17 @@ export const useProgressStore = create<ProgressState>()(
         const { streakLastDate, streakDays } = get();
         if (streakLastDate === today) return { days: streakDays, changed: false };
 
-        const newDays = streakLastDate && daysBetween(streakLastDate, today) === 1
-          ? streakDays + 1
-          : 1;
-        set({ streakDays: newDays, streakLastDate: today });
-        return { days: newDays, changed: true };
+        const next = nextStreakOnAnswer(streakDays, streakLastDate ? daysBetween(streakLastDate, today) : null, streakSaveAvailable());
+        if (next.saved) setStreakSaveAvailable(false); // one per month
+        set({ streakDays: next.days, streakLastDate: today });
+        return { days: next.days, changed: true, saved: next.saved };
       },
 
       checkStreakOnOpen: () => {
         const today = todayStr();
         const { streakLastDate, streakDays } = get();
         if (!streakLastDate || streakDays === 0) return { broken: false };
-        if (daysBetween(streakLastDate, today) >= 2) {
+        if (streakBrokenOnOpen(streakDays, daysBetween(streakLastDate, today), streakSaveAvailable())) {
           set({ streakDays: 0 });
           return { broken: true };
         }

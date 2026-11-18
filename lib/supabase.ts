@@ -75,22 +75,41 @@ export const supabase = client as SupabaseClient<Database>;
 
 // ── AUTH ──────────────────────────────────────────────────────
 
+// Thrown by auth.signUp for an email that already has an account.
+export class SignupConflictError extends Error {
+  constructor(public readonly reason: "email_taken" | "username_taken") {
+    super(reason);
+    this.name = "SignupConflictError";
+  }
+}
+
 export const auth = {
   // termsVersion: the Terms/Privacy version the user explicitly accepted
   // (signup checkbox). Recorded with the acceptance time in the auth
   // user's metadata — auth.users.created_at is the server-side timestamp
   // of that same signup.
-  signUp: async (email: string, password: string, username: string, termsVersion?: string) => {
+  // birthYear: the year the player entered in the signup age check
+  // (lib/ageGate.ts) — stored next to the terms acceptance, no schema change.
+  signUp: async (email: string, password: string, username: string, termsVersion?: string, birthYear?: number) => {
     const { data, error } = await supabase.auth.signUp({
       email,
       password,
       options: {
-        data: termsVersion
-          ? { username, terms_version: termsVersion, terms_accepted_at: new Date().toISOString() }
-          : { username },
+        data: {
+          username,
+          ...(termsVersion ? { terms_version: termsVersion, terms_accepted_at: new Date().toISOString() } : {}),
+          ...(birthYear ? { birth_year: birthYear } : {}),
+        },
       },
     });
     if (error) throw error;
+    // An email that is already registered comes back WITHOUT an error when
+    // email confirmation is on (Supabase hides which emails exist) — only
+    // the empty identities list tells it apart. Without this check the app
+    // showed "check your email" and a second signup looked successful.
+    if (data.user && Array.isArray(data.user.identities) && data.user.identities.length === 0) {
+      throw new SignupConflictError("email_taken");
+    }
 
     if (data.user) {
       const { error: insertError } = await supabase.from("users").insert({
@@ -107,6 +126,20 @@ export const auth = {
       }
     }
     return data;
+  },
+
+  // True when another account already uses this username (case-insensitive).
+  // Checked before signUp so a taken name never creates a second auth
+  // account whose profile row then fails to insert. Best-effort: a failed
+  // lookup returns false and the signup goes ahead as before.
+  isUsernameTaken: async (username: string): Promise<boolean> => {
+    const { data, error } = await supabase
+      .from("users")
+      .select("id")
+      .ilike("username", username.replace(/[\\%_]/g, (c) => `\\${c}`))
+      .limit(1);
+    if (error) return false;
+    return (data ?? []).length > 0;
   },
 
   signIn: async (email: string, password: string) => {
@@ -289,6 +322,16 @@ export const auth = {
 // scoped to the caller's own rows, so both of these are plain table
 // reads/writes, no RPC needed (same shape as social.followUser/
 // getFollowingAmong).
+export interface FriendTodayAnswer {
+  id: string;
+  text: string;
+  createdAt: string;
+  userId: string;
+  username: string | null;
+  avatarUrl: string | null;
+  questionText: { de: string; ar: string; en: string | null };
+}
+
 export const users = {
   block: async (userId: string): Promise<void> => {
     const { data: { user } } = await supabase.auth.getUser();
@@ -2306,6 +2349,169 @@ export interface TwinAdminOverview {
   hits: number;
 }
 
+// ── EFRED Plus (supabase/sql/efred_plus.sql). Every call degrades to
+// "no Plus" when the SQL isn't in the database yet.
+export const plus = {
+  status: async (): Promise<unknown> => {
+    try {
+      const { data, error } = await rpcAny("get_plus_status");
+      return error ? null : data;
+    } catch { return null; }
+  },
+  look: async (userId: string): Promise<unknown> => {
+    try {
+      const { data, error } = await rpcAny("get_companion_look", { p_user: userId });
+      return error ? null : data;
+    } catch { return null; }
+  },
+  // Throws with .reason "plus_required" | "failed".
+  setLook: async (look: { skin: string | null; aura: string | null; emblem: string | null; frame: string | null }): Promise<void> => {
+    const { error } = await rpcAny("set_companion_look", { p_skin: look.skin, p_aura: look.aura, p_emblem: look.emblem, p_frame: look.frame });
+    if (error) {
+      const reason = String(error.message ?? "").includes("plus_required") ? "plus_required" : "failed";
+      throw Object.assign(new Error(`set_companion_look: ${error.message ?? ""}`), { reason });
+    }
+  },
+  // After a rewarded ad. Returns the ISO end of the 24 h pass; throws with
+  // .reason "too_soon" | "failed".
+  claimLookTrial: async (): Promise<string> => {
+    const { data, error } = await rpcAny("claim_look_trial");
+    if (error || typeof data !== "string") {
+      const reason = String(error?.message ?? "").includes("too_soon") ? "too_soon" : "failed";
+      throw Object.assign(new Error(`claim_look_trial: ${error?.message ?? ""}`), { reason });
+    }
+    return data;
+  },
+  // Plus decks for the category step; [] when the SQL isn't run or offline.
+  decks: async (): Promise<unknown> => {
+    try {
+      const { data, error } = await rpcAny("plus_decks_list");
+      return error ? [] : data;
+    } catch { return []; }
+  },
+  // Colour + greeting of the room behind a code; null unless the host has Plus.
+  roomStyle: async (code: string): Promise<{ theme: string; greeting: string | null; host: string | null } | null> => {
+    try {
+      const { data, error } = await rpcAny("get_room_style", { p_code: code });
+      return error || !data ? null : data;
+    } catch { return null; }
+  },
+  myRoomStyle: async (): Promise<{ theme: string; greeting: string | null } | null> => {
+    try {
+      const { data, error } = await rpcAny("get_my_room_style");
+      return error || !data ? null : data;
+    } catch { return null; }
+  },
+  // Throws with .reason "plus_required" | "disallowed" | "failed".
+  setRoomStyle: async (theme: string, greeting: string): Promise<void> => {
+    const { error } = await rpcAny("set_room_style", { p_theme: theme, p_greeting: greeting });
+    if (error) {
+      const m = String(error.message ?? "");
+      throw Object.assign(new Error(`set_room_style: ${m}`),
+        { reason: m.includes("plus_required") ? "plus_required" : m.includes("disallowed") ? "disallowed" : "failed" });
+    }
+  },
+  stats: async (tzMinutes: number): Promise<any> => {
+    const { data, error } = await rpcAny("get_plus_stats", { p_tz_minutes: tzMinutes });
+    if (error) throw Object.assign(new Error(`get_plus_stats: ${error.message ?? ""}`),
+      { reason: String(error.message ?? "").includes("plus_required") ? "plus_required" : "failed" });
+    return data;
+  },
+};
+
+// Seasonal card decks currently on (e.g. ["ramadan"]) —
+// supabase/sql/regional_cards.sql. [] when the SQL isn't run or offline.
+export const seasons = {
+  active: async (): Promise<string[]> => {
+    try {
+      const { data, error } = await rpcAny("active_seasonal_categories");
+      if (error || !Array.isArray(data)) return [];
+      return data.filter((x: unknown): x is string => typeof x === "string");
+    } catch { return []; }
+  },
+};
+
+// ── Creator-Bühne (supabase/sql/creator_stage.sql + Edge Function
+// stage-answer). Host calls are RPCs as the signed-in creator; viewer
+// answers go through the Edge Function (rate limits, no account needed).
+// The stage tables are not in database.types.ts yet, hence the casts.
+export interface StageEntry { id: string; viewer_name: string; text: string; status?: "pending" | "shown" | "hidden"; has_account?: boolean; created_at?: string }
+export interface StageHostView {
+  id: string; code: string; question: string; status: "open" | "closed"; winner_entry_id: string | null;
+  counts: { total: number; pending: number; shown: number };
+  entries: StageEntry[];
+}
+export interface StagePublicView {
+  code: string; question: string; status: "open" | "closed"; host_username: string | null;
+  answer_count: number; winner: StageEntry | null; shown: StageEntry[];
+}
+
+const rpcAny = (name: string, args?: Record<string, unknown>) =>
+  (supabase.rpc as unknown as (n: string, a?: Record<string, unknown>) => Promise<{ data: any; error: any }>)(name, args);
+
+export const stage = {
+  // false when creator_stage.sql isn't in the database yet.
+  isCreator: async (): Promise<boolean> => {
+    try {
+      const { data, error } = await rpcAny("is_stage_creator");
+      return !error && data === true;
+    } catch { return false; }
+  },
+  create: async (question: string): Promise<{ id: string; code: string }> => {
+    const { data, error } = await rpcAny("create_stage", { p_question: question });
+    if (error) throw Object.assign(new Error(error.message ?? "create_stage failed"), { reason: String(error.message ?? "failed") });
+    const row = Array.isArray(data) ? data[0] : data;
+    return { id: row.id, code: row.code };
+  },
+  myOpen: async (): Promise<{ id: string; code: string; question: string } | null> => {
+    const { data, error } = await rpcAny("get_my_open_stage");
+    if (error) return null;
+    const row = Array.isArray(data) ? data[0] : data;
+    return row ? { id: row.id, code: row.code, question: row.question } : null;
+  },
+  host: async (stageId: string): Promise<StageHostView> => {
+    const { data, error } = await rpcAny("get_stage_host", { p_stage_id: stageId });
+    if (error) throw error;
+    return data as StageHostView;
+  },
+  moderate: async (entryId: string, action: "show" | "hide" | "winner"): Promise<void> => {
+    const { error } = await rpcAny("moderate_stage_entry", { p_entry_id: entryId, p_action: action });
+    if (error) throw error;
+  },
+  close: async (stageId: string): Promise<void> => {
+    const { error } = await rpcAny("close_stage", { p_stage_id: stageId });
+    if (error) throw error;
+  },
+  // null = no such stage (or creator_stage.sql missing).
+  getPublic: async (code: string): Promise<StagePublicView | null> => {
+    const { data, error } = await rpcAny("get_stage_public", { p_code: code });
+    if (error) throw error;
+    return (data ?? null) as StagePublicView | null;
+  },
+  // Throws with .reason: rate_limited, closed, not_found, disallowed, full,
+  // duplicate, bad_request, not_set_up, offline, failed.
+  submit: async (code: string, name: string, text: string, deviceKey: string): Promise<void> => {
+    const session = await supabase.auth.getSession();
+    const token = session.data.session?.access_token ?? SUPABASE_ANON_KEY;
+    let res: Response;
+    try {
+      res = await fetch(`${SUPABASE_URL}/functions/v1/stage-answer`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", apikey: SUPABASE_ANON_KEY, Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ code, name, text, device_key: deviceKey }),
+      });
+    } catch (networkError) {
+      throw Object.assign(new Error(`stage: ${String(networkError)}`), { reason: "offline" });
+    }
+    let parsed: any = null;
+    try { parsed = await res.json(); } catch { parsed = null; }
+    if (!res.ok || parsed?.ok !== true) {
+      const reason = typeof parsed?.error === "string" ? parsed.error : res.status === 404 ? "not_set_up" : "failed";
+      throw Object.assign(new Error(`stage ${res.status}: ${reason}`), { reason, status: res.status });
+    }
+  },
+};
+
 // Thrown by the twin calls: .reason is the server's error code
 // (rate_limited, model_failed, not_enough_answers, no_consent, …) or
 // "offline".
@@ -2615,6 +2821,52 @@ export const social = {
   // Which of `ids` the given user already follows, as a single query —
   // used to pre-check Follow/Unfollow state for a batch (search results)
   // instead of one isFollowing() round trip per row.
+  // "Für dich" on the notifications screen: today's answers (the daily
+  // cards, published today) of the people the signed-in player follows,
+  // newest first. Public, unflagged, non-party rows only; blocked users
+  // are left out. `following` = how many people the player follows, so the
+  // screen can tell "nobody to show yet" from "follow someone first".
+  getFriendsTodayAnswers: async (): Promise<{ following: number; rows: FriendTodayAnswer[] }> => {
+    const { data: { session } } = await supabase.auth.getSession();
+    const me = session?.user?.id;
+    if (!me) return { following: 0, rows: [] };
+    const { data: follows, error: followsError } = await supabase
+      .from("follows")
+      .select("following_id")
+      .eq("follower_id", me);
+    if (followsError) throw followsError;
+    const ids = (follows ?? []).map((f: { following_id: string }) => f.following_id);
+    if (ids.length === 0) return { following: 0, rows: [] };
+    const today = new Date().toISOString().split("T")[0];
+    const { data, error } = await (supabase as any)
+      .from("answers")
+      .select(`
+        id, text, created_at, user_id, question_id,
+        author:user_id (username, avatar_url),
+        question:question_id (text_de, text_ar, text_en)
+      `)
+      .in("user_id", ids.slice(0, 300))
+      .is("room_id", null)
+      .eq("is_flagged", false)
+      .eq("daily_date", today)
+      .order("created_at", { ascending: false })
+      .limit(60);
+    if (error) throw error;
+    const blockedIds = await users.getBlockedIds();
+    const rows = ((data ?? []) as any[])
+      .filter((r) => r.user_id && !blockedIds.has(r.user_id))
+      .map((r): FriendTodayAnswer => ({
+        id: r.id,
+        text: r.text,
+        createdAt: r.created_at,
+        userId: r.user_id,
+        username: r.author?.username ?? null,
+        avatarUrl: r.author?.avatar_url ?? null,
+        questionText: { de: r.question?.text_de ?? "", ar: r.question?.text_ar ?? "", en: r.question?.text_en ?? null },
+      }));
+    return { following: ids.length, rows };
+  },
+
   getFollowingAmong: async (followerId: string, ids: string[]): Promise<Set<string>> => {
     if (ids.length === 0) return new Set();
     const { data, error } = await supabase
@@ -3233,6 +3485,25 @@ export const admin = {
     const { error } = await (supabase as any).rpc("admin_unsuspend_user", { p_user_id: userId });
     if (error) throw error;
   },
+  // EFRED Plus as a gift (supabase/sql/efred_plus.sql, admin only).
+  // days null = until revoked.
+  grantPlus: async (userId: string, days: number | null, note?: string): Promise<void> => {
+    const { error } = await (supabase as any).rpc("admin_grant_plus", { p_user: userId, p_days: days, p_note: note ?? null });
+    if (error) throw error;
+  },
+  revokePlus: async (userId: string): Promise<void> => {
+    const { error } = await (supabase as any).rpc("admin_revoke_plus", { p_user: userId });
+    if (error) throw error;
+  },
+  listPlus: async (): Promise<{ paying: number; grants: { user_id: string; username: string; expires_at: string | null; note: string | null; active: boolean; granted_by: string | null }[] }> => {
+    const { data, error } = await (supabase as any).rpc("admin_list_plus");
+    if (error) throw error;
+    return data;
+  },
+  plusOf: async (userId: string): Promise<{ plus: boolean; store: boolean; gift: boolean; admin: boolean } | null> => {
+    const { data, error } = await (supabase as any).rpc("admin_plus_of", { p_user: userId });
+    return error ? null : data;
+  },
   // Username lookup for the suspend panel (public.users is publicly
   // readable — same data any profile screen shows).
   searchUsers: async (query: string): Promise<{ id: string; username: string; display_name: string | null }[]> => {
@@ -3548,6 +3819,24 @@ export const engagement = {
       });
     } catch (err) {
       console.error("[engagement.notifyCommentRemoved] failed (non-fatal):", err);
+    }
+  },
+
+  // A daily answer was saved: tells the people who follow the author
+  // (notify-engagement "friend_answered" — first card of the day only,
+  // checked server-side). Same never-throw contract as above.
+  notifyFriendAnswered: async (answerId: string): Promise<void> => {
+    try {
+      const session = await supabase.auth.getSession();
+      const token = session.data.session?.access_token;
+      if (!token) return;
+      await fetch(`${SUPABASE_URL}/functions/v1/notify-engagement`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ answer_id: answerId, type: "friend_answered" }),
+      });
+    } catch (err) {
+      console.error("[engagement.notifyFriendAnswered] failed (non-fatal):", err);
     }
   },
 

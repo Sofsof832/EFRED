@@ -84,36 +84,42 @@ describe("timer: expiry keeps the draft, never publishes", () => {
     expect(start).toContain("handleTimeUp(round);");
   });
 
-  it("after expiry the input stays editable and the note explains it", () => {
+  it("after expiry writing is closed, what was typed in time can still be played, and the note explains it", () => {
     // Kartentisch: the note sits under the card, inside the answering block.
     const below = between("{/* ── Under the card while answering: one primary action ── */}", "PHASE: RESULTS");
     expect(below).toContain("{phase === \"answering\" && !!supaQuestion && (");
     expect(below).toContain("{timerExpired && (");
     expect(idx).toContain("input.trim() ? t.home.timeUpDraftKept(ANSWER_TIME) : t.home.timeUpEmpty(ANSWER_TIME)");
-    // the writing area on the card (input) and the send button are not gated
-    // on the timer (5-card day: an opinion card's side chips come first)
+    // the input locks at expiry; keystrokes after it are ignored
     const writing = between("{phase === \"answering\" && !!supaQuestion && (\n                        <>", "{/* PHASE: RESULTS");
     expect(writing).toContain("<View style={[styles.writeDivider");
     expect(writing).toContain("onChangeText={handleInputChange}");
-    expect(writing).not.toMatch(/timerExpired/);
+    expect(writing).toContain("editable={!timerExpired}");
+    expect(idx).toContain("if (timerExpiredRef.current) return;");
+    // the send button is not gated on the timer: the draft written in time counts
     expect(below).toContain("onPress={submitAnswer}");
     expect(below).not.toMatch(/disabled=\{[^}]*timerExpired/);
   });
 
-  it("the note says it plainly in DE/EN/AR: the 90 s are over, the answer stays, edit and send yourself, nothing auto-sent", () => {
+  it("an expired question stays expired when the player leaves and comes back", () => {
+    expect(idx).toContain("expiredTimerKeysRef.current.add(timerKeyRef.current)");
+    expect(idx).toContain("resetTimerExpiry(questionId, dailyDate);");
+    expect(idx).toContain("resetTimerExpiry(effectiveQuestionId, effectiveDailyDate);");
+  });
+
+  it("the note says it plainly in DE/EN/AR: the 90 s are over, no more writing, play what you wrote / card expired", () => {
     const expectations: Record<string, { kept: RegExp[]; empty: RegExp[] }> = {
-      DE: { kept: [/90 Sekunden sind vorbei/, /bleibt erhalten/, /bearbeiten/, /absenden/, /Nichts wird automatisch gesendet/],
-            empty: [/90 Sekunden sind vorbei/, /selbst absenden/] },
-      EN: { kept: [/90 seconds are up/, /stays here/, /editing/, /send it/, /Nothing is sent automatically/],
-            empty: [/90 seconds are up/, /send it yourself/] },
-      AR: { kept: [/90/, /محفوظة/, /تعديلها/, /إرسالها/, /لن يُرسل شيء تلقائياً/],
-            empty: [/90/, /إرسالها بنفسك/] },
+      DE: { kept: [/90 Sekunden sind vorbei/, /schreiben geht nicht mehr/, /Spiel jetzt aus/],
+            empty: [/90 Sekunden sind vorbei/, /verfallen/] },
+      EN: { kept: [/90 seconds are up/, /no more writing/, /Play what you wrote/],
+            empty: [/90 seconds are up/, /expired/] },
+      AR: { kept: [/90/, /الكتابة/, /العب/],
+            empty: [/90/, /انتهت صلاحية/] },
     };
     for (const l of LANGS) {
       const h = translations[l].home;
       for (const re of expectations[l].kept) expect(h.timeUpDraftKept(ANSWER_TIME)).toMatch(re);
       for (const re of expectations[l].empty) expect(h.timeUpEmpty(ANSWER_TIME)).toMatch(re);
-      // no promise of an automatic send, no other duration
       expect(h.timeUpDraftKept(ANSWER_TIME)).not.toMatch(/55|60 /);
     }
     expect(ANSWER_TIME).toBe(90); // the 90 s stay

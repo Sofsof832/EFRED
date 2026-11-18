@@ -44,7 +44,7 @@ export default function SettingsScreen() {
     setReminderToggleBusy(true);
     try {
       if (value) {
-        const granted = await requestPermissionAndEnable(lang);
+        const granted = await requestPermissionAndEnable(lang, "settings");
         if (!granted) showAlert("", t.notifications.permissionDeniedMsg);
       } else {
         await setDailyReminderEnabled(false, lang);

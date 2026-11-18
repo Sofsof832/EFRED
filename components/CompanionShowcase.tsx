@@ -13,7 +13,7 @@
 // after signing back in even with a full answer history server-side.
 
 import React, { useEffect, useRef, useState } from "react";
-import { Modal, View, Text, TouchableOpacity, StyleSheet, Animated, Easing, Image, ScrollView, type ImageSourcePropType } from "react-native";
+import { Modal, View, Text, TouchableOpacity, StyleSheet, Animated, Easing, Image, ScrollView, useWindowDimensions, type ImageSourcePropType } from "react-native";
 import { LinearGradient } from "expo-linear-gradient";
 import { Colors, Spacing, Typography, BorderRadius, type CompanionStyleKey } from "../constants/design";
 import { translations, type Lang } from "../lib/i18n";
@@ -96,6 +96,10 @@ export function CompanionShowcase({ visible, onClose, lang }: CompanionShowcaseP
   const isRtl = lang === "AR";
   const langKey = lang.toLowerCase() as "de" | "ar" | "en";
   const userId = useAuthStore((s) => s.user?.id);
+  // The sheet is capped at 85% of the screen; the grid below the hero band
+  // scrolls inside what is left, or the third row (Fanak) is cut off.
+  const { height: winH } = useWindowDimensions();
+  const gridMaxHeight = Math.max(240, winH * 0.85 - HERO_HEIGHT);
 
   const [counts, setCounts] = useState<Partial<Record<CompanionStyleKey, number>>>({});
   const [loading, setLoading] = useState(true);
@@ -216,7 +220,7 @@ export function CompanionShowcase({ visible, onClose, lang }: CompanionShowcaseP
 
               <ScrollView style={styles.detailScroll} contentContainerStyle={styles.detailContent}>
                 <View style={styles.detailImageWrap}>
-                  <Companion type={selected} stage={selectedState.stage} size={DETAIL_IMAGE_SIZE} />
+                  <Companion type={selected} stage={selectedState.stage} size={DETAIL_IMAGE_SIZE} render3d={selectedState.unlocked} interactive />
                   {!selectedState.unlocked && (
                     <View style={styles.lockOverlay}>
                       <Text style={styles.lockIcon}>🔒</Text>
@@ -283,7 +287,7 @@ export function CompanionShowcase({ visible, onClose, lang }: CompanionShowcaseP
                 </View>
               </View>
 
-              <View style={styles.body}>
+              <ScrollView style={{ maxHeight: gridMaxHeight }} contentContainerStyle={styles.body} showsVerticalScrollIndicator>
                 {/* Companion UX pass — the one thing this screen didn't
                     already make clear: HOW a companion develops. "which is
                     active," "which are unlocked," and "which are locked"
@@ -391,7 +395,7 @@ export function CompanionShowcase({ visible, onClose, lang }: CompanionShowcaseP
                   })}
                 </View>
                 {loading && <Text style={styles.loadingHint}>{t.companion.loadingProgress}</Text>}
-              </View>
+              </ScrollView>
             </>
           )}
         </Animated.View>

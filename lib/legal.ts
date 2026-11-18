@@ -14,3 +14,6 @@ export const SUPPORT_EMAIL = "Alswedsofyan@gmail.com";
 // acceptance time in the auth user's metadata (auth.signUp). Bump this
 // whenever the published texts change materially.
 export const TERMS_VERSION = "2026-10-04";
+
+// Minimum age from the Terms of Service. Checked at signup (lib/ageGate.ts).
+export const MIN_AGE = 17;

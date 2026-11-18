@@ -6,7 +6,7 @@
 // non-flagged answer to it, each with its own ReactionBar/CommentSection,
 // so a player catching up on a missed day can read the whole conversation.
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { View, Text, ScrollView, TouchableOpacity, ActivityIndicator, StyleSheet } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useLocalSearchParams, useRouter } from "expo-router";
@@ -19,6 +19,10 @@ import { Avatar } from "../../components/Avatar";
 import { ReactionBar } from "../../components/ReactionBar";
 import { CommentSection } from "../../components/CommentSection";
 import { QuestionAttribution } from "../../components/QuestionAttribution";
+import {
+  applyLanguageFilter, countByLanguage, hasLanguageMix, languageChips, LANG_FLAG, toAnswerLang, type LangFilter,
+} from "../../lib/answerLanguage";
+import { trackEvent } from "../../lib/analytics";
 
 const STYLE_EMOJI: Record<StyleKey, string> = { funny: "😂", honest: "💙", brave: "🔥", empathy: "🤝" };
 
@@ -31,6 +35,7 @@ interface QuestionAnswer {
   username: string | null;
   avatarUrl: string | null;
   guestName: string | null;
+  language: string | null;
 }
 
 export default function QuestionDetailScreen() {
@@ -48,6 +53,20 @@ export default function QuestionDetailScreen() {
     submittedByUserId: string; showAuthor: boolean; submitterUsername: string | null;
   } | null>(null);
   const [answerList, setAnswerList] = useState<QuestionAnswer[]>([]);
+  const [langFilter, setLangFilter] = useState<LangFilter>("all");
+  const own = toAnswerLang(lang);
+  const counts = useMemo(() => countByLanguage(answerList), [answerList]);
+  const showCompare = hasLanguageMix(counts);
+  const chips = useMemo(() => languageChips(counts, own), [counts, own]);
+  const visible = useMemo(
+    () => applyLanguageFilter(answerList, showCompare ? langFilter : "all", own),
+    [answerList, langFilter, own, showCompare],
+  );
+  const pickFilter = (f: LangFilter) => {
+    if (f === langFilter) return;
+    setLangFilter(f);
+    trackEvent("answer_language_filter", { filter: f, own, screen: "question" });
+  };
 
   useEffect(() => {
     let cancelled = false;
@@ -81,6 +100,7 @@ export default function QuestionDetailScreen() {
           username: r.users?.username ?? null,
           avatarUrl: r.users?.avatar_url ?? null,
           guestName: r.guest_name ?? null,
+          language: r.language ?? null,
         })));
       } catch {
         if (!cancelled) { setQuestionText(null); setAnswerList([]); }
@@ -121,12 +141,38 @@ export default function QuestionDetailScreen() {
             </>
           )}
 
+          {showCompare && (
+            <View style={styles.compareBox}>
+              <Text style={[styles.compareTitle, isRtl && styles.rtl]}>🌍 {t.worldAnswers.compareTitle}</Text>
+              <View style={[styles.chipRow, flexRow(isRtl)]}>
+                {chips.map((c) => {
+                  const active = c === langFilter;
+                  const label = c === "all"
+                    ? `${t.worldAnswers.all} · ${answerList.length}`
+                    : `${LANG_FLAG[c]} ${t.worldAnswers.langName[c]} · ${counts[c]}`;
+                  return (
+                    <TouchableOpacity
+                      key={c}
+                      onPress={() => pickFilter(c)}
+                      activeOpacity={0.7}
+                      style={[styles.chip, active && styles.chipActive]}
+                      accessibilityRole="button"
+                      accessibilityState={{ selected: active }}
+                    >
+                      <Text style={[styles.chipTxt, active && styles.chipTxtActive]}>{label}</Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+            </View>
+          )}
+
           {answerList.length === 0 ? (
             <View style={styles.emptyCard}>
               <Text style={[styles.emptyTxt, isRtl && styles.rtl]}>{t.questionDetail.emptyMsg}</Text>
             </View>
           ) : (
-            answerList.map((entry) => {
+            visible.map((entry) => {
               const meta = entry.style && (entry.style as StyleKey) in StyleColors
                 ? { emoji: STYLE_EMOJI[entry.style as StyleKey], color: StyleColors[entry.style as StyleKey] }
                 : { emoji: "💭", color: Colors.muted };
@@ -204,6 +250,14 @@ const styles = StyleSheet.create({
   styleBadgeEmoji: { fontSize: 12 },
   styleBadgeTxt: { fontSize: 11, fontWeight: "700" },
   votes: { ...Typography.caption, color: Colors.muted, fontWeight: "700" },
+
+  compareBox: { gap: Spacing.xs, marginBottom: Spacing.xs },
+  compareTitle: { ...Typography.caption, color: Colors.muted, fontWeight: "800" },
+  chipRow: { flexWrap: "wrap", gap: 6 },
+  chip: { borderRadius: BorderRadius.full, borderWidth: 1, borderColor: Colors.border, backgroundColor: Colors.surface, paddingHorizontal: 10, paddingVertical: 5 },
+  chipActive: { backgroundColor: Colors.accent, borderColor: Colors.accent },
+  chipTxt: { fontSize: 12, fontWeight: "700", color: Colors.text },
+  chipTxtActive: { color: "#FFFFFF" },
 
   rtl: { textAlign: "right", writingDirection: "rtl" },
 });

@@ -78,7 +78,7 @@ describe("Heute wiring (source)", () => {
   });
 
   it("every timer reset starts a fresh funnel round and clears the expiry state", () => {
-    const resets = idx.match(/setTimerStarted\(false\);\n\s*funnelRoundRef\.current = newDailyFunnelRound\(\);\n\s*resetTimerExpiry\(\);/g) ?? [];
+    const resets = idx.match(/setTimerStarted\(false\);\n\s*funnelRoundRef\.current = newDailyFunnelRound\(\);\n\s*resetTimerExpiry\([^)]*\);/g) ?? [];
     expect(resets.length).toBeGreaterThan(0);
     expect(resets.length).toBe((idx.match(/setTimerStarted\(false\);/g) ?? []).length);
   });

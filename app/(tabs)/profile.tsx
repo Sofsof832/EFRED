@@ -20,7 +20,7 @@ import { ImageManipulator, SaveFormat } from "expo-image-manipulator";
 import { LinearGradient } from "expo-linear-gradient";
 import { Colors, Spacing, Typography, BorderRadius } from "../../constants/design";
 import {
-  auth, supabase, social, answers as answersApi, journeys as journeysApi, type UserBadge,
+  auth, SignupConflictError, supabase, social, answers as answersApi, journeys as journeysApi, type UserBadge,
   companionEvolution, type PendingCompanionEvolution,
 } from "../../lib/supabase";
 import { useLangStore, useAuthStore, useProgressStore, type User } from "../../store";
@@ -39,10 +39,19 @@ import { useOwnCompanion } from "../../lib/useOwnCompanion";
 import { nextStyleCountThreshold, STYLE_COUNT_THRESHOLDS } from "../../lib/companions";
 import { showAlert } from "../../lib/alert";
 import { RESET_PASSWORD_REDIRECT_URL } from "../../lib/deepLinks";
-import { PRIVACY_POLICY_URL, TERMS_OF_SERVICE_URL, TERMS_VERSION } from "../../lib/legal";
+import { PRIVACY_POLICY_URL, TERMS_OF_SERVICE_URL, TERMS_VERSION, MIN_AGE } from "../../lib/legal";
+import { checkBirthYear, toWesternDigits } from "../../lib/ageGate";
+import { trackEvent } from "../../lib/analytics";
 import { CompanionEvolutionOverlay } from "../../components/CompanionEvolutionOverlay";
 import { NotificationBell } from "../../components/NotificationBell";
 import { CharacterCard } from "../../components/CharacterCard";
+import { CreatorStageEntry } from "../../components/CreatorStageEntry";
+import { PlusEntry } from "../../components/PlusEntry";
+import { AdBanner } from "../../components/AdBanner";
+import { PlusBadge } from "../../components/PlusBadge";
+import { CompanionLookView } from "../../components/CompanionLookView";
+import { usePlus } from "../../lib/usePlus";
+import { frameById } from "../../lib/plus";
 
 // Sammlung tiles + stat cards restyle (2026-08 "bring color back" pass) —
 // one fixed color per tile, matching the Heute Zeitkapsel/Reisen tile
@@ -97,6 +106,8 @@ interface OwnAnswer {
 // ── Component ──────────────────────────────────────────────────
 export default function ProfileScreen() {
   const insets = useSafeAreaInsets();
+  const { plus: isPlus, founder: isFounder, look: ownLook } = usePlus();
+  const nameFrame = frameById(ownLook.frame);
   const router = useRouter();
   const { lang, setLang } = useLangStore();
   const t = translations[lang];
@@ -195,6 +206,8 @@ export default function ProfileScreen() {
   // Guideline 1.2 — users must agree to terms that forbid objectionable
   // content). Recorded with TERMS_VERSION in auth.signUp.
   const [acceptedTerms,  setAcceptedTerms]  = useState(false);
+  // Age check at signup (lib/ageGate.ts) — year only, as typed.
+  const [birthYear,      setBirthYear]      = useState("");
   const [error,          setError]          = useState<string | null>(null);
   const [busy,           setBusy]           = useState(false);
   const [confirmedEmail, setConfirmedEmail] = useState("");
@@ -451,13 +464,46 @@ export default function ProfileScreen() {
   const handleSignup = async () => {
     if (!email.trim() || !password || !username.trim()) return;
     if (!acceptedTerms) { setError(t.safety.consentRequiredMsg); return; }
+    const age = checkBirthYear(birthYear);
+    if (age === "invalid") { setError(t.profile.birthYearInvalidMsg); return; }
+    if (age === "too_young") {
+      setError(t.profile.tooYoungMsg(MIN_AGE));
+      void trackEvent("signup_blocked_age", {});
+      return;
+    }
     setBusy(true);
     setError(null);
+    const hasAnswerDraft = !!useAuthStore.getState().pendingAnswerDraft;
+    void trackEvent("signup_submitted", { has_answer_draft: hasAnswerDraft });
     try {
-      await auth.signUp(email.trim(), password, username.trim(), TERMS_VERSION);
+      if (await auth.isUsernameTaken(username.trim())) {
+        setError(t.profile.usernameTakenMsg);
+        return;
+      }
+      const res = await auth.signUp(email.trim(), password, username.trim(), TERMS_VERSION, Number(birthYear.trim()));
+      // With "Confirm email" switched off in Supabase, signUp already
+      // returns a session: the auth listener above loads the profile, so the
+      // "check your email" screen must not cover it (Baustein 3). A guest
+      // who was answering goes straight back to Heute, where the held draft
+      // is restored (pendingAnswerDraft).
+      const signedIn = !!res.session;
+      void trackEvent(
+        "signup_completed",
+        { email_confirmation_required: !signedIn, has_answer_draft: hasAnswerDraft },
+        { userId: signedIn ? res.user?.id ?? null : null }
+      );
+      if (signedIn) {
+        if (hasAnswerDraft) router.navigate("/(tabs)");
+        return;
+      }
       setConfirmedEmail(email.trim());
       setPhase("confirm");
     } catch (e: any) {
+      if (e instanceof SignupConflictError) {
+        setError(e.reason === "email_taken" ? t.profile.emailTakenMsg : t.profile.usernameTakenMsg);
+        if (e.reason === "email_taken") setMode("login");
+        return;
+      }
       setError(e?.message ?? t.profile.submitSignup);
     } finally {
       setBusy(false);
@@ -703,7 +749,7 @@ export default function ProfileScreen() {
   // ── Render: auth ───────────────────────────────────────────
   if (phase === "auth") {
     const isSignup = mode === "signup";
-    const canSubmit = email.trim() && password && (!isSignup || (username.trim() && acceptedTerms));
+    const canSubmit = email.trim() && password && (!isSignup || (username.trim() && acceptedTerms && birthYear.trim().length === 4));
 
     return (
       <KeyboardAvoidingView style={styles.root} behavior={Platform.OS === "ios" ? "padding" : "height"}>
@@ -766,6 +812,21 @@ export default function ProfileScreen() {
                   onChangeText={setUsername}
                   autoCapitalize="none"
                   autoCorrect={false}
+                />
+              </View>
+            )}
+
+            {isSignup && (
+              <View style={styles.fieldWrap}>
+                <Text style={styles.fieldLabel}>{t.profile.birthYearLabel}</Text>
+                <TextInput
+                  style={[styles.fieldInput, isRtl && styles.rtl]}
+                  placeholder={t.profile.birthYearPlaceholder}
+                  placeholderTextColor={Colors.muted}
+                  value={birthYear}
+                  onChangeText={(v) => setBirthYear(toWesternDigits(v).replace(/[^0-9]/g, "").slice(0, 4))}
+                  keyboardType="number-pad"
+                  maxLength={4}
                 />
               </View>
             )}
@@ -927,7 +988,8 @@ export default function ProfileScreen() {
             size={90}
           />
         </View>
-        <Text style={styles.displayName}>{p.display_name ?? p.username}</Text>
+        <Text style={[styles.displayName, nameFrame && { color: nameFrame.colors[0] }]}>{p.display_name ?? p.username}</Text>
+        {isPlus && <PlusBadge founder={isFounder} />}
         <Text style={styles.handle}>@{p.username}</Text>
         <Text style={[styles.rankLine, isRtl && styles.rtl]}>
           {t.ranks.titles[rankForLevel(level)]} · {t.player.levelLabel} {level}
@@ -1013,7 +1075,9 @@ export default function ProfileScreen() {
       >
         <View style={styles.companionCardPortrait}>
           {companion ? (
-            <Companion ref={companionCardRef} type={companion.id} stage={companionStage} size={110} />
+            <CompanionLookView look={ownLook} size={110}>
+              <Companion ref={companionCardRef} type={companion.id} stage={companionStage} size={110} render3d autoSignature={22} outfit={ownLook.emblem} skin={ownLook.skin} />
+            </CompanionLookView>
           ) : (
             <CompanionEgg size={110} />
           )}
@@ -1174,6 +1238,13 @@ export default function ProfileScreen() {
           </TouchableOpacity>
         )}
       </View>
+
+      {/* ── EFRED Plus (members always; offer only while switched on) ── */}
+      <PlusEntry isRtl={isRtl} />
+      <AdBanner />
+
+      {/* ── Creator-Bühne (approved creators/admins only) ────── */}
+      <CreatorStageEntry isRtl={isRtl} />
 
       {/* ── Einstellungen entry point ────────────────────────── */}
       <TouchableOpacity

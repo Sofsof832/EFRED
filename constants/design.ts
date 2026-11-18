@@ -162,6 +162,18 @@ export function textOn(surfaceColor: string): string {
 // Couple mode's warmer accent — a bright-purple-to-pink gradient distinct
 // from the rest of the app's general accent, used only in
 // app/(tabs)/play/couple.tsx.
+// One look for every Party game screen (Party, Paar, Wer hat das gesagt?,
+// Hochstapler, Errate meine Antwort): the same accent, the same gradient on
+// the primary button, the same highlight. The mode cards on the Party
+// entry screen keep their own colours (PartyModeColors) so the modes are
+// still told apart in the menu — inside a game everything looks alike.
+export const PartyGameTheme = {
+  accent: "#A855F7",
+  accentDark: "#7C2FD9",
+  // second colour for A/B contrasts inside a round (Hochstapler variants)
+  contrast: "#3DD9C0",
+} as const;
+
 export const CoupleColors = {
   from: "#A855F7",
   to:   "#EC4899",
@@ -223,6 +235,11 @@ export const CategoryColors: Record<string, CardHue> = {
   funny:           { fill: "#E8C93D", shadow: "#A88E22", text: TextOnGold }, // lemon yellow
   philosophy:      { fill: "#4A3F8C", shadow: "#2F2960", text: "#FFFFFF" }, // deep indigo
   fantasy:         { fill: "#B579E0", shadow: "#7E4FA3", text: TextOnGold }, // orchid
+  ramadan:         { fill: "#1E3A8A", shadow: "#132658", text: "#FFFFFF" }, // night blue (Ramadan)
+  region_gulf:     { fill: "#C9862B", shadow: "#8C5B1A", text: "#FFFFFF" }, // desert amber
+  region_levant:   { fill: "#5E8C2A", shadow: "#3F611B", text: "#FFFFFF" }, // olive
+  region_dach:     { fill: "#2B3445", shadow: "#1A2030", text: "#FFFFFF" }, // slate
+  plusdeck:        { fill: "#E0A526", shadow: "#9A6A0E", text: "#3B2500" }, // gold — every Plus deck (lib/plusDecks.ts)
 } as const;
 
 export const Spacing = {

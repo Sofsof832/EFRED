@@ -33,7 +33,6 @@ import {
   KeyboardAvoidingView,
   Platform,
   ActivityIndicator,
-  Share,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useLocalSearchParams } from "expo-router";
@@ -42,7 +41,7 @@ import * as Haptics from "expo-haptics";
 import * as Clipboard from "expo-clipboard";
 import { safeImpact, safeNotification } from "../../../lib/haptics";
 import { playSound } from "../../../lib/sound";
-import { Colors, Spacing, Typography, BorderRadius } from "../../../constants/design";
+import { Colors, Spacing, Typography, BorderRadius, PartyGameTheme } from "../../../constants/design";
 import { useLangStore, useAuthStore, useRoomStore, useGameStore, type Room, type Answer } from "../../../store";
 import { rooms as roomsApi, answers as answersApi, questions as questionsApi } from "../../../lib/supabase";
 import { isOwnRoom, shouldEnterFirstRound, startCountdown, canSubmitAnswer } from "../../../lib/roomGuards";
@@ -55,15 +54,21 @@ import { GameHUD } from "../../../components/GameHUD";
 import { PartyDailyHandoff } from "../../../components/PartyDailyHandoff";
 import { notePartyRoomPhase } from "../../../lib/partyAnalytics";
 import { QuestionAttribution } from "../../../components/QuestionAttribution";
-import { ARENAS } from "../../../lib/arenas";
+import { useArenas } from "../../../lib/useArenas";
+import { arenaTitlePrefix, pressArena } from "../../../lib/plusDecks";
+import { useGameEndAd } from "../../../lib/useGameEndAd";
+import { RoomStyleBanner } from "../../../components/RoomStyleBanner";
 import { showAlert, confirmAlert } from "../../../lib/alert";
 import { alertIfUgcError } from "../../../lib/ugcAlert";
 import { useRoomLive, useAutoStep } from "../../../lib/useRoomLive";
+import { useRoomWatch, pullRoom } from "../../../lib/useRoomWatch";
+import { PartyAutoNext, PARTY_AUTO_NEXT_SECONDS } from "../../../components/PartyAutoNext";
 import {
   roomTimerSeconds, answerDeadline, waitingOn, toProgressMap, autoAdvanceKey,
   AUTO_ADVANCE_GRACE_MS, TIMEOUT_GRACE_MS,
 } from "../../../lib/partyFlow";
 import { roomErrorKind, roomErrorText } from "../../../lib/roomErrors";
+import { shareRoomInvite } from "../../../lib/share";
 import { WaitingOn } from "../../../components/WaitingOn";
 import { HostRescueBanner } from "../../../components/HostRescueBanner";
 import { TimerToggle } from "../../../components/TimerToggle";
@@ -83,7 +88,8 @@ type Style = "funny" | "honest" | "brave" | "empathy";
 // would regress contrast on every primary button in this file. Fixing
 // that properly means redesigning this file's button treatment, which is
 // out of scope for a token-reconciliation pass — left as its own color.
-const WHOSAIDIT_COLOR = "#5DCAA5";
+// One look for every Party game (constants/design.ts PartyGameTheme).
+const WHOSAIDIT_COLOR = PartyGameTheme.accent;
 // No fixed ANSWER_TIME anymore: a room is "entspannt" (no countdown) unless
 // the host switched "Mit Zeitdruck" on in the lobby — rooms.timer_seconds,
 // read via lib/partyFlow.ts roomTimerSeconds.
@@ -160,6 +166,7 @@ async function refetchAnswers() {
 }
 
 export default function WhoSaidItScreen() {
+  const arenas = useArenas();
   const insets = useSafeAreaInsets();
   const { lang, setLang } = useLangStore();
   const t = translations[lang];
@@ -172,6 +179,7 @@ export default function WhoSaidItScreen() {
   const { answers, setAnswers } = useGameStore();
 
   const [phase, setPhase] = useState<Phase>("entry");
+  useGameEndAd(phase === "ended", "whosaidit");
   const [joinInput, setJoinInput] = useState("");
   const [busy, setBusy] = useState(false);
   const [pendingArenaId, setPendingArenaId] = useState<string | null>(null);
@@ -294,11 +302,18 @@ export default function WhoSaidItScreen() {
       setPhase("ended");
       return;
     }
-    if (room.phase === "guessing" && !roundChanged) {
+    // This device missed the new round's start (a lost realtime event,
+    // caught up by a resync/useRoomWatch): clear the old round first, then
+    // join the phase the room is already in.
+    if (roundChanged && room.phase !== "playing") {
+      beginAnswering();
+      stopTimer();
+    }
+    if (room.phase === "guessing") {
       enterGuessing();
       return;
     }
-    if (room.phase === "scoring" && !roundChanged) {
+    if (room.phase === "scoring") {
       enterReveal();
       return;
     }
@@ -531,7 +546,7 @@ export default function WhoSaidItScreen() {
   const handleShareInvite = async () => {
     if (!room) return;
     try {
-      await Share.share({ message: t.whosaidit.shareMessage(room.code) });
+      await shareRoomInvite(t.whosaidit.shareMessage(room.code), "whosaidit", room.id);
     } catch {
       // Best-effort — the user may have dismissed the share sheet.
     }
@@ -777,6 +792,8 @@ export default function WhoSaidItScreen() {
     setBusy(true);
     try {
       await roomsApi.advanceRound(room.id);
+      // Don't wait for the realtime echo — move this screen on right away.
+      void pullRoom(room.id);
     } catch (err) {
       console.error("[WhoSaidIt] advanceRound failed:", err instanceof Error ? err.message : err);
     } finally {
@@ -844,6 +861,7 @@ export default function WhoSaidItScreen() {
   // supabase/sql/party_rescue.sql) ───────────────────────────────
   const ownRoomNow = isOwnRoom(room?.id, ownRoomIdRef.current);
   const inRoom = !!room && ownRoomNow && phase !== "entry" && phase !== "ended";
+  useRoomWatch(inRoom ? room?.id : null, inRoom);
   const live = useRoomLive(inRoom ? room?.id : null, {
     presenceEnabled: inRoom,
     progressEnabled: inRoom && (phase === "answering" || phase === "guessing"),
@@ -902,6 +920,13 @@ export default function WhoSaidItScreen() {
   );
   useAutoStep(stepKey("answering-timeout"), isHost && phase === "answering" && timeUp, TIMEOUT_GRACE_MS, autoCloseAnswering);
   useAutoStep(stepKey("guessing-done"), isHost && phase === "guessing" && !!guessingWait?.allDone, AUTO_ADVANCE_GRACE_MS, autoCloseGuessing);
+  // Reveal -> next round on its own (PartyAutoNext shows the countdown).
+  useAutoStep(
+    phase === "reveal" ? stepKey("reveal-next") : null,
+    isHost && phase === "reveal" && !revealLoading,
+    PARTY_AUTO_NEXT_SECONDS * 1000,
+    () => { void handleAdvanceRound(); },
+  );
 
   // "Zurück ins Spiel" from the Party tab lands here with ?autoJoin=CODE.
   useEffect(() => {
@@ -985,14 +1010,14 @@ export default function WhoSaidItScreen() {
 
               <Text style={[styles.sectionLabel, isRtl && styles.rtl]}>{t.whosaidit.pickCategoryTitle}</Text>
               <View style={[styles.modeGrid, flexRow(isRtl)]}>
-                {ARENAS.map((a) => {
+                {arenas.map((a) => {
                   const isMixed = a.id === "mixed";
-                  const title = isMixed ? t.whosaidit.freePlayTitle : a.names[langKey];
+                  const title = isMixed ? t.whosaidit.freePlayTitle : arenaTitlePrefix(a) + a.names[langKey];
                   const subtitle = isMixed ? t.whosaidit.freePlaySubtitle : t.whosaidit.arenaCardSubtitle(a.names[langKey]);
                   return (
                     <TouchableOpacity
                       key={a.id}
-                      onPress={() => handleCreate(a.id)}
+                      onPress={() => pressArena(a, handleCreate)}
                       activeOpacity={0.85}
                       disabled={busy}
                       style={styles.modeCardWrap}
@@ -1042,10 +1067,11 @@ export default function WhoSaidItScreen() {
           )}
 
           {/* ══════════════ LOBBY ══════════════ */}
+          {phase === "lobby" && room && <RoomStyleBanner code={room.code} />}
           {phase === "lobby" && room && (
             <View>
               <LinearGradient
-                colors={[WHOSAIDIT_COLOR, "#2E8B74"]}
+                colors={[WHOSAIDIT_COLOR, PartyGameTheme.accentDark]}
                 start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }}
                 style={styles.codeCard}
               >
@@ -1084,7 +1110,7 @@ export default function WhoSaidItScreen() {
                     activeOpacity={0.85}
                   >
                     <LinearGradient
-                      colors={[WHOSAIDIT_COLOR, "#2E8B74"]}
+                      colors={[WHOSAIDIT_COLOR, PartyGameTheme.accentDark]}
                       start={{ x: 0, y: 0 }} end={{ x: 1, y: 0 }}
                       style={[styles.submitBtn, (busy || participants.length < MIN_PLAYERS) && styles.submitBtnOff]}
                     >
@@ -1126,7 +1152,7 @@ export default function WhoSaidItScreen() {
                   />
                   <TouchableOpacity onPress={submitAnswer} disabled={!input.trim() || busy} activeOpacity={0.85}>
                     <LinearGradient
-                      colors={[WHOSAIDIT_COLOR, "#2E8B74"]}
+                      colors={[WHOSAIDIT_COLOR, PartyGameTheme.accentDark]}
                       start={{ x: 0, y: 0 }} end={{ x: 1, y: 0 }}
                       style={[styles.submitBtn, (!input.trim() || busy) && styles.submitBtnOff]}
                     >
@@ -1195,7 +1221,7 @@ export default function WhoSaidItScreen() {
               {!guessesSubmitted ? (
                 <TouchableOpacity onPress={handleSubmitGuesses} disabled={!allAssigned || busy} activeOpacity={0.85}>
                   <LinearGradient
-                    colors={[WHOSAIDIT_COLOR, "#2E8B74"]}
+                    colors={[WHOSAIDIT_COLOR, PartyGameTheme.accentDark]}
                     start={{ x: 0, y: 0 }} end={{ x: 1, y: 0 }}
                     style={[styles.submitBtn, (!allAssigned || busy) && styles.submitBtnOff]}
                   >
@@ -1285,18 +1311,18 @@ export default function WhoSaidItScreen() {
                 </View>
               )}
 
-              {isHost ? (
-                <TouchableOpacity onPress={handleAdvanceRound} disabled={busy} activeOpacity={0.85}>
-                  <LinearGradient
-                    colors={[WHOSAIDIT_COLOR, "#2E8B74"]}
-                    start={{ x: 0, y: 0 }} end={{ x: 1, y: 0 }}
-                    style={styles.submitBtn}
-                  >
-                    {busy ? <ActivityIndicator color="#fff" /> : <Text style={styles.submitBtnTxt}>{t.whosaidit.continueBtn}</Text>}
-                  </LinearGradient>
-                </TouchableOpacity>
-              ) : (
-                <Text style={[styles.waitingTxt, isRtl && styles.rtl]}>{t.whosaidit.waitingForHost}</Text>
+              {/* The next round starts by itself — nobody waits for the
+                  host to find "Weiter"; the host can still go early. */}
+              {!revealLoading && (
+                <PartyAutoNext
+                  runKey={`${room.id}:${room.round_number}`}
+                  isLastRound={room.round_number >= room.total_rounds}
+                  isHost={isHost}
+                  busy={busy}
+                  onNow={handleAdvanceRound}
+                  labels={t.partyFlow}
+                  isRtl={isRtl}
+                />
               )}
             </View>
           )}
@@ -1334,7 +1360,7 @@ export default function WhoSaidItScreen() {
 
               <TouchableOpacity onPress={handleLeave} activeOpacity={0.85}>
                 <LinearGradient
-                  colors={[WHOSAIDIT_COLOR, "#2E8B74"]}
+                  colors={[WHOSAIDIT_COLOR, PartyGameTheme.accentDark]}
                   start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }}
                   style={styles.submitBtn}
                 >

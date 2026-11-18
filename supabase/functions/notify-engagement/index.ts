@@ -49,7 +49,22 @@ type EngagementType =
   | "comment_removed"
   // A followed user published a Profile Question
   // (profile_question_published_notify.sql).
-  | "profile_question_published";
+  | "profile_question_published"
+  // A followed user answered one of today's cards — pushed to their
+  // followers for the first card of the day only (no DB row; the in-app
+  // "Für dich" list on the notifications screen reads the answers).
+  | "friend_answered";
+
+// Reaction XP for the answer's author: +2 while the answer has at most 10
+// live reactions — the same rule as award_xp_event('reaction_received')
+// (reaction_xp_regression_fix.sql). Shown in the push only when it applies.
+const REACTION_XP = 2;
+const REACTION_XP_CAP = 10;
+const XP_SUFFIX: Record<"de" | "ar" | "en", (xp: number) => string> = {
+  de: (xp) => ` · +${xp} XP für dich`,
+  ar: (xp) => ` · +${xp} XP لك`,
+  en: (xp) => ` · +${xp} XP for you`,
+};
 
 // Recipient's own users.language (public.language_code: 'de'|'ar'|'en',
 // not null, default 'de') picks the text — never the actor's language.
@@ -63,6 +78,7 @@ const TEXTS: Record<"de" | "ar" | "en", Record<EngagementType, (username: string
     answer_removed: () => `🛡️ Deine Antwort wurde entfernt`,
     comment_removed: () => `🛡️ Dein Kommentar wurde entfernt`,
     profile_question_published: (u) => `❓ ${u} hat eine neue Frage veröffentlicht`,
+    friend_answered: (u) => `🃏 ${u} hat die Karten von heute gespielt – schau dir die Antwort an`,
   },
   ar: {
     comment:  (u) => `علق ${u} على إجابتك`,
@@ -73,6 +89,7 @@ const TEXTS: Record<"de" | "ar" | "en", Record<EngagementType, (username: string
     answer_removed: () => `تمت إزالة إجابتك`,
     comment_removed: () => `تمت إزالة تعليقك`,
     profile_question_published: (u) => `نشر ${u} سؤالاً جديداً`,
+    friend_answered: (u) => `🃏 لعب ${u} بطاقات اليوم – شاهد إجابته`,
   },
   en: {
     comment:  (u) => `${u} commented on your answer`,
@@ -83,6 +100,7 @@ const TEXTS: Record<"de" | "ar" | "en", Record<EngagementType, (username: string
     answer_removed: () => `Your answer was removed`,
     comment_removed: () => `Your comment was removed`,
     profile_question_published: (u) => `${u} posted a new question`,
+    friend_answered: (u) => `🃏 ${u} played today's cards – see the answer`,
   },
 };
 
@@ -110,7 +128,8 @@ serve(withSentry("notify-engagement", async (req: Request) => {
     const validType =
       type === "comment" || type === "reaction" || type === "follow" ||
       type === "profile_question_answer" || type === "comment_reaction" ||
-      type === "answer_removed" || type === "comment_removed" || type === "profile_question_published";
+      type === "answer_removed" || type === "comment_removed" || type === "profile_question_published" ||
+      type === "friend_answered";
     // follow carries following_id (the followed user — no answer
     // involved); comment_reaction/comment_removed carry comment_id;
     // profile_question_published carries question_id; everything else
@@ -157,6 +176,8 @@ serve(withSentry("notify-engagement", async (req: Request) => {
     // comment" posture as the rest of this function.
     let commentAnswerId: string | undefined;
     let recipientIds: string[];
+    // reaction only: whether this reaction still paid the author XP
+    let reactionXp = 0;
     // answer_removed / comment_removed / profile_question_published: push
     // recipients are taken from the in-app notification rows the DB already
     // created for this event (content_removed_notifications.sql /
@@ -166,6 +187,49 @@ serve(withSentry("notify-engagement", async (req: Request) => {
     const freshSince = new Date(Date.now() - 10 * 60 * 1000).toISOString();
     if (type === "follow") {
       recipientIds = [following_id];
+    } else if (type === "friend_answered") {
+      // Only the author of a public answer to one of TODAY's cards, and only
+      // for their first card today (five cards must not mean five pushes).
+      const todayUtc = new Date().toISOString().slice(0, 10);
+      const { data: answer } = await supabase
+        .from("answers")
+        .select("id, user_id, room_id, daily_date, is_flagged")
+        .eq("id", answer_id)
+        .maybeSingle();
+      if (!answer || answer.user_id !== actor.id || answer.room_id || answer.is_flagged || answer.daily_date !== todayUtc) {
+        return new Response(JSON.stringify({ ok: true, skipped: "not_own_daily_answer_today" }), {
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+      const { count: answeredToday } = await supabase
+        .from("answers")
+        .select("id", { count: "exact", head: true })
+        .eq("user_id", actor.id)
+        .is("room_id", null)
+        .eq("daily_date", todayUtc);
+      if ((answeredToday ?? 0) > 1) {
+        return new Response(JSON.stringify({ ok: true, skipped: "already_announced_today" }), {
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+      const { data: followers } = await supabase
+        .from("follows")
+        .select("follower_id")
+        .eq("following_id", actor.id);
+      recipientIds = Array.from(new Set((followers ?? []).map((f: { follower_id: string }) => f.follower_id)));
+      // Blocks in either direction — read from the actor's side (a handful
+      // of rows), not with an .in() over a possibly long follower list.
+      if (recipientIds.length > 0) {
+        const { data: blockRows } = await supabase
+          .from("blocked_users")
+          .select("blocker_user_id, blocked_user_id")
+          .or(`blocker_user_id.eq.${actor.id},blocked_user_id.eq.${actor.id}`);
+        const blocked = new Set<string>();
+        (blockRows ?? []).forEach((b: { blocker_user_id: string; blocked_user_id: string }) => {
+          blocked.add(b.blocker_user_id === actor.id ? b.blocked_user_id : b.blocker_user_id);
+        });
+        recipientIds = recipientIds.filter((id) => !blocked.has(id));
+      }
     } else if (type === "answer_removed") {
       // Only an admin removes answers (admin_review_report). is_admin()
       // can't be used here — auth.uid() is null under the service role —
@@ -316,6 +380,15 @@ serve(withSentry("notify-engagement", async (req: Request) => {
         });
       }
       recipientIds = [answer.user_id];
+      if (type === "reaction") {
+        // Same live-reaction count award_xp_event uses for its cap (the
+        // reaction that triggered this call is already in it).
+        const { count: liveReactions } = await supabase
+          .from("reactions")
+          .select("answer_id", { count: "exact", head: true })
+          .eq("answer_id", answer_id);
+        if ((liveReactions ?? 0) > 0 && (liveReactions ?? 0) <= REACTION_XP_CAP) reactionXp = REACTION_XP;
+      }
     }
 
     // Never notify someone about their own comment/reaction/follow. A
@@ -336,7 +409,7 @@ serve(withSentry("notify-engagement", async (req: Request) => {
     // from notification rows the DB already block-filtered (central guard
     // in block_enforcement.sql), and a large follower fan-out would make
     // this .in() filter URL too long.
-    if (recipientIds.length > 0 && type !== "profile_question_published") {
+    if (recipientIds.length > 0 && type !== "profile_question_published" && type !== "friend_answered") {
       const { data: blockRows } = await supabase
         .from("blocked_users")
         .select("blocker_user_id, blocked_user_id")
@@ -372,6 +445,8 @@ serve(withSentry("notify-engagement", async (req: Request) => {
         ? { type: `engagement_${type}` }
         : type === "comment_reaction"
         ? { type: "engagement_comment_reaction", answer_id: commentAnswerId, comment_id }
+        : type === "friend_answered"
+        ? { type: "engagement_friend_answered", answer_id, author_id: actor.id }
         : { type: `engagement_${type}`, answer_id };
 
     // Per-recipient: language/opt-out/tokens all vary by recipient, so
@@ -404,10 +479,15 @@ serve(withSentry("notify-engagement", async (req: Request) => {
 
       const langKey = (author?.language ?? "de") as "de" | "ar" | "en";
       const buildBody = (TEXTS[langKey] ?? TEXTS.de)[type as EngagementType];
-      const body = buildBody(actingUsername);
+      const body = buildBody(actingUsername) + (reactionXp > 0 ? (XP_SUFFIX[langKey] ?? XP_SUFFIX.de)(reactionXp) : "");
 
       for (const t of tokens as { expo_push_token: string }[]) {
-        messages.push({ to: t.expo_push_token, sound: "default", title: "efred", body, data: messageData });
+        // channelId: the Android channel the app creates at start
+        // (app/_layout.tsx); priority high so Android shows it right away.
+        messages.push({
+          to: t.expo_push_token, sound: "default", title: "efred", body, data: messageData,
+          channelId: "default", priority: "high",
+        });
       }
     }
 
@@ -419,6 +499,7 @@ serve(withSentry("notify-engagement", async (req: Request) => {
 
     // Expo accepts at most 100 messages per request — a follower fan-out
     // (profile_question_published) can exceed that.
+    const failures: { token: string; code: string }[] = [];
     for (let i = 0; i < messages.length; i += 100) {
       const expoRes = await fetch(EXPO_PUSH_URL, {
         method: "POST",
@@ -434,9 +515,40 @@ serve(withSentry("notify-engagement", async (req: Request) => {
           headers: { ...corsHeaders, "Content-Type": "application/json" },
         });
       }
+      // A 200 can still carry a failure per message ("ticket") — e.g.
+      // InvalidCredentials when the Android FCM V1 key is missing in EAS,
+      // which is exactly how Android pushes failed silently while iOS
+      // worked. Read the tickets: report real errors, and drop tokens of
+      // uninstalled apps (DeviceNotRegistered) so they stop failing.
+      const batch = messages.slice(i, i + 100);
+      const tickets = await expoRes.json().catch(() => null) as
+        { data?: { status: string; message?: string; details?: { error?: string } }[] } | null;
+      (tickets?.data ?? []).forEach((ticket, k) => {
+        if (ticket?.status !== "error") return;
+        const code = ticket.details?.error ?? "unknown";
+        failures.push({ token: String(batch[k]?.to ?? ""), code });
+        console.error("[notify-engagement] push ticket error", code, ticket.message);
+      });
     }
 
-    return new Response(JSON.stringify({ ok: true, sent: messages.length }), {
+    const dead = failures.filter((f) => f.code === "DeviceNotRegistered").map((f) => f.token);
+    if (dead.length > 0) {
+      await supabase.from("push_tokens").delete().in("expo_push_token", dead);
+    }
+    const realErrors = failures.filter((f) => f.code !== "DeviceNotRegistered");
+    if (realErrors.length > 0) {
+      reportEdgeError(
+        "notify-engagement",
+        new Error(`Expo push ticket errors: ${Array.from(new Set(realErrors.map((f) => f.code))).join(", ")}`),
+        { type, count: realErrors.length },
+      );
+    }
+
+    return new Response(JSON.stringify({
+      ok: failures.length === 0,
+      sent: messages.length - failures.length,
+      failed: failures.map((f) => f.code),
+    }), {
       headers: { ...corsHeaders, "Content-Type": "application/json" },
     });
   } catch (err) {

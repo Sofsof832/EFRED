@@ -18,14 +18,25 @@
 // a lighter effect set; `fx` overrides that. With the OS "Reduce Motion"
 // setting on, the always-on loops are dropped entirely (still image, bursts
 // on win/evolve only).
+//
+// 3D pass (2026-11): screens can opt in with `render3d` — the companion is
+// then a real 3D character (lib/companion3d, drawn by components/
+// Companion3D.tsx) that breathes, blinks, looks around and has its own
+// signature move on tap/win: Anka speit Feuer, Dschinn lacht, Saqr setzt
+// die Brille auf, Layla ist charmant, Fanak guckt böse. The painted PNG
+// below stays the default and the fallback (old binaries without expo-gl,
+// GL errors, Reduce Motion, share cards that view-shot must capture).
 
-import React, { forwardRef, useEffect, useImperativeHandle, useRef, useState } from "react";
-import { View, Animated, Easing, Image } from "react-native";
+import React, { forwardRef, useContext, useEffect, useImperativeHandle, useReducer, useRef, useState } from "react";
+import { View, Text, Animated, Easing, Image, StyleSheet, Platform } from "react-native";
+import { NavigationContext } from "@react-navigation/native";
 import Svg, { Defs, LinearGradient, Stop, Polygon, Path } from "react-native-svg";
 import { COMPANIONS, type CompanionType, type CompanionStage } from "../lib/companions";
 import { Colors } from "../constants/design";
 import { COMPANION_IMAGES } from "./companionImages";
+import { emblemById } from "../lib/plus";
 import { CompanionAmbientFX, SignatureBurst, GlowDisc, EggSparkles, FX_GLOW, useLoop, useReduceMotion, wave, waveDeg } from "./CompanionFX";
+import { Companion3D, companion3DSupported, COMPANION_3D_MARGIN, COMPANION_3D_STILLS, type Companion3DHandle } from "./Companion3D";
 
 // Re-exported so existing imports (`COMPANION_IMAGES` / `StageImages` from
 // "./Companion") keep working after the art moved to its own module.
@@ -42,7 +53,21 @@ interface CompanionProps {
   // Screen-driven energy level — see the header comment.
   mood?: CompanionMood;
   fx?: CompanionFxLevel;
+  /** Opt-in real 3D character (see header). Ignored below MIN_3D_SIZE. */
+  render3d?: boolean;
+  /** 3D only: tap → signature move, horizontal drag → turn it around. */
+  interactive?: boolean;
+  /** 3D only: seconds between automatic signature moves (0 = off). */
+  autoSignature?: number;
+  /** Plus outfit (lib/plus.ts EMBLEMS id): worn on the 3D model, shown as a
+   *  small emblem on the painted 2D art. */
+  outfit?: string | null;
+  /** Plus skin (lib/plus.ts SKINS id): transforms the whole 3D model. The
+   *  painted 2D art has no skins and stays as drawn. */
+  skin?: string | null;
 }
+
+const MIN_3D_SIZE = 60;
 
 export interface CompanionHandle {
   triggerReaction: (type: "win" | "lose" | "evolve") => void;
@@ -80,7 +105,7 @@ const WIN_SCALE_PEAK: Record<CompanionType, number> = { anka: 1.3, dschinn: 1.35
 
 const MOOD_VALUE: Record<CompanionMood, number> = { idle: 0, hype: 1, urgent: 2 };
 
-export const Companion = forwardRef<CompanionHandle, CompanionProps>(function Companion(
+const Companion2D = forwardRef<CompanionHandle, CompanionProps>(function Companion2D(
   { type, stage, size = 140, mood = "idle", fx = "auto" },
   ref
 ) {
@@ -361,6 +386,131 @@ export const Companion = forwardRef<CompanionHandle, CompanionProps>(function Co
         >
           <SignatureBurst type={type} size={burstSize} playKey={burstKey} big={burstBig} />
         </View>
+      )}
+    </View>
+  );
+});
+
+// ── Live 3D budget ──────────────────────────────────────────────
+// Every 3D companion owns a GL context. Tabs stay mounted, so without a
+// budget the Heute card, the profile card, a player page and the
+// collection could all hold one at once — too much for many Android
+// phones (crashes / the OS closing the app). Rules: only a companion on
+// the focused screen holds a context, and at most GL_SLOTS at a time; the
+// most recently claimed ones win (an overlay or modal over a screen takes
+// the slot, the companion below shows its still until it is free again).
+const GL_SLOTS = Platform.OS === "android" ? 1 : 3;
+let glSeq = 0;
+let glClaims: number[] = [];
+const glListeners = new Set<() => void>();
+const glNotify = () => glListeners.forEach((l) => l());
+
+function useGlSlot(want: boolean): boolean {
+  const idRef = useRef(0);
+  if (idRef.current === 0) idRef.current = ++glSeq;
+  const [, rerender] = useReducer((x: number) => x + 1, 0);
+  useEffect(() => {
+    if (!want) return;
+    const id = idRef.current;
+    glListeners.add(rerender);
+    glClaims = [...glClaims.filter((c) => c !== id), id];
+    glNotify();
+    return () => {
+      glListeners.delete(rerender);
+      glClaims = glClaims.filter((c) => c !== id);
+      glNotify();
+    };
+  }, [want]);
+  return want && glClaims.slice(-GL_SLOTS).includes(idRef.current);
+}
+
+// Focus of the screen this companion sits on (true outside a navigator).
+function useScreenFocused(): boolean {
+  const nav = useContext(NavigationContext);
+  const [focused, setFocused] = useState(() => (nav ? nav.isFocused() : true));
+  useEffect(() => {
+    if (!nav) return;
+    setFocused(nav.isFocused());
+    const a = nav.addListener("focus", () => setFocused(true));
+    const b = nav.addListener("blur", () => setFocused(false));
+    return () => { a(); b(); };
+  }, [nav]);
+  return focused;
+}
+
+export const Companion = forwardRef<CompanionHandle, CompanionProps>(function Companion(props, ref) {
+  const { type, stage, size = 140, mood = "idle", render3d = false, interactive = false, autoSignature = 0, outfit = null, skin = null } = props;
+  const emblem = emblemById(outfit);
+  const reduceMotion = useReduceMotion();
+  const [failed3d, setFailed3d] = useState(false);
+  const [ready3d, setReady3d] = useState(false);
+  const use3d = render3d && !failed3d && !reduceMotion && size >= MIN_3D_SIZE && companion3DSupported();
+  const focused = useScreenFocused();
+  const glOn = useGlSlot(use3d && focused);
+  // the GL view goes away while the slot is lent out — show the still again
+  useEffect(() => {
+    if (!glOn) setReady3d(false);
+  }, [glOn]);
+  const ref2d = useRef<CompanionHandle>(null);
+  const ref3d = useRef<Companion3DHandle>(null);
+
+  useImperativeHandle(ref, () => ({
+    triggerReaction: (kind) => {
+      // the 3D view queues reactions until its GL context is up
+      if (use3d) ref3d.current?.react(kind);
+      else ref2d.current?.triggerReaction(kind);
+    },
+  }), [use3d]);
+
+  if (!use3d) {
+    if (!emblem) return <Companion2D ref={ref2d} {...props} />;
+    const es = Math.max(14, Math.round(size * 0.3));
+    return (
+      <View>
+        <Companion2D ref={ref2d} {...props} />
+        <View
+          pointerEvents="none"
+          style={{
+            position: "absolute", top: -3, right: -3, width: es * 1.35, height: es * 1.35, borderRadius: es,
+            alignItems: "center", justifyContent: "center",
+            backgroundColor: "rgba(20,10,40,0.78)", borderWidth: 1, borderColor: "rgba(253,230,138,0.7)",
+          }}
+        >
+          <Text style={{ fontSize: es * 0.8, lineHeight: es * 1.1 }} allowFontScaling={false}>{emblem.icon}</Text>
+        </View>
+      </View>
+    );
+  }
+  const box = size * STAGE_SCALE[stage];
+  const glBox = Math.round(box * COMPANION_3D_MARGIN);
+  const still = COMPANION_3D_STILLS[type]?.[stage];
+  return (
+    <View style={{ width: box, height: box }}>
+      {/* until the first 3D frame is drawn: a still of the same model in the
+          same framing (so nothing jumps), else the painted art */}
+      {(!ready3d || !glOn) && (still ? (
+        <View pointerEvents="none" style={{ position: "absolute", width: glBox, height: glBox, left: (box - glBox) / 2, top: (box - glBox) / 2 }}>
+          <Image source={still} style={{ width: glBox, height: glBox }} resizeMode="contain" fadeDuration={0} />
+        </View>
+      ) : (
+        <View style={StyleSheet.absoluteFill} pointerEvents="none">
+          <Companion2D type={type} stage={stage} size={size} mood={mood} fx="off" />
+        </View>
+      ))}
+      {glOn && (
+        <Companion3D
+          ref={ref3d}
+          type={type}
+          stage={stage}
+          size={box}
+          mood={mood}
+          interactive={interactive}
+          autoSignature={autoSignature}
+          outfit={outfit}
+          skin={skin}
+          onReady={() => setReady3d(true)}
+          onError={() => setFailed3d(true)}
+        />
       )}
     </View>
   );

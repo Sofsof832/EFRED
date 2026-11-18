@@ -13,6 +13,7 @@ import {
   Switch,
   RefreshControl,
 } from "react-native";
+import { router } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { LinearGradient } from "expo-linear-gradient";
 import { Colors, CoupleColors, Spacing, Typography, BorderRadius, TextOnGold, type StyleKey } from "../../../constants/design";
@@ -23,7 +24,7 @@ import { social, admin, auth, appConfig, submissions as submissionsApi, type Pen
 import { Avatar } from "../../../components/Avatar";
 import { Companion, CompanionEgg } from "../../../components/Companion";
 import { companionForStyle, stageForStyleCount } from "../../../lib/companions";
-import { ARENAS } from "../../../lib/arenas";
+import { ALL_ARENAS } from "../../../lib/regionalArenas";
 import { showAlert, confirmAlert } from "../../../lib/alert";
 import { AdminSuspensionsPanel } from "../../../components/AdminSuspensionsPanel";
 import { AdminWorldDrafts } from "../../../components/AdminWorldDrafts";
@@ -666,7 +667,7 @@ export default function AdminScreen() {
   // regardless of that threshold).
   const categoryChips = [
     { id: "all" as CategoryFilterId, label: t.admin.allCategory, icon: "🗂️", colors: [Colors.surfaceHigh, Colors.muted] as [string, string] },
-    ...ARENAS.filter((a) => a.id !== "mixed").map((a) => ({
+    ...ALL_ARENAS.filter((a) => a.id !== "mixed").map((a) => ({
       id: a.id as CategoryFilterId,
       label: a.names[langKey],
       icon: a.icon,
@@ -687,7 +688,7 @@ export default function AdminScreen() {
     if (category === "community") {
       return { label: t.admin.communityCategory, colors: COMMUNITY_COLORS };
     }
-    const arena = ARENAS.find((a) => a.id === category);
+    const arena = ALL_ARENAS.find((a) => a.id === category);
     if (arena) return { label: arena.names[langKey], colors: arena.colors };
     return null;
   };
@@ -925,7 +926,7 @@ export default function AdminScreen() {
           showsHorizontalScrollIndicator={false}
           contentContainerStyle={[styles.chipRow, flexRow(isRtl)]}
         >
-          {ARENAS.filter((a) => a.id !== "mixed").map((a) => {
+          {ALL_ARENAS.filter((a) => a.id !== "mixed").map((a) => {
             const active = editForm.category === a.id;
             return (
               <TouchableOpacity
@@ -1381,6 +1382,15 @@ export default function AdminScreen() {
         }
       >
         <Text style={[styles.title, isRtl && styles.rtl]}>🛡️ {t.admin.title}</Text>
+
+        {/* EFRED Plus: unlock it for players (app/admin-plus.tsx) */}
+        <TouchableOpacity
+          onPress={() => router.push("/admin-plus")}
+          activeOpacity={0.8}
+          style={{ alignSelf: isRtl ? "flex-end" : "flex-start", backgroundColor: Colors.goldDim, borderColor: Colors.gold, borderWidth: 1, borderRadius: 999, paddingHorizontal: 14, paddingVertical: 8, marginBottom: 8 }}
+        >
+          <Text style={{ color: Colors.text, fontWeight: "800" }}>{t.plus.adminEntry}</Text>
+        </TouchableOpacity>
 
         {/* Segmented control — horizontally scrollable, not flex-equal-width:
             going from 4 to 5 tabs (adding "stats") would otherwise clip

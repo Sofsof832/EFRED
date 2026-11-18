@@ -15,7 +15,7 @@ import { View, Text, TouchableOpacity, FlatList, ActivityIndicator, StyleSheet, 
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
 import { Colors, Spacing, Typography, BorderRadius } from "../constants/design";
-import { notifications as notificationsApi, type NotificationRow } from "../lib/supabase";
+import { notifications as notificationsApi, social, type NotificationRow, type FriendTodayAnswer } from "../lib/supabase";
 import { useLangStore, useAuthStore } from "../store";
 import { translations, type Translations } from "../lib/i18n";
 import { flexRow } from "../lib/rtl";
@@ -56,6 +56,22 @@ export default function NotificationsScreen() {
 
   const [loading, setLoading] = useState(true);
   const [list, setList] = useState<NotificationRow[]>([]);
+  // "Für dich": what the people I follow answered on today's cards.
+  const [tab, setTab] = useState<"all" | "forYou">("all");
+  const [friends, setFriends] = useState<{ following: number; rows: FriendTodayAnswer[] } | null>(null);
+  const [friendsLoading, setFriendsLoading] = useState(false);
+  const langKey = lang === "AR" ? "ar" : lang === "EN" ? "en" : "de";
+
+  useEffect(() => {
+    if (tab !== "forYou" || friends) return;
+    let cancelled = false;
+    setFriendsLoading(true);
+    social.getFriendsTodayAnswers()
+      .then((r) => { if (!cancelled) setFriends(r); })
+      .catch(() => { if (!cancelled) setFriends({ following: -1, rows: [] }); })
+      .finally(() => { if (!cancelled) setFriendsLoading(false); });
+    return () => { cancelled = true; };
+  }, [tab, friends]);
 
   // first_answer_reaction_seen (lib/firstAnswer.ts) — only for a "reacted
   // to your answer" row that was actually on screen (≥50% visible for
@@ -132,7 +148,72 @@ export default function NotificationsScreen() {
         <View style={styles.backBtn} />
       </View>
 
-      {loading ? (
+      <View style={[styles.tabs, flexRow(isRtl)]}>
+        {(["all", "forYou"] as const).map((k) => (
+          <TouchableOpacity
+            key={k}
+            style={[styles.tab, tab === k && styles.tabOn]}
+            onPress={() => setTab(k)}
+            activeOpacity={0.8}
+            accessibilityRole="tab"
+            accessibilityState={{ selected: tab === k }}
+          >
+            <Text style={[styles.tabTxt, tab === k && styles.tabTxtOn]}>
+              {k === "all" ? t.notificationCenter.allTab : `✨ ${t.notificationCenter.forYouTab}`}
+            </Text>
+          </TouchableOpacity>
+        ))}
+      </View>
+
+      {tab === "forYou" ? (
+        friendsLoading || !friends ? (
+          <View style={styles.center}>
+            <ActivityIndicator size="large" color={Colors.accent} />
+          </View>
+        ) : friends.following === -1 ? (
+          <View style={styles.center}>
+            <Text style={[styles.emptyTxt, isRtl && styles.rtl]}>{t.notificationCenter.loadFailedMsg}</Text>
+          </View>
+        ) : friends.rows.length === 0 ? (
+          <View style={styles.center}>
+            <Text style={styles.emptyIcon}>🃏</Text>
+            <Text style={[styles.emptyTxt, isRtl && styles.rtl]}>
+              {friends.following === 0 ? t.notificationCenter.forYouNoFollows : t.notificationCenter.forYouEmpty}
+            </Text>
+            {friends.following === 0 && (
+              <TouchableOpacity style={styles.findBtn} onPress={() => router.push("/search")} activeOpacity={0.85}>
+                <Text style={styles.findBtnTxt}>{t.notificationCenter.forYouFindFriends}</Text>
+              </TouchableOpacity>
+            )}
+          </View>
+        ) : (
+          <FlatList
+            data={friends.rows}
+            keyExtractor={(item) => item.id}
+            contentContainerStyle={[styles.list, { paddingBottom: insets.bottom + 40 }]}
+            showsVerticalScrollIndicator={false}
+            renderItem={({ item }) => {
+              const name = item.username ? `@${item.username}` : "?";
+              const q = item.questionText[langKey] || item.questionText.de;
+              return (
+                <TouchableOpacity
+                  style={[styles.row, styles.friendRow, flexRow(isRtl)]}
+                  onPress={() => router.push(`/answer/${item.id}`)}
+                  activeOpacity={0.7}
+                >
+                  <Avatar uri={item.avatarUrl} label={item.username ?? "?"} size={40} />
+                  <View style={styles.rowBody}>
+                    <Text style={[styles.actionTxt, isRtl && styles.rtl]} numberOfLines={1}>{name}</Text>
+                    {!!q && <Text style={[styles.friendQuestion, isRtl && styles.rtl]} numberOfLines={1}>{q}</Text>}
+                    <Text style={[styles.friendAnswer, isRtl && styles.rtl]} numberOfLines={3}>„{item.text}“</Text>
+                    <Text style={[styles.time, isRtl && styles.rtl]}>{formatRelativeTime(item.createdAt, t.notificationCenter)}</Text>
+                  </View>
+                </TouchableOpacity>
+              );
+            }}
+          />
+        )
+      ) : loading ? (
         <View style={styles.center}>
           <ActivityIndicator size="large" color={Colors.accent} />
         </View>
@@ -227,6 +308,20 @@ const styles = StyleSheet.create({
   actionTxt: { ...Typography.body, fontWeight: "700", color: Colors.text, flexShrink: 1 },
   preview: { ...Typography.caption, color: Colors.muted },
   time: { ...Typography.caption, color: Colors.muted, fontSize: 11 },
+
+  tabs: { gap: Spacing.sm, paddingHorizontal: Spacing.md, paddingBottom: Spacing.md },
+  tab: {
+    flex: 1, alignItems: "center", paddingVertical: 9, borderRadius: BorderRadius.full,
+    backgroundColor: Colors.surface, borderWidth: 1, borderColor: Colors.border,
+  },
+  tabOn: { backgroundColor: Colors.accentDim, borderColor: Colors.accent },
+  tabTxt: { ...Typography.body, fontWeight: "700", color: Colors.muted },
+  tabTxtOn: { color: Colors.accent },
+  friendRow: { alignItems: "flex-start" },
+  friendQuestion: { ...Typography.caption, color: Colors.muted, fontStyle: "italic" },
+  friendAnswer: { ...Typography.body, color: Colors.text },
+  findBtn: { marginTop: Spacing.sm, backgroundColor: Colors.accent, borderRadius: BorderRadius.full, paddingHorizontal: Spacing.lg, paddingVertical: 10 },
+  findBtnTxt: { ...Typography.body, fontWeight: "800", color: "#fff" },
 
   rtl: { textAlign: "right", writingDirection: "rtl" },
 });

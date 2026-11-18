@@ -47,3 +47,6 @@ coverage/
 
 # Supabase CLI local state
 supabase/.temp/
+
+# Supabase CLI state anywhere in the tree (one was created under room-actions by mistake)
+**/supabase/.temp/

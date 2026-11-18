@@ -84,7 +84,39 @@ export type AnalyticsEventName =
   | "party_completed"
   | "party_to_daily_cta_viewed"
   | "party_to_daily_cta_clicked"
-  | "party_connection_created";
+  | "party_connection_created"
+  // Product analysis, Baustein 2 — the signup and push funnels had no
+  // events. signup_submitted: the signup form was sent (property
+  // has_answer_draft = a guest answer is waiting). signup_blocked_age: the
+  // age check turned the signup away (no birth year is sent). signup_completed:
+  // the account exists; email_confirmation_required says whether the player
+  // now has to open the confirmation mail first. push_permission_result:
+  // answer to the OS permission dialog (granted, source).
+  | "signup_submitted"
+  | "signup_blocked_age"
+  | "signup_completed"
+  | "push_permission_result"
+  // Lobby "invite" share sheet (lib/share.ts shareRoomInvite): mode, room_id,
+  // action (see there for what the OS reports per platform).
+  | "room_invite_shared"
+  // An invite link was opened (app/join/[code].tsx): mode, found, signed_in.
+  | "room_link_opened"
+  // A creator stage (app/stage/[code].tsx): stage_link_opened (found,
+  // signed_in), stage_answer_sent (as_guest).
+  | "stage_link_opened"
+  | "stage_answer_sent"
+  // Language filter chips on a question's answers (app/question/[id].tsx):
+  // filter, own, screen.
+  | "answer_language_filter"
+  // EFRED Plus + ads: paywall (source), purchase (package, ok/cancelled),
+  // look saved, ad shown (format), rewarded result.
+  | "plus_paywall_opened"
+  | "plus_purchase_result"
+  | "plus_restore_result"
+  | "plus_look_saved"
+  | "plus_stats_opened"
+  | "ad_interstitial_shown"
+  | "ad_rewarded_result";
 
 // RFC-4122-v4-shaped id, good enough for a client-side correlation id —
 // this is not a security token, so Math.random is fine and avoids
@@ -140,12 +172,16 @@ export function ensureSessionStarted(): void {
 // "no analytics" (a console warning, nothing user-visible) if
 // analytics_events.sql hasn't been run yet or the insert fails for any
 // other reason.
+// opts.userId: for the moment right after signup, when the auth session
+// already exists but useAuthStore.user isn't loaded yet — the insert policy
+// requires user_id = auth.uid() as soon as a session exists.
 export async function trackEvent(
   name: AnalyticsEventName,
-  properties: Record<string, unknown> = {}
+  properties: Record<string, unknown> = {},
+  opts?: { userId?: string | null }
 ): Promise<void> {
   try {
-    const userId = useAuthStore.getState().user?.id ?? null;
+    const userId = opts?.userId !== undefined ? opts.userId : useAuthStore.getState().user?.id ?? null;
     // analytics_events isn't in the generated Database type yet (no
     // regeneration has run since this phase's SQL) — same `as any`
     // pattern lib/supabase.ts already uses for RPCs/tables added after

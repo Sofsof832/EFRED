@@ -11,10 +11,9 @@ import {
   KeyboardAvoidingView,
   Platform,
   ActivityIndicator,
-  Share,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { useRouter } from "expo-router";
+import { useRouter, useLocalSearchParams } from "expo-router";
 import { LinearGradient } from "expo-linear-gradient";
 import * as Haptics from "expo-haptics";
 import * as Clipboard from "expo-clipboard";
@@ -35,7 +34,10 @@ import { PartyDailyHandoff } from "../../../components/PartyDailyHandoff";
 import { followUserTracked } from "../../../lib/follow";
 import { notePartyRoomPhase, trackPartyConnectionCreated } from "../../../lib/partyAnalytics";
 import { QuestionAttribution } from "../../../components/QuestionAttribution";
-import { ARENAS } from "../../../lib/arenas";
+import { useArenas } from "../../../lib/useArenas";
+import { arenaTitlePrefix, pressArena } from "../../../lib/plusDecks";
+import { useGameEndAd } from "../../../lib/useGameEndAd";
+import { RoomStyleBanner } from "../../../components/RoomStyleBanner";
 import { useOwnCompanion } from "../../../lib/useOwnCompanion";
 import {
   isOwnRoom, shouldEnterFirstRound, initialRoundAdvanceState, stepRoundAdvance,
@@ -46,7 +48,7 @@ import { ActionMenu, type ActionMenuItem } from "../../../components/ActionMenu"
 import { canBlockUser, confirmAndBlockUser } from "../../../lib/blocking";
 import ViewShot from "react-native-view-shot";
 import { ShareCard } from "../../../components/ShareCard";
-import { captureAndShare } from "../../../lib/share";
+import { captureAndShare, shareRoomInvite } from "../../../lib/share";
 import { trackEvent } from "../../../lib/analytics";
 import { showAlert, confirmAlert } from "../../../lib/alert";
 import { classifyUgcError, ugcErrorMessage } from "../../../lib/ugcErrors";
@@ -288,6 +290,7 @@ function isRoomHostParticipant(room: Room, p: Participant): boolean {
 
 // ── Component ──────────────────────────────────────────────────
 export default function PartyScreen() {
+  const arenas = useArenas();
   const insets = useSafeAreaInsets();
   const router = useRouter();
   const { lang, setLang } = useLangStore();
@@ -302,7 +305,13 @@ export default function PartyScreen() {
   const { answers, hasVoted, votedAnswerId, setAnswers, setHasVoted, resetRound } = useGameStore();
 
   const [phase,      setPhase]      = useState<Phase>("entry");
+  useGameEndAd(room?.phase === "ended" && phase === "scoreboard", "party");
   const [joinInput,  setJoinInput]  = useState("");
+  // Arriving from an invite link (app/join/[code].tsx): prefillCode puts the
+  // code in the field (a guest still adds a nickname); autoJoin joins right
+  // away for a signed-in player — same params the other modes take.
+  const { prefillCode, autoJoin } = useLocalSearchParams<{ prefillCode?: string; autoJoin?: string }>();
+  const autoJoinDoneRef = useRef<string | null>(null);
   const [guestName,  setGuestName]  = useState("");
   const [busy,       setBusy]       = useState(false);
   // Brief "Kopiert!" confirmation swapped in for the copy button's own
@@ -1391,6 +1400,20 @@ export default function PartyScreen() {
     }
   };
 
+  useEffect(() => {
+    if (typeof prefillCode === "string" && prefillCode) {
+      setJoinInput(prefillCode.toUpperCase().slice(0, 6));
+    }
+  }, [prefillCode]);
+
+  useEffect(() => {
+    if (typeof autoJoin !== "string" || !autoJoin || autoJoinDoneRef.current === autoJoin) return;
+    if (room || busy || !currentUser) return;
+    autoJoinDoneRef.current = autoJoin;
+    void handleJoin(autoJoin);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [autoJoin, room, busy, currentUser?.id]);
+
   const handleCopyCode = async () => {
     if (!room) return;
     await Clipboard.setStringAsync(room.code);
@@ -1405,7 +1428,7 @@ export default function PartyScreen() {
   const handleShareInvite = async () => {
     if (!room) return;
     try {
-      await Share.share({ message: t.party.shareMessage(room.code) });
+      await shareRoomInvite(t.party.shareMessage(room.code), "party", room.id);
     } catch {
       // Best-effort — the user may have dismissed the share sheet.
     }
@@ -2273,15 +2296,15 @@ export default function PartyScreen() {
                   that same bottom slot instead when this exact card is
                   creating the room. */}
               <View style={[styles.modeGrid, flexRow(isRtl)]}>
-                {ARENAS.map((a) => {
+                {arenas.map((a) => {
                   const isMixed = a.id === "mixed";
-                  const title = isMixed ? t.party.freePlayTitle : a.names[langKey];
+                  const title = isMixed ? t.party.freePlayTitle : arenaTitlePrefix(a) + a.names[langKey];
                   const subtitle = isMixed ? t.party.freePlaySubtitle : t.party.arenaCardSubtitle(a.names[langKey]);
-                  const hue = CategoryColors[a.id];
+                  const hue = CategoryColors[a.id] ?? CategoryColors.plusdeck;
                   return (
                     <TouchableOpacity
                       key={a.id}
-                      onPress={() => handleCreate(a.id)}
+                      onPress={() => pressArena(a, handleCreate)}
                       activeOpacity={0.85}
                       disabled={busy}
                       style={styles.modeCardWrap}
@@ -2312,6 +2335,7 @@ export default function PartyScreen() {
           {/* ════════════════════════════════════════════════
               PHASE: LOBBY
           ════════════════════════════════════════════════ */}
+          {phase === "lobby" && room && <RoomStyleBanner code={room.code} />}
           {phase === "lobby" && room && (
             // Fade-in on entering the lobby (see lobbyBgFadeAnim's effect
             // above) — opacity only, native driver, on its own wrapping

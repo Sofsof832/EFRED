@@ -18,6 +18,7 @@ import { flexRow } from "../lib/rtl";
 import { social } from "../lib/supabase";
 import { Avatar } from "../components/Avatar";
 import { Companion, CompanionEgg } from "../components/Companion";
+import { AdBanner } from "../components/AdBanner";
 import { companionForStyle, stageForStyleCount } from "../lib/companions";
 import { useOwnCompanion } from "../lib/useOwnCompanion";
 import { rankForLevel } from "../lib/ranks";
@@ -251,6 +252,7 @@ export default function LeaderboardScreen() {
           )}
         </View>
       )}
+      <AdBanner />
     </ScrollView>
   );
 }

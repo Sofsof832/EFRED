@@ -4,11 +4,11 @@
 // opted in via the friendly pre-prompt (app/(tabs)/index.tsx's
 // NotificationPrompt modal) or the Settings toggle (profile.tsx):
 //
-//   - Local: a standing 19:00 daily reminder. Not a single "set once and
-//     forget" schedule — syncDailyReminder() re-decides on every app open
-//     (see the Heute screen's daily-questions mount effect) whether it
-//     should currently be active, based on whether today's 3 daily
-//     questions are already answered. Works with zero server involvement.
+//   - Local: a 19:00 daily reminder for the next days (one-shot slots,
+//     today's left out once every card is answered) plus a 21:30 "streak
+//     ends at midnight" warning — both re-planned on every app open (the
+//     Heute screen's daily-questions mount effect) and after an answer.
+//     Rules in lib/reminderPlan.ts. Works with zero server involvement.
 //   - Push: registers this device's Expo push token to
 //     supabase/sql/push_tokens.sql via lib/supabase.ts's
 //     pushTokens.register(), for a future server-side job to send actual
@@ -20,7 +20,9 @@ import Constants from "expo-constants";
 import { Platform } from "react-native";
 import { translations, type Lang } from "./i18n";
 import { pushTokens, pushRegistrationLog } from "./supabase";
-import { useNotificationStore } from "../store";
+import { useNotificationStore, useProgressStore } from "../store";
+import { trackEvent } from "./analytics";
+import { planDailyReminders, planStreakGuard, localDayKey } from "./reminderPlan";
 
 // Coerces any thrown value into a loggable string for
 // push_registration_log.error_text — errors from native modules aren't
@@ -35,69 +37,94 @@ function errText(err: unknown): string {
   }
 }
 
-const REMINDER_HOUR = 19;
-const REMINDER_MINUTE = 0;
+// The standing reminder used to be ONE repeating 19:00 trigger. It's now a
+// window of one-shot reminders (lib/reminderPlan.ts planDailyReminders),
+// each with a fixed identifier, so today's slot can be left out without
+// losing tomorrow's. The old repeating trigger's id (scheduledReminderId)
+// is still cancelled once, for installs updating from the old version.
+const DAILY_ID_PREFIX = "efred-daily-";
+const STREAK_GUARD_ID = "efred-streak-guard";
 
-// Cancels only the reminder THIS app previously scheduled (by the stored
-// identifier) — never Notifications.cancelAllScheduledNotificationsAsync,
+// Cancels only reminders THIS app scheduled for the daily window (by their
+// identifiers) — never Notifications.cancelAllScheduledNotificationsAsync,
 // which would also wipe the unrelated Cliffhanger "remind me at midnight"
 // notification (app/(tabs)/index.tsx's CliffhangerCard).
 async function cancelScheduledReminder(): Promise<void> {
   const id = useNotificationStore.getState().scheduledReminderId;
-  if (!id) return;
-  try {
-    await Notifications.cancelScheduledNotificationAsync(id);
-  } catch {
-    // Already fired or already cancelled — nothing left to clean up.
+  if (id) {
+    try {
+      await Notifications.cancelScheduledNotificationAsync(id);
+    } catch {
+      // Already fired or already cancelled — nothing left to clean up.
+    }
+    useNotificationStore.getState().setScheduledReminderId(null);
   }
-  useNotificationStore.getState().setScheduledReminderId(null);
+  if (Platform.OS === "web") return;
+  try {
+    const all = await Notifications.getAllScheduledNotificationsAsync();
+    await Promise.all(
+      all
+        .filter((n) => n.identifier.startsWith(DAILY_ID_PREFIX))
+        .map((n) => Notifications.cancelScheduledNotificationAsync(n.identifier).catch(() => {}))
+    );
+  } catch {
+    // Listing isn't available — the fixed identifiers below still replace
+    // their own slots when rescheduled.
+  }
 }
 
-async function scheduleReminder(lang: Lang): Promise<void> {
+async function scheduleReminder(lang: Lang, allAnsweredToday: boolean = false): Promise<void> {
   await cancelScheduledReminder();
   // expo-notifications has no scheduling implementation on web at all —
   // NotificationScheduler's web fallback is a stub with no
   // scheduleNotificationAsync method, so calling it throws
-  // UnavailabilityError every time (confirmed 2026-07-21 debugging
-  // "reminder never arrives" while testing in a browser). This isn't a bug
-  // to fix here — browsers have no equivalent of an OS-level "wake up and
-  // fire at a fixed wall-clock time" scheduler the way scheduleReminder
-  // relies on; real web push would need a service worker + VAPID keys
-  // (app.json's notification.vapidPublicKey/serviceWorkerPath, neither
-  // configured here) and is a different feature entirely. Same
-  // Platform.OS==="web" early-return pattern as lib/haptics.ts's
-  // safeImpact/safeNotification — deliberate no-op, not a caught error.
+  // UnavailabilityError every time. Browsers have no OS-level "fire at a
+  // fixed wall-clock time" scheduler; real web push would need a service
+  // worker + VAPID keys. Deliberate no-op, not a caught error.
   if (Platform.OS === "web") {
     console.log("[notifications] scheduleReminder: skipped on web (expo-notifications scheduling is native-only) — will work in a native EAS/dev-client build");
     return;
   }
   const t = translations[lang];
-  const trigger: Notifications.CalendarTriggerInput = {
-    type: Notifications.SchedulableTriggerInputTypes.CALENDAR,
-    hour: REMINDER_HOUR,
-    minute: REMINDER_MINUTE,
-    repeats: true,
-  };
-  const id = await Notifications.scheduleNotificationAsync({
-    content: { title: "efred", body: t.notifications.dailyReminderBody },
-    trigger,
-  });
-  useNotificationStore.getState().setScheduledReminderId(id);
+  const slots = planDailyReminders(new Date(), allAnsweredToday);
+  for (const date of slots) {
+    await Notifications.scheduleNotificationAsync({
+      identifier: DAILY_ID_PREFIX + localDayKey(date),
+      content: { title: "efred", body: t.notifications.dailyReminderBody },
+      trigger: { type: Notifications.SchedulableTriggerInputTypes.DATE, date },
+    });
+  }
+  console.log(`[notifications] daily reminders scheduled: ${slots.map(localDayKey).join(", ") || "none"}`);
+}
 
-  // Debug instrumentation (2026-07-21): confirms the schedule call actually
-  // returned an identifier and shows exactly when the OS thinks it'll next
-  // fire — getNextTriggerDateAsync resolving to null here (rather than a
-  // sane ~19:00 timestamp) would mean the trigger itself is malformed, not
-  // a permissions/environment issue.
+async function cancelStreakGuard(): Promise<void> {
+  if (Platform.OS === "web") return;
   try {
-    const nextTriggerMs = await Notifications.getNextTriggerDateAsync(trigger);
-    console.log(
-      `[notifications] scheduled reminder id=${id} trigger=`,
-      trigger,
-      `nextFire=${nextTriggerMs ? new Date(nextTriggerMs).toString() : "null (trigger did not resolve to a date)"}`
-    );
+    await Notifications.cancelScheduledNotificationAsync(STREAK_GUARD_ID);
+  } catch {
+    // Nothing scheduled — fine.
+  }
+}
+
+// Baustein 5 — "your streak ends at midnight" at 21:30 on the day it would
+// break (rules: lib/reminderPlan.ts planStreakGuard). Same opt-in as the
+// daily reminder. Re-planned on every app open and right after an answer,
+// so answering today moves the warning to tomorrow evening.
+export async function syncStreakGuard(lang: Lang): Promise<void> {
+  await cancelStreakGuard();
+  if (Platform.OS === "web") return;
+  if (!useNotificationStore.getState().dailyReminderEnabled) return;
+  const { streakDays, streakLastDate } = useProgressStore.getState();
+  const plan = planStreakGuard(streakDays, streakLastDate, new Date());
+  if (!plan) return;
+  try {
+    await Notifications.scheduleNotificationAsync({
+      identifier: STREAK_GUARD_ID,
+      content: { title: "efred", body: translations[lang].notifications.streakGuardBody(plan.days) },
+      trigger: { type: Notifications.SchedulableTriggerInputTypes.DATE, date: plan.fireAt },
+    });
   } catch (err) {
-    console.log(`[notifications] scheduled reminder id=${id}, but getNextTriggerDateAsync failed:`, err);
+    console.log("[notifications] streak guard not scheduled:", err);
   }
 }
 
@@ -166,11 +193,13 @@ export function isCliffhangerReminderScheduled(): boolean {
 export async function syncDailyReminder(lang: Lang, allAnsweredToday: boolean): Promise<void> {
   const enabled = useNotificationStore.getState().dailyReminderEnabled;
   console.log(`[notifications] syncDailyReminder: enabled=${enabled} allAnsweredToday=${allAnsweredToday}`);
-  if (!enabled || allAnsweredToday) {
+  if (!enabled) {
     await cancelScheduledReminder();
+    await cancelStreakGuard();
     return;
   }
-  await scheduleReminder(lang);
+  await scheduleReminder(lang, allAnsweredToday);
+  await syncStreakGuard(lang);
 }
 
 // Settings toggle (profile.tsx) entry point — assumes permission is
@@ -179,8 +208,13 @@ export async function syncDailyReminder(lang: Lang, allAnsweredToday: boolean): 
 export async function setDailyReminderEnabled(enabled: boolean, lang: Lang): Promise<void> {
   console.log(`[notifications] setDailyReminderEnabled(${enabled}) — persisting to useNotificationStore`);
   useNotificationStore.getState().setDailyReminderEnabled(enabled);
-  if (enabled) await scheduleReminder(lang);
-  else await cancelScheduledReminder();
+  if (enabled) {
+    await scheduleReminder(lang);
+    await syncStreakGuard(lang);
+  } else {
+    await cancelScheduledReminder();
+    await cancelStreakGuard();
+  }
 }
 
 // The real OS permission dialog + push-token registration. Called from
@@ -245,7 +279,9 @@ async function attemptPushTokenRegistration(): Promise<void> {
   }
 }
 
-export async function requestPermissionAndEnable(lang: Lang): Promise<boolean> {
+// source: where the opt-in came from ("first_answer_prompt", "settings") —
+// analytics only (push_permission_result, Baustein 2).
+export async function requestPermissionAndEnable(lang: Lang, source: string = "unknown"): Promise<boolean> {
   const existing = await Notifications.getPermissionsAsync();
   console.log(`[notifications] getPermissionsAsync -> status=${existing.status} canAskAgain=${existing.canAskAgain}`);
   let granted = existing.status === "granted";
@@ -277,8 +313,10 @@ export async function requestPermissionAndEnable(lang: Lang): Promise<boolean> {
       Platform.OS,
       detail
     );
+    void trackEvent("push_permission_result", { granted: false, source, asked: requestedStatus !== null, platform: Platform.OS });
     return false;
   }
+  void trackEvent("push_permission_result", { granted: true, source, asked: requestedStatus !== null, platform: Platform.OS });
 
   await setDailyReminderEnabled(true, lang);
   await attemptPushTokenRegistration();

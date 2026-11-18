@@ -28,7 +28,10 @@
       "infoPlist": {
         "ITSAppUsesNonExemptEncryption": false,
         "NSPhotoLibraryUsageDescription": "efred uses your photo library so you can set a profile picture."
-      }
+      },
+      "associatedDomains": [
+        "applinks:efred.app"
+      ]
     },
     "android": {
       "package": "app.efred.mobile",
@@ -39,10 +42,47 @@
       },
       "permissions": [
         "READ_EXTERNAL_STORAGE"
+      ],
+      "intentFilters": [
+        {
+          "action": "VIEW",
+          "autoVerify": true,
+          "data": [
+            {
+              "scheme": "https",
+              "host": "efred.app",
+              "pathPrefix": "/answer"
+            },
+            {
+              "scheme": "https",
+              "host": "efred.app",
+              "pathPrefix": "/player"
+            },
+            {
+              "scheme": "https",
+              "host": "efred.app",
+              "pathPrefix": "/join"
+            },
+            {
+              "scheme": "https",
+              "host": "efred.app",
+              "pathPrefix": "/stage"
+            }
+          ],
+          "category": [
+            "BROWSABLE",
+            "DEFAULT"
+          ]
+        }
       ]
     },
     "web": {
-      "favicon": "./assets/icon.png"
+      "favicon": "./assets/icon.png",
+      "bundler": "metro",
+      "output": "single",
+      "name": "EFRED",
+      "themeColor": "#6D28D9",
+      "backgroundColor": "#1F0F3D"
     },
     "plugins": [
       "expo-router",

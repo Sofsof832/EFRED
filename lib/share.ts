@@ -10,27 +10,19 @@
 // mounts risks grabbing a blank frame before the first paint completes.
 import type { RefObject } from "react";
 import * as Sharing from "expo-sharing";
-import * as Linking from "expo-linking";
+import { Share } from "react-native";
 import type ViewShot from "react-native-view-shot";
 import { trackEvent } from "./analytics";
+import { answerUrl, playerUrl } from "./links";
 
-// Phase 10 P0 — the shared artifact's return path into EFRED. The card
-// itself (expo-sharing) only ever carries a single image file, with no
-// accompanying text field the OS share sheet reliably passes along on
-// every platform — so the link has to be visible ON the card (see
-// ShareCard.tsx/DailySummaryShareCard.tsx's `shareLink` prop) rather than
-// attached to the share call itself.
-//
-// Linking.createURL uses the app's already-configured `scheme` (app.json:
-// "efred") and expo-router's own file-based routing — it resolves to
-// efred://answer/<id> in a real build, or the matching exp:// form in
-// Expo Go/dev — so this needs zero new linking config, just the scheme
-// that's already there. There is no registered web domain anywhere in
-// this project (checked app.json/eas config) — deliberately not inventing
-// one; see the "known limitations" note in this task's report for what a
-// real "app not installed" web fallback would additionally require.
+// The link printed on a shared card / appended to a text share: the
+// player's way back into EFRED. Since the product analysis (Baustein 1)
+// this is an https address on efred.app (lib/links.ts) instead of the
+// efred:// scheme — an efred:// link did nothing for anyone without the
+// app installed. With the app installed the same address opens the app
+// (universal/app links); without it, the web build shows the content.
 export function answerDeepLink(answerId: string): string {
-  return Linking.createURL(`/answer/${answerId}`);
+  return answerUrl(answerId);
 }
 
 // DailySummaryShareCard has no single answer id (it's 3 Q&A pairs in one
@@ -38,7 +30,7 @@ export function answerDeepLink(answerId: string): string {
 // identifier" for that case (same public, no-account-needed read as
 // /answer/[id] — see app/player/[id].tsx).
 export function profileDeepLink(userId: string): string {
-  return Linking.createURL(`/player/${userId}`);
+  return playerUrl(userId);
 }
 
 // react-native-view-shot's capture() waits for the wrapped view's first
@@ -105,4 +97,14 @@ export async function captureAndShare(
     answer_id: context.answerId,
     source: context.source,
   });
+}
+
+// Party-room invite (the "Einladen" button in every multiplayer lobby) — a
+// plain text message through react-native's Share sheet, now measured
+// (Baustein 2: which invites go out, per mode). action is what the OS
+// reports: iOS tells "sharedAction" from "dismissedAction", Android always
+// reports "sharedAction" once the sheet opened.
+export async function shareRoomInvite(message: string, mode: string, roomId: string): Promise<void> {
+  const result = await Share.share({ message });
+  void trackEvent("room_invite_shared", { mode, room_id: roomId, action: result.action });
 }
