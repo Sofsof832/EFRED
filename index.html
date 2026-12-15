@@ -1,112 +1,237 @@
 <!DOCTYPE html>
 <html lang="de" dir="ltr">
 <head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>EFRED – Support / الدعم</title>
-  <style>
-    * { box-sizing: border-box; margin: 0; padding: 0; }
-    body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; background: #1a0f3d; color: #e9ddff; line-height: 1.7; }
-    .header { background: linear-gradient(135deg, #6d2fc4, #8b3fd9); padding: 40px 20px; text-align: center; }
-    .header h1 { font-size: 2rem; color: #fff; margin-bottom: 8px; }
-    .header p { color: #e9ddff; font-size: 0.95rem; }
-    .lang-switch { display: flex; justify-content: center; gap: 10px; padding: 20px; background: #2a1450; }
-    .lang-btn { background: #4a2878; color: #e9ddff; border: none; padding: 8px 20px; border-radius: 20px; cursor: pointer; font-size: 0.9rem; transition: background 0.2s; }
-    .lang-btn.active, .lang-btn:hover { background: #ffb627; color: #2a1450; font-weight: 700; }
-    .content { max-width: 800px; margin: 0 auto; padding: 40px 20px; }
-    .lang-section { display: none; }
-    .lang-section.active { display: block; }
-    .lang-section[lang="ar"] { direction: rtl; text-align: right; }
-    h2 { color: #ffb627; font-size: 1.4rem; margin: 32px 0 12px; border-bottom: 2px solid #4a2878; padding-bottom: 8px; }
-    h3 { color: #3dd9c0; font-size: 1.1rem; margin: 20px 0 8px; }
-    p, li { color: #d4c5f5; margin-bottom: 10px; }
-    ul { padding-left: 24px; margin-bottom: 12px; }
-    .lang-section[lang="ar"] ul { padding-left: 0; padding-right: 24px; }
-    a { color: #ffb627; text-decoration: none; }
-    a:hover { text-decoration: underline; }
-    .highlight { background: #4a2878; border-left: 4px solid #ffb627; padding: 16px 20px; border-radius: 0 8px 8px 0; margin: 20px 0; }
-    .lang-section[lang="ar"] .highlight { border-left: none; border-right: 4px solid #ffb627; border-radius: 8px 0 0 8px; }
-    .footer { text-align: center; padding: 40px 20px; color: #7c6a9e; font-size: 0.85rem; background: #0f0a1f; }
-    .date { color: #7c6a9e; font-size: 0.85rem; margin-top: 8px; }
-  </style>
-
-  <style>.mail { font-size: 1.3rem; font-weight: 700; } ol { padding-left: 24px; margin-bottom: 12px; } .lang-section[lang="ar"] ol { padding-left: 0; padding-right: 24px; }</style>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title data-i18n="meta.index.title">EFRED: Was wäre wenn? – Fragen, Freunde, Party-Spiele</title>
+<meta name="description" content="Jeden Tag neue Fragen, echte Reaktionen deiner Freunde und ein Begleiter, der mit dir wächst. Kostenlos, auf Deutsch, Englisch und Arabisch." data-i18n-attr="content:meta.index.desc">
+<meta name="theme-color" content="#1F0F3D">
+<link rel="canonical" href="https://efred.app/">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="EFRED">
+<meta property="og:title" content="EFRED: Was wäre wenn? – Fragen, Freunde, Party-Spiele">
+<meta property="og:description" content="Jeden Tag neue Fragen, echte Reaktionen deiner Freunde und ein Begleiter, der mit dir wächst. Kostenlos, auf Deutsch, Englisch und Arabisch.">
+<meta property="og:url" content="https://efred.app/">
+<meta property="og:image" content="https://efred.app/assets/og.jpg">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" type="image/png" sizes="48x48" href="assets/favicon-48.png">
+<link rel="apple-touch-icon" href="assets/icon-180.png">
+<link rel="preload" href="assets/fonts/baloo-bhaijaan-2-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="assets/fonts/readex-pro-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="site.css">
+<script>document.documentElement.classList.add("js")</script>
 </head>
-<body>
-
-<div class="header">
-  <h1>🔮 EFRED</h1>
-  <p>Support · Hilfe · الدعم</p>
+<body data-page="index">
+<a class="skip" href="#main" data-i18n="nav.skip">Zum Inhalt springen</a>
+<header class="site-head" id="top">
+  <div class="wrap">
+    <a class="logo" href="./" data-i18n-attr="aria-label:nav.home" aria-label="EFRED Startseite"><img src="assets/icon-180.png" alt="" width="36" height="36">EFRED</a>
+    <nav class="nav" data-i18n-attr="aria-label:nav.label" aria-label="Hauptmenü">
+      <a href="#karten" data-i18n="nav.cards">Karten</a>
+      <a href="#begleiter" data-i18n="nav.companions">Begleiter</a>
+      <a href="#spiele" data-i18n="nav.games">Spiele</a>
+      <a class="nav-help" href="#hilfe" data-i18n="nav.help">Hilfe</a>
+    </nav>
+    <div class="langs" role="group" data-i18n-attr="aria-label:lang.label" aria-label="Sprache">
+      <button type="button" data-lang="de" lang="de" aria-pressed="true">DE</button>
+      <button type="button" data-lang="en" lang="en" aria-pressed="false">EN</button>
+      <button type="button" data-lang="ar" lang="ar" aria-pressed="false">عربي</button>
+    </div>
+  </div>
+</header>
+<main id="main">
+<section class="hero">
+  <div class="wrap">
+    <div>
+      <h1><span class="q-static" data-i18n="hero.static">Was wäre, wenn</span><span class="sr-only" data-slot="ending-sr"> du einen Monat kein Internet hättest?</span><span class="q-type" aria-hidden="true"><span class="q-ghost" aria-hidden="true">du einen Monat kein Internet hättest?</span><span class="q-ghost" aria-hidden="true">du morgen alles vergisst, was du weißt?</span><span class="q-ghost" aria-hidden="true">du heute dein Lebensziel erreichst?</span><span class="q-live" data-slot="ending">du einen Monat kein Internet hättest?</span></span></h1>
+      <p class="lead" data-i18n="hero.lead">Jeden Tag neue Fragen. Deine Freunde reagieren auf deine Antworten, und dein Begleiter wächst mit.</p>
+      <div class="stores">
+        <a class="store" data-store="ios" aria-disabled="true"><small data-slot="small">Bald im</small><strong>App Store</strong></a>
+        <a class="store" data-store="android" aria-disabled="true"><small data-slot="small">Bald bei</small><strong>Google Play</strong></a>
+      </div>
+      <ul class="facts">
+        <li data-i18n="fact.free">Kostenlos</li>
+        <li data-i18n="fact.langs">Deutsch, English, عربي</li>
+        <li data-i18n="fact.age">Ab 16 Jahren</li>
+      </ul>
+    </div>
+    <div class="hand" role="img" data-i18n-attr="aria-label:hand.label" aria-label="Beispielkarten aus EFRED">
+  <div class="qcard back c1 on-dark-teal" style="--fill:#3DD9C0;--edge:#1A9B87" aria-hidden="true">
+  <div class="q-head"><span class="q-mark">EFRED</span></div>
+  <span class="big-emo">🌍</span>
 </div>
-
-<div class="lang-switch">
-  <button class="lang-btn active" onclick="showLang('de')">Deutsch</button>
-  <button class="lang-btn" onclick="showLang('en')">English</button>
-  <button class="lang-btn" onclick="showLang('ar')">العربية</button>
+  <div class="qcard back c2 " style="--fill:#D03A5C;--edge:#A82F4A" aria-hidden="true">
+  <div class="q-head"><span class="q-mark">EFRED</span></div>
+  <span class="big-emo">🔥</span>
 </div>
-
-<div class="lang-section active" lang="de">
-  <div class="content">
-    <h2>Support</h2>
-    <p>Fragen, Probleme oder Feedback zu EFRED? Schreib uns:</p>
-    <p class="mail"><a href="mailto:hello@efred.app">hello@efred.app</a></p>
-    <p>Bitte nenn uns deinen Benutzernamen, dein Gerät (iPhone oder Android) und beschreib kurz, was passiert ist. Ein Screenshot hilft.</p>
-    <h2>Konto löschen</h2>
-    <p>In der App unter <strong>Ich → Einstellungen → Konto löschen</strong>. Ohne App: <a href="delete-account.html">Löschung anfragen</a>.</p>
-    <h2>Rechtliches</h2>
-    <ul>
-      <li><a href="privacy-policy.html">Datenschutzerklärung</a></li>
-      <li><a href="terms-of-service.html">Nutzungsbedingungen</a></li>
-    </ul>
+  <img class="peek peek-a" src="assets/begleiter/dschinn_4.webp" alt="" width="480" height="448">
+  <div class="qcard c3 on-light" style="--fill:#FFB627;--edge:#C77F0A">
+  <div class="q-head"><span class="q-chip">🎉</span><span class="q-mark" aria-hidden="true">EFRED</span></div>
+  <p class="q-text" data-i18n="hand.q3">Wer in deiner Runde kommt immer zu spät – und was war seine beste Ausrede?</p>
+  <div class="q-foot"><div class="q-reacts" aria-hidden="true"><span>😂</span><span>🔥</span><span>💯</span><span>🤝</span><span>😈</span><span>😢</span></div></div>
+</div>
+  <img class="peek peek-b" src="assets/begleiter/layla_3.webp" alt="" width="480" height="448">
+</div>
+  </div>
+</section>
+<section class="section" id="karten" aria-labelledby="cards-title">
+  <div class="wrap">
+    <div class="section-head">
+      <h2 id="cards-title" data-i18n="cards.title">Jeden Tag neue Karten</h2>
+      <p data-i18n="cards.lead">Fragen über die Welt, Sport, die Zukunft und dich. Antworte kurz, ehrlich und in deinen eigenen Worten.</p>
+    </div>
+    <div class="deal"><div class="qcard  on-dark-teal" style="--fill:#3DD9C0;--edge:#1A9B87">
+  <div class="q-head"><span class="q-chip"><span aria-hidden="true">🌍</span><span data-i18n="lane.world">Welt heute</span></span></div>
+  <p class="q-text" data-i18n="lane.world.q">Sollten Handys an Schulen verboten werden?</p>
+  <div class="q-foot"><div class="q-options"><span data-i18n="opt.yes">Ja</span><span data-i18n="opt.no">Nein</span><span data-i18n="opt.depends">Kommt drauf an</span></div></div>
+</div><div class="qcard  " style="--fill:#4361EE;--edge:#2B3F9E">
+  <div class="q-head"><span class="q-chip"><span aria-hidden="true">⚽</span><span data-i18n="lane.sport">Sport &amp; Stars</span></span></div>
+  <p class="q-text" data-i18n="lane.sport.q">Welcher Star würde am besten in deine Freundesgruppe passen?</p>
+  <div class="q-foot"><span class="q-answer" data-i18n="hand.answer">Deine Antwort …</span></div>
+</div><div class="qcard  " style="--fill:#6A4AF0;--edge:#4A32B0">
+  <div class="q-head"><span class="q-chip"><span aria-hidden="true">🤖</span><span data-i18n="lane.ai">KI &amp; Zukunft</span></span></div>
+  <p class="q-text" data-i18n="lane.ai.q">Wie sieht deine Stadt in 20 Jahren aus?</p>
+  <div class="q-foot"><span class="q-answer" data-i18n="hand.answer">Deine Antwort …</span></div>
+</div><div class="qcard  on-light" style="--fill:#FFB627;--edge:#C77F0A">
+  <div class="q-head"><span class="q-chip"><span aria-hidden="true">🔥</span><span data-i18n="lane.opinion">Deine Meinung</span></span></div>
+  <p class="q-text" data-i18n="lane.opinion.q">Welches Essen wird total überschätzt?</p>
+  <div class="q-foot"><span class="q-answer" data-i18n="hand.answer">Deine Antwort …</span></div>
+</div><div class="qcard  " style="--fill:#D03A5C;--edge:#A82F4A">
+  <div class="q-head"><span class="q-chip"><span aria-hidden="true">📖</span><span data-i18n="lane.story">Deine Geschichte</span></span></div>
+  <p class="q-text" data-i18n="lane.story.q">Was war dein größter Kulturschock?</p>
+  <div class="q-foot"><span class="q-answer" data-i18n="hand.answer">Deine Antwort …</span></div>
+</div></div>
+  </div>
+</section>
+<section class="section companions" id="begleiter" aria-labelledby="comp-title">
+  <div class="wrap comp-grid">
+    <div>
+      <h2 id="comp-title" data-i18n="comp.title">Deine Freunde reagieren. Dein Begleiter wächst.</h2>
+      <p class="lead" data-i18n="comp.lead">Sechs Begleiter, sechs Reaktionen. Tippe auf ein Emoji und sieh, wer damit wächst.</p>
+      <div class="picker" role="group" data-i18n-attr="aria-label:comp.pick" aria-label="Reaktion wählen"><button type="button" class="react" data-companion="dschinn" aria-pressed="true"><span class="emo" aria-hidden="true">😂</span><span data-i18n="trait.funny">Witzig</span></button><button type="button" class="react" data-companion="anka" aria-pressed="false"><span class="emo" aria-hidden="true">🔥</span><span data-i18n="trait.brave">Mutig</span></button><button type="button" class="react" data-companion="saqr" aria-pressed="false"><span class="emo" aria-hidden="true">💯</span><span data-i18n="trait.honest">Ehrlich</span></button><button type="button" class="react" data-companion="layla" aria-pressed="false"><span class="emo" aria-hidden="true">🤝</span><span data-i18n="trait.empathy">Empathie</span></button><button type="button" class="react" data-companion="fanak" aria-pressed="false"><span class="emo" aria-hidden="true">😈</span><span data-i18n="trait.cheeky">Frech</span></button><button type="button" class="react" data-companion="ghazal" aria-pressed="false"><span class="emo" aria-hidden="true">😢</span><span data-i18n="trait.sad">Traurig</span></button></div>
+    </div>
+    <div class="stage" id="stage" style="--c1:#D97706;--c2:#FCD34D" aria-live="polite">
+  <div class="stage-top">
+    <div>
+      <span class="trait"><span aria-hidden="true" data-slot="emoji">😂</span><span data-slot="trait">Witzig</span></span>
+      <h3 data-slot="name">Dschinn</h3>
+      <p class="grows" data-slot="grows">Lacht jemand über deine Antwort, wächst dein Dschinn.</p>
+    </div>
+    <div class="hero-img"><img data-slot="img" src="assets/begleiter/dschinn_5.webp" alt="Sultan der Wünsche" width="480" height="448"></div>
+  </div>
+  <h4 class="sr-only" data-i18n="comp.evo">Die fünf Stufen</h4>
+  <ol class="evo" data-slot="evo"><li><img src="assets/begleiter/dschinn_1.webp" alt="" width="480" height="448" loading="lazy"><span>Rauchwicht</span></li><li><img src="assets/begleiter/dschinn_2.webp" alt="" width="480" height="448" loading="lazy"><span>Schalkgeist</span></li><li><img src="assets/begleiter/dschinn_3.webp" alt="" width="480" height="448" loading="lazy"><span>Wunschbringer</span></li><li><img src="assets/begleiter/dschinn_4.webp" alt="" width="480" height="448" loading="lazy"><span>Wesir der Wünsche</span></li><li><img src="assets/begleiter/dschinn_5.webp" alt="" width="480" height="448" loading="lazy"><span>Sultan der Wünsche</span></li></ol>
+  <p class="story" data-slot="story">Der Sultan der Wünsche thront über einer Wolke aus goldenem Rauch — jede freche Antwort war ein Wunsch, den er sich selbst erfüllt hat.</p>
+</div>
+  </div>
+</section>
+<section class="section" id="spiele" aria-labelledby="games-title">
+  <div class="wrap">
+    <div class="section-head">
+      <h2 id="games-title" data-i18n="games.title">Party-Spiele für jede Runde</h2>
+      <p data-i18n="games.lead">Einer öffnet einen Raum, die anderen treten mit dem Code bei. Mitspielen geht auch ohne Konto.</p>
+    </div>
+    <ul class="modes"><li class="mode" style="--fill:#4361EE;--edge:#2B3F9E;--ink:#FFFFFF">
+  <div class="mode-top"><h3 data-i18n="mode.crew">Crew</h3><span class="players"><b>2–8</b><small data-i18n="games.players">Spieler</small></span></div>
+  <p data-i18n="mode.crew.d">Alle antworten, ihr kürt die beste Antwort.</p>
+</li><li class="mode" style="--fill:#3DD9C0;--edge:#1A9B87;--ink:#0F3D36">
+  <div class="mode-top"><h3 data-i18n="mode.whosaid">Wer hat das gesagt?</h3><span class="players"><b>3+</b><small data-i18n="games.players">Spieler</small></span></div>
+  <p data-i18n="mode.whosaid.d">Anonyme Antworten. Ratet, wer was geschrieben hat.</p>
+</li><li class="mode" style="--fill:#D03A5C;--edge:#A82F4A;--ink:#FFFFFF">
+  <div class="mode-top"><h3 data-i18n="mode.impostor">Der Hochstapler</h3><span class="players"><b>4+</b><small data-i18n="games.players">Spieler</small></span></div>
+  <p data-i18n="mode.impostor.d">Einer hat eine andere Frage. Findet ihn!</p>
+</li><li class="mode" style="--fill:#6A4AF0;--edge:#4A32B0;--ink:#FFFFFF">
+  <div class="mode-top"><h3 data-i18n="mode.guess">Errate meine Antwort</h3><span class="players"><b>3+</b><small data-i18n="games.players">Spieler</small></span></div>
+  <p data-i18n="mode.guess.d">Einer antwortet, die anderen raten.</p>
+</li><li class="mode" style="--fill:#B8306E;--edge:#84204F;--ink:#FFFFFF">
+  <div class="mode-top"><h3 data-i18n="mode.couple">Zu zweit</h3><span class="players"><b>2</b><small data-i18n="games.players">Spieler</small></span></div>
+  <p data-i18n="mode.couple.d">Wie gut kennt ihr euch wirklich?</p>
+</li><li class="mode" style="--fill:#FFB627;--edge:#C77F0A;--ink:#2A1450">
+  <div class="mode-top"><h3 data-i18n="mode.big">Big Party</h3><span class="players"><b>2–100</b><small data-i18n="games.players">Spieler</small></span></div>
+  <p data-i18n="mode.big.d">Für große Runden mit bis zu 100 Leuten.</p>
+</li></ul>
+  </div>
+</section>
+<section class="section" aria-label="Deine Bühne">
+  <div class="wrap duo">
+    <div class="panel">
+      <h2 data-i18n="stage.title">Deine Bühne</h2>
+      <p data-i18n="stage.text">Stell deinen Freunden einmal am Tag eine persönliche Frage. Alle, die dir folgen, bekommen Bescheid. Die Antworten der anderen siehst du erst, wenn du selbst geantwortet hast.</p>
+      <div class="bubble" aria-hidden="true">
+        <p class="ask" data-i18n="stage.ask">Frage des Tages von deiner Freundin</p>
+        <p class="ask-q" data-i18n="stage.q">Was ist das Mutigste, das du je gemacht hast?</p>
+        <div class="blurred"><span></span><span></span><span></span></div>
+        <p class="lock"><span>🔒</span><span data-i18n="stage.lock">Antworte zuerst, dann siehst du die anderen.</span></p>
+      </div>
+    </div>
+    <div class="panel">
+      <h2 data-i18n="safe.title">Sicher miteinander</h2>
+      <ul class="safe">
+        <li><span class="ico" aria-hidden="true">🚩</span><div><b data-i18n="safe.report">Melden</b><p data-i18n="safe.report.d">Tippe auf 🚩 an jeder Antwort oder Frage. Wir prüfen Meldungen innerhalb von 24 Stunden.</p></div></li>
+        <li><span class="ico" aria-hidden="true">⛔</span><div><b data-i18n="safe.block">Blockieren</b><p data-i18n="safe.block.d">Blockierte Personen verschwinden aus deinem Feed und können nicht mehr mit dir interagieren.</p></div></li>
+        <li><span class="ico" aria-hidden="true">🧹</span><div><b data-i18n="safe.filter">Wortfilter</b><p data-i18n="safe.filter.d">Verbotene Wörter werden abgefangen, bevor etwas veröffentlicht wird.</p></div></li>
+        <li><span class="ico age" aria-hidden="true">16+</span><div><b data-i18n="safe.age">Ab 16</b><p data-i18n="safe.age.d">EFRED ist für Menschen ab 16 Jahren.</p></div></li>
+      </ul>
+    </div>
+  </div>
+</section>
+<section class="section" id="hilfe" aria-labelledby="help-title">
+  <div class="wrap">
+    <div class="help-grid">
+  <div>
+    <h2 id="help-title" data-i18n="help.title">Hilfe &amp; Kontakt</h2>
+    <p class="lead" data-i18n="help.lead">Fragen, Probleme oder Feedback? Schreib uns. Nenn deinen Benutzernamen und dein Gerät (iPhone oder Android). Ein Screenshot hilft.</p>
+    <a class="mail" href="mailto:hello@efred.app">hello@efred.app</a>
+    <p><a class="btn" href="mailto:hello@efred.app?subject=EFRED%20Support" data-i18n="help.mailBtn">E-Mail schreiben</a></p>
+    <div class="callout">
+      <h3 data-i18n="del.title">Konto löschen</h3>
+      <p><span data-i18n="del.short">In der App:</span> <span class="path" data-i18n="del.path">Ich → Einstellungen → Konto löschen</span>. <span data-i18n="del.short2">Ohne App schreibst du uns eine E-Mail.</span></p>
+      <a class="btn ghost" href="delete-account.html" data-i18n="del.btn">Konto ohne App löschen</a>
+    </div>
+  </div>
+  <div>
+    <h3 class="sr-only" data-i18n="help.faq">Häufige Fragen</h3>
+    <div class="faq">
+      <details>
+  <summary data-i18n="faq.delete.q">Wie lösche ich mein Konto?</summary>
+  <div class="a"><p data-i18n="faq.delete.a">In der App unter Ich → Einstellungen → Konto löschen. Die Löschung passiert sofort. Ohne App geht es per E-Mail.</p><p><a href="delete-account.html" data-i18n="faq.delete.link">So löschst du dein Konto</a></p></div>
+</details><details>
+  <summary data-i18n="faq.password.q">Ich habe mein Passwort vergessen.</summary>
+  <div class="a"><p data-i18n="faq.password.a">Tippe beim Anmelden auf „Passwort vergessen?“. Du bekommst eine E-Mail, mit der du ein neues Passwort setzt.</p></div>
+</details><details>
+  <summary data-i18n="faq.report.q">Wie melde ich einen Beitrag?</summary>
+  <div class="a"><p data-i18n="faq.report.a">Tippe auf 🚩 an der Antwort oder Frage, bei Kommentaren auf ⋯. Wir prüfen jede Meldung innerhalb von 24 Stunden.</p></div>
+</details><details>
+  <summary data-i18n="faq.block.q">Wie blockiere ich jemanden?</summary>
+  <div class="a"><p data-i18n="faq.block.a">Tippe im Melde-Fenster auf „Nutzer blockieren“ oder öffne das Profil der Person und wähle ⋯. Dort hebst du die Blockierung auch wieder auf.</p></div>
+</details><details>
+  <summary data-i18n="faq.account.q">Brauche ich ein Konto?</summary>
+  <div class="a"><p data-i18n="faq.account.a">Ohne Konto siehst du die heutige Frage und trittst Party-Räumen mit einem Code bei. Zum Antworten, Kommentieren und für deine Bühne brauchst du ein Konto.</p></div>
+</details><details>
+  <summary data-i18n="faq.price.q">Kostet EFRED etwas?</summary>
+  <div class="a"><p data-i18n="faq.price.a">Nein. EFRED ist kostenlos und zeigt keine Werbung.</p></div>
+</details><details>
+  <summary data-i18n="faq.age.q">Ab welchem Alter ist EFRED?</summary>
+  <div class="a"><p data-i18n="faq.age.a">Ab 16 Jahren. Bei der Anmeldung fragen wir dein Geburtsjahr ab.</p></div>
+</details>
+    </div>
   </div>
 </div>
-
-<div class="lang-section" lang="en">
-  <div class="content">
-    <h2>Support</h2>
-    <p>Questions, problems or feedback about EFRED? Write to us:</p>
-    <p class="mail"><a href="mailto:hello@efred.app">hello@efred.app</a></p>
-    <p>Please include your username, your device (iPhone or Android) and a short description of what happened. A screenshot helps.</p>
-    <h2>Delete your account</h2>
-    <p>In the app under <strong>Me → Settings → Delete account</strong>. Without the app: <a href="delete-account.html">request deletion</a>.</p>
-    <h2>Legal</h2>
-    <ul>
-      <li><a href="privacy-policy.html">Privacy Policy</a></li>
-      <li><a href="terms-of-service.html">Terms of Service</a></li>
-    </ul>
   </div>
-</div>
-
-<div class="lang-section" lang="ar">
-  <div class="content">
-    <h2>الدعم</h2>
-    <p>عندك سؤال أو مشكلة أو ملاحظة عن إفرض؟ راسلنا:</p>
-    <p class="mail"><a href="mailto:hello@efred.app">hello@efred.app</a></p>
-    <p>اكتب لنا اسم المستخدم ونوع جهازك (آيفون أو أندرويد) ووصف قصير لما حدث. لقطة الشاشة تساعدنا.</p>
-    <h2>حذف الحساب</h2>
-    <p>من التطبيق عبر <strong>أنا ← الإعدادات ← حذف الحساب</strong>. بدون التطبيق: <a href="delete-account.html">اطلب الحذف</a>.</p>
-    <h2>الشروط والخصوصية</h2>
-    <ul>
-      <li><a href="privacy-policy.html">سياسة الخصوصية</a></li>
-      <li><a href="terms-of-service.html">شروط الاستخدام</a></li>
+</section>
+</main>
+<footer class="site-foot">
+  <div class="wrap">
+    <a class="logo" href="./" data-i18n-attr="aria-label:nav.home" aria-label="EFRED Startseite"><img src="assets/icon-180.png" alt="" width="36" height="36">EFRED</a>
+    <ul class="foot-links">
+      <li><a href="support.html" data-i18n="foot.help">Hilfe &amp; Kontakt</a></li>
+      <li><a href="delete-account.html" data-i18n="foot.delete">Konto löschen</a></li>
+      <li><a href="privacy-policy.html" data-i18n="foot.privacy">Datenschutz</a></li>
+      <li><a href="terms-of-service.html" data-i18n="foot.terms">Nutzungsbedingungen</a></li>
     </ul>
+    <p class="foot-note" data-i18n="foot.owner">EFRED ist ein Projekt von Sofyan Alswed, Dubai, VAE. © 2026</p>
   </div>
-</div>
-
-<div class="footer">
-  <p>© 2026 EFRED · <a href="mailto:hello@efred.app">hello@efred.app</a> · <a href="privacy-policy.html">Datenschutz / Privacy</a> · <a href="terms-of-service.html">AGB / Terms</a></p>
-</div>
-
-<script>
-  function showLang(lang) {
-    document.querySelectorAll('.lang-section').forEach(s => s.classList.remove('active'));
-    document.querySelectorAll('.lang-btn').forEach(b => b.classList.remove('active'));
-    document.querySelector('.lang-section[lang="' + lang + '"]').classList.add('active');
-    event.target.classList.add('active');
-    document.documentElement.lang = lang;
-    document.documentElement.dir = lang === 'ar' ? 'rtl' : 'ltr';
-  }
-</script>
-
+</footer>
+<script src="site.js" defer></script>
 </body>
 </html>

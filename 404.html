@@ -1,128 +1,165 @@
 <!DOCTYPE html>
 <html lang="de" dir="ltr">
 <head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <meta name="robots" content="noindex">
-  <title>EFRED</title>
-  <style>
-    * { box-sizing: border-box; margin: 0; padding: 0; }
-    body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; background: #1a0f3d; color: #e9ddff; line-height: 1.6; min-height: 100vh; }
-    .header { background: linear-gradient(135deg, #6d2fc4, #8b3fd9); padding: 36px 20px; text-align: center; }
-    .header h1 { font-size: 2rem; color: #fff; }
-    .card { max-width: 520px; margin: 32px auto; padding: 28px 22px; background: #2a1450; border-radius: 18px; text-align: center; }
-    h2 { color: #ffb627; font-size: 1.35rem; margin-bottom: 10px; }
-    p { color: #d4c5f5; margin-bottom: 14px; }
-    .code { display: inline-block; font-size: 2rem; font-weight: 800; letter-spacing: 6px; color: #fff; background: #4a2878; border-radius: 12px; padding: 8px 18px; margin: 4px 0 16px; direction: ltr; }
-    .btn { display: block; width: 100%; padding: 14px 16px; border-radius: 999px; font-weight: 700; font-size: 1rem; text-decoration: none; margin-top: 10px; }
-    .primary { background: #ffb627; color: #2a1450; }
-    .secondary { background: #4a2878; color: #e9ddff; }
-    .hint { font-size: 0.9rem; color: #a998cc; margin-top: 16px; }
-    .footer { text-align: center; padding: 24px 20px; color: #7c6a9e; font-size: 0.85rem; }
-    .footer a { color: #ffb627; text-decoration: none; }
-    [hidden] { display: none !important; }
-  </style>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>EFRED</title>
+<meta name="theme-color" content="#1F0F3D">
+<link rel="icon" type="image/png" sizes="48x48" href="/assets/favicon-48.png">
+<link rel="apple-touch-icon" href="/assets/icon-180.png">
+<link rel="stylesheet" href="/site.css">
+<style>
+  /* GitHub Pages serves this page for every path without a file, so all
+     links here are absolute (/site.css, /assets/...). */
+  .landing { text-align: center; }
+  .landing .panel { max-width: 640px; margin: 0 auto; }
+  .landing h1 { font-size: clamp(2.2rem, 1.4rem + 3.4vw, 3.6rem); margin-bottom: 14px; }
+  .landing .lead { margin-inline: auto; }
+  .code { display: inline-block; font-family: var(--display); font-weight: 800; font-size: clamp(2.2rem, 1.6rem + 2.4vw, 3rem); letter-spacing: 0.14em; color: var(--on-lamp); background: var(--lamp); border-radius: 18px; padding: 6px 22px 2px; margin: 6px 0 18px; box-shadow: 0 6px 0 var(--lamp-press); direction: ltr; }
+  .actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 12px; margin-top: 16px; }
+  .hint { margin-top: 18px; color: var(--mist); }
+  [hidden] { display: none !important; }
+</style>
 </head>
 <body>
-  <div class="header"><h1>🔮 EFRED</h1></div>
-
-  <div class="card">
-    <h2 id="title">EFRED</h2>
-    <p id="body"></p>
-    <div id="code" class="code" hidden></div>
-    <a id="open" class="btn primary" hidden></a>
-    <a id="ios" class="btn secondary" hidden>App Store</a>
-    <a id="android" class="btn secondary" href="https://play.google.com/store/apps/details?id=app.efred.mobile">Google Play</a>
-    <a id="home" class="btn secondary" href="/"></a>
-    <p id="hint" class="hint" hidden></p>
+<header class="site-head">
+  <div class="wrap">
+    <a class="logo" href="/"><img src="/assets/icon-180.png" alt="" width="36" height="36">EFRED</a>
+    <div class="langs" role="group" aria-label="Sprache / Language / اللغة" style="margin-inline-start:auto">
+      <button type="button" data-lang="de" lang="de" aria-pressed="true">DE</button>
+      <button type="button" data-lang="en" lang="en" aria-pressed="false">EN</button>
+      <button type="button" data-lang="ar" lang="ar" aria-pressed="false">عربي</button>
+    </div>
   </div>
-
-  <div class="footer">
-    <a href="/support.html">Support</a> · <a href="/privacy-policy.html">Datenschutz / Privacy</a> · <a href="/terms-of-service.html">Nutzungsbedingungen / Terms</a>
+</header>
+<main id="main" class="section landing">
+  <div class="wrap">
+    <div class="panel">
+      <h1 id="title">EFRED</h1>
+      <p class="lead" id="body"></p>
+      <div id="code" class="code" hidden></div>
+      <div class="actions">
+        <a id="open" class="btn" hidden></a>
+        <a class="store" data-store="ios" aria-disabled="true"><small id="ios-small"></small><strong>App Store</strong></a>
+        <a class="store" data-store="android" aria-disabled="true"><small id="android-small"></small><strong>Google Play</strong></a>
+      </div>
+      <p id="hint" class="hint" hidden></p>
+      <ul class="crowd" aria-hidden="true">
+        <li><img src="/assets/begleiter/dschinn_3.webp" alt="" width="480" height="448"></li>
+        <li><img src="/assets/begleiter/anka_3.webp" alt="" width="480" height="448"></li>
+        <li><img src="/assets/begleiter/saqr_3.webp" alt="" width="480" height="448"></li>
+        <li><img src="/assets/begleiter/layla_3.webp" alt="" width="480" height="448"></li>
+        <li><img src="/assets/begleiter/fanak_3.webp" alt="" width="480" height="448"></li>
+        <li><img src="/assets/begleiter/ghazal_3.webp" alt="" width="480" height="448"></li>
+      </ul>
+      <p style="margin-top:22px"><a class="btn ghost" id="home" href="/"></a></p>
+    </div>
   </div>
+</main>
+<footer class="site-foot">
+  <div class="wrap">
+    <a class="logo" href="/"><img src="/assets/icon-180.png" alt="" width="36" height="36">EFRED</a>
+    <ul class="foot-links">
+      <li><a href="/support.html" id="f-help"></a></li>
+      <li><a href="/delete-account.html" id="f-delete"></a></li>
+      <li><a href="/privacy-policy.html" id="f-privacy"></a></li>
+      <li><a href="/terms-of-service.html" id="f-terms"></a></li>
+    </ul>
+  </div>
+</footer>
+<script>
+  // The fallback for the app's share links (efred.app/join/CODE,
+  // /stage/CODE, /answer/ID, /player/ID) when EFRED isn't installed; with
+  // the app installed those links open the app directly.
+  // Store links: same values as LINKS in /site.js once the app is live.
+  var LINKS = { ios: "", android: "" };
 
-  <script>
-    // GitHub Pages serves this page for every path that has no file —
-    // including the app's share links (efred.app/join/CODE, /stage/CODE,
-    // /answer/ID, /player/ID). With the app installed, those links open
-    // the app directly (universal links / app links); this page is the
-    // fallback in the browser.
-    //
-    // App Store link: fill in once the app is live, e.g.
-    // "https://apps.apple.com/app/id1234567890". Empty = button hidden.
-    var APP_STORE_URL = "";
+  var T = {
+    de: {
+      join: ["Du bist zu einer Party eingeladen", "Deine Freunde spielen EFRED. Dein Code:", "Öffne EFRED → Party → Code eingeben."],
+      stage: ["Live-Frage", "Diese Live-Frage beantwortest du in der EFRED-App. Code:", "Tipp den Link noch einmal an, sobald EFRED installiert ist."],
+      answer: ["Eine Antwort auf EFRED", "Diese Antwort kannst du in der EFRED-App ansehen.", ""],
+      player: ["Ein Profil auf EFRED", "Dieses Profil kannst du in der EFRED-App ansehen.", ""],
+      none: ["Seite nicht gefunden", "Diese Seite gibt es nicht. Aber vielleicht eine gute Frage.", ""],
+      open: "In EFRED öffnen", home: "EFRED entdecken", ios: ["Bald im", "Laden im"], android: ["Bald bei", "Jetzt bei"],
+      help: "Hilfe & Kontakt", del: "Konto löschen", privacy: "Datenschutz", terms: "Nutzungsbedingungen"
+    },
+    en: {
+      join: ["You're invited to a party", "Your friends are playing EFRED. Your code:", "Open EFRED → Party → enter the code."],
+      stage: ["Live question", "Answer this live question in the EFRED app. Code:", "Tap the link again once EFRED is installed."],
+      answer: ["An answer on EFRED", "Open this answer in the EFRED app.", ""],
+      player: ["A profile on EFRED", "Open this profile in the EFRED app.", ""],
+      none: ["Page not found", "This page doesn't exist. Maybe a good question does.", ""],
+      open: "Open in EFRED", home: "Discover EFRED", ios: ["Coming soon to the", "Download on the"], android: ["Coming soon to", "Get it on"],
+      help: "Help & contact", del: "Delete account", privacy: "Privacy", terms: "Terms"
+    },
+    ar: {
+      join: ["أنت مدعو إلى بارتي", "أصدقاؤك يلعبون EFRED. رمزك:", "افتح EFRED ← بارتي ← أدخل الرمز."],
+      stage: ["سؤال مباشر", "أجب على هذا السؤال المباشر في تطبيق EFRED. الرمز:", "اضغط على الرابط مرة أخرى بعد تثبيت EFRED."],
+      answer: ["إجابة على EFRED", "افتح هذه الإجابة في تطبيق EFRED.", ""],
+      player: ["ملف شخصي على EFRED", "افتح هذا الملف الشخصي في تطبيق EFRED.", ""],
+      none: ["الصفحة غير موجودة", "هذه الصفحة غير موجودة. لكن ربما يوجد سؤال جيد.", ""],
+      open: "افتح في EFRED", home: "اكتشف EFRED", ios: ["قريباً على", "حمّله من"], android: ["قريباً على", "احصل عليه من"],
+      help: "المساعدة والتواصل", del: "حذف الحساب", privacy: "الخصوصية", terms: "شروط الاستخدام"
+    }
+  };
 
-    var T = {
-      de: {
-        join: ["Einladung zu einer Party", "Du wurdest zu einem EFRED-Spiel eingeladen. Dein Code:", "Öffne EFRED → Party → Code eingeben."],
-        stage: ["Live-Frage", "Diese Live-Frage beantwortest du in der EFRED-App. Code:", "Tipp den Link noch einmal an, sobald EFRED installiert ist."],
-        answer: ["Eine Antwort auf EFRED", "Diese Antwort kannst du in der EFRED-App ansehen.", ""],
-        player: ["Ein Profil auf EFRED", "Dieses Profil kannst du in der EFRED-App ansehen.", ""],
-        none: ["Seite nicht gefunden", "Diese Seite gibt es nicht.", ""],
-        open: "In EFRED öffnen", home: "Zur Startseite"
-      },
-      en: {
-        join: ["Party invitation", "You've been invited to an EFRED game. Your code:", "Open EFRED → Party → enter the code."],
-        stage: ["Live question", "Answer this live question in the EFRED app. Code:", "Tap the link again once EFRED is installed."],
-        answer: ["An answer on EFRED", "Open this answer in the EFRED app.", ""],
-        player: ["A profile on EFRED", "Open this profile in the EFRED app.", ""],
-        none: ["Page not found", "This page doesn't exist.", ""],
-        open: "Open in EFRED", home: "Home"
-      },
-      ar: {
-        join: ["دعوة إلى بارتي", "تمت دعوتك إلى لعبة في EFRED. الرمز:", "افتح EFRED ← بارتي ← أدخل الرمز."],
-        stage: ["سؤال مباشر", "أجب على هذا السؤال المباشر في تطبيق EFRED. الرمز:", "اضغط على الرابط مرة أخرى بعد تثبيت EFRED."],
-        answer: ["إجابة على EFRED", "افتح هذه الإجابة في تطبيق EFRED.", ""],
-        player: ["ملف شخصي على EFRED", "افتح هذا الملف الشخصي في تطبيق EFRED.", ""],
-        none: ["الصفحة غير موجودة", "هذه الصفحة غير موجودة.", ""],
-        open: "افتح في EFRED", home: "الصفحة الرئيسية"
-      }
-    };
+  // Only these four kinds; ids/codes are checked before use.
+  var m = location.pathname.match(/^\/(join|stage|answer|player)\/([^\/?#]+)\/?$/);
+  var kind = "none", id = "";
+  if (m) {
+    var raw = "";
+    try { raw = decodeURIComponent(m[2]); } catch (e) { raw = ""; }
+    if ((m[1] === "join" || m[1] === "stage") && /^[A-Za-z0-9]{6}$/.test(raw)) { kind = m[1]; id = raw.toUpperCase(); }
+    if ((m[1] === "answer" || m[1] === "player") && /^[A-Za-z0-9-]{8,64}$/.test(raw)) { kind = m[1]; id = raw; }
+  }
 
-    var nav = (navigator.language || "de").slice(0, 2).toLowerCase();
-    var lang = T[nav] ? nav : "en";
+  function $(x) { return document.getElementById(x); }
+
+  function render(lang) {
     var t = T[lang];
     document.documentElement.lang = lang;
     document.documentElement.dir = lang === "ar" ? "rtl" : "ltr";
-
-    // Only these four kinds; ids/codes are checked before use.
-    var m = location.pathname.match(/^\/(join|stage|answer|player)\/([^\/?#]+)\/?$/);
-    var kind = "none", id = "";
-    if (m) {
-      var raw = decodeURIComponent(m[2]);
-      if ((m[1] === "join" || m[1] === "stage") && /^[A-Za-z0-9]{6}$/.test(raw)) { kind = m[1]; id = raw.toUpperCase(); }
-      if ((m[1] === "answer" || m[1] === "player") && /^[A-Za-z0-9-]{8,64}$/.test(raw)) { kind = m[1]; id = raw; }
-    }
-
     var txt = t[kind];
-    document.getElementById("title").textContent = txt[0];
-    document.getElementById("body").textContent = txt[1];
-    document.getElementById("home").textContent = t.home;
+    $("title").textContent = txt[0];
+    $("body").textContent = txt[1];
     document.title = "EFRED – " + txt[0];
-
-    if (kind === "join" || kind === "stage") {
-      var c = document.getElementById("code");
-      c.textContent = id;
-      c.hidden = false;
-    }
-    if (txt[2]) {
-      var h = document.getElementById("hint");
-      h.textContent = txt[2];
-      h.hidden = false;
-    }
+    $("home").textContent = t.home;
+    $("f-help").textContent = t.help;
+    $("f-delete").textContent = t.del;
+    $("f-privacy").textContent = t.privacy;
+    $("f-terms").textContent = t.terms;
+    var code = $("code");
+    if (kind === "join" || kind === "stage") { code.textContent = id; code.hidden = false; }
+    var hint = $("hint");
+    hint.textContent = txt[2];
+    hint.hidden = !txt[2];
+    var open = $("open");
     if (kind !== "none") {
-      // App scheme from app.json ("scheme": "efred") — same routes as the
-      // web links (app/join/[code].tsx, app/stage/[code].tsx, ...).
-      var o = document.getElementById("open");
-      o.href = "efred://" + kind + "/" + encodeURIComponent(id);
-      o.textContent = t.open;
-      o.hidden = false;
+      // App scheme from app.json ("scheme": "efred"), same routes as the web links.
+      open.href = "efred://" + kind + "/" + encodeURIComponent(id);
+      open.textContent = t.open;
+      open.hidden = false;
     }
-    if (APP_STORE_URL) {
-      var i = document.getElementById("ios");
-      i.href = APP_STORE_URL;
-      i.hidden = false;
-    }
-  </script>
+    ["ios", "android"].forEach(function (k) {
+      var a = document.querySelector('[data-store="' + k + '"]');
+      $(k + "-small").textContent = t[k][LINKS[k] ? 1 : 0];
+      if (LINKS[k]) { a.href = LINKS[k]; a.removeAttribute("aria-disabled"); }
+    });
+    var buttons = document.querySelectorAll(".langs [data-lang]");
+    for (var i = 0; i < buttons.length; i++) buttons[i].setAttribute("aria-pressed", String(buttons[i].getAttribute("data-lang") === lang));
+    try { localStorage.setItem("efred.lang", lang); } catch (e) { /* storage blocked */ }
+  }
+
+  var lang = "en";
+  try { var saved = localStorage.getItem("efred.lang"); if (saved && T[saved]) lang = saved; else throw 0; }
+  catch (e) { var nav = (navigator.language || "de").slice(0, 2).toLowerCase(); lang = T[nav] ? nav : "en"; }
+  var langButtons = document.querySelectorAll(".langs [data-lang]");
+  for (var b = 0; b < langButtons.length; b++) {
+    langButtons[b].addEventListener("click", function (ev) { render(ev.currentTarget.getAttribute("data-lang")); });
+  }
+  render(lang);
+</script>
 </body>
 </html>
