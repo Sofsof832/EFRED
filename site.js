@@ -77,14 +77,14 @@
     slot(stage, "name").textContent = c.names[current];
     slot(stage, "grows").textContent = tr("grow." + id);
     var big = slot(stage, "img");
-    big.src = "assets/begleiter/" + id + "_5.webp";
+    big.src = id + "_5.webp";
     big.alt = c.stageNames[current][4];
     var evo = slot(stage, "evo");
     evo.textContent = "";
     for (var i = 0; i < 5; i++) {
       var li = document.createElement("li");
       var img = document.createElement("img");
-      img.src = "assets/begleiter/" + id + "_" + (i + 1) + ".webp";
+      img.src = id + "_" + (i + 1) + ".webp";
       img.alt = "";
       img.width = 480;
       img.height = 448;
