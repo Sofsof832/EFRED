@@ -40,6 +40,7 @@
       <p class="lead" id="body"></p>
       <div id="code" class="code" hidden></div>
       <div class="actions">
+        <a id="play" class="btn" hidden></a>
         <a id="open" class="btn" hidden></a>
         <a class="store" data-store="ios" aria-disabled="true"><small id="ios-small"></small><strong>App Store</strong></a>
         <a class="store" data-store="android" aria-disabled="true"><small id="android-small"></small><strong>Google Play</strong></a>
@@ -74,6 +75,9 @@
   // the app installed those links open the app directly.
   // Store links: same values as LINKS in /site.js once the app is live.
   var LINKS = { ios: "", android: "" };
+  // Address of the browser version (same value as PLAY in /site.js).
+  // Empty = no button, the page as it was before.
+  var PLAY = "https://efred-play.pages.dev";
 
   var T = {
     de: {
@@ -82,6 +86,12 @@
       answer: ["Eine Antwort auf EFRED", "Diese Antwort kannst du in der EFRED-App ansehen.", ""],
       player: ["Ein Profil auf EFRED", "Dieses Profil kannst du in der EFRED-App ansehen.", ""],
       none: ["Seite nicht gefunden", "Diese Seite gibt es nicht. Aber vielleicht eine gute Frage.", ""],
+      web: {
+        join: ["Deine Freunde spielen EFRED. Dein Code:", "Ohne App. Für Crew und Big Party reicht ein Spitzname, für die anderen Spiele ein kostenloses Konto.", "Im Browser mitspielen"],
+        stage: ["Diese Live-Frage beantwortest du im Browser oder in der App. Code:", "", "Im Browser antworten"],
+        answer: ["Diese Antwort kannst du im Browser oder in der App ansehen.", "", "Im Browser ansehen"],
+        player: ["Dieses Profil kannst du im Browser oder in der App ansehen.", "", "Im Browser ansehen"]
+      },
       open: "In EFRED öffnen", home: "EFRED entdecken", ios: ["Bald im", "Laden im"], android: ["Bald bei", "Jetzt bei"],
       help: "Hilfe & Kontakt", del: "Konto löschen", privacy: "Datenschutz", terms: "Nutzungsbedingungen"
     },
@@ -91,6 +101,12 @@
       answer: ["An answer on EFRED", "Open this answer in the EFRED app.", ""],
       player: ["A profile on EFRED", "Open this profile in the EFRED app.", ""],
       none: ["Page not found", "This page doesn't exist. Maybe a good question does.", ""],
+      web: {
+        join: ["Your friends are playing EFRED. Your code:", "No app needed. For Crew and Big Party a nickname is enough, the other games need a free account.", "Play in your browser"],
+        stage: ["Answer this live question in your browser or in the app. Code:", "", "Answer in your browser"],
+        answer: ["See this answer in your browser or in the app.", "", "View in your browser"],
+        player: ["See this profile in your browser or in the app.", "", "View in your browser"]
+      },
       open: "Open in EFRED", home: "Discover EFRED", ios: ["Coming soon to the", "Download on the"], android: ["Coming soon to", "Get it on"],
       help: "Help & contact", del: "Delete account", privacy: "Privacy", terms: "Terms"
     },
@@ -100,6 +116,12 @@
       answer: ["إجابة على EFRED", "افتح هذه الإجابة في تطبيق EFRED.", ""],
       player: ["ملف شخصي على EFRED", "افتح هذا الملف الشخصي في تطبيق EFRED.", ""],
       none: ["الصفحة غير موجودة", "هذه الصفحة غير موجودة. لكن ربما يوجد سؤال جيد.", ""],
+      web: {
+        join: ["أصدقاؤك يلعبون EFRED. رمزك:", "بدون تطبيق. في «الشلة» و«بيج بارتي» يكفي اسم مستعار، أما بقية الألعاب فتحتاج إلى حساب مجاني.", "العب في المتصفح"],
+        stage: ["أجب على هذا السؤال المباشر في المتصفح أو في التطبيق. الرمز:", "", "أجب في المتصفح"],
+        answer: ["شاهد هذه الإجابة في المتصفح أو في التطبيق.", "", "شاهدها في المتصفح"],
+        player: ["شاهد هذا الملف الشخصي في المتصفح أو في التطبيق.", "", "شاهده في المتصفح"]
+      },
       open: "افتح في EFRED", home: "اكتشف EFRED", ios: ["قريباً على", "حمّله من"], android: ["قريباً على", "احصل عليه من"],
       help: "المساعدة والتواصل", del: "حذف الحساب", privacy: "الخصوصية", terms: "شروط الاستخدام"
     }
@@ -121,7 +143,8 @@
     var t = T[lang];
     document.documentElement.lang = lang;
     document.documentElement.dir = lang === "ar" ? "rtl" : "ltr";
-    var txt = t[kind];
+    var web = PLAY && kind !== "none" ? t.web[kind] : null;
+    var txt = web ? [t[kind][0], web[0], web[1]] : t[kind];
     $("title").textContent = txt[0];
     $("body").textContent = txt[1];
     document.title = "EFRED – " + txt[0];
@@ -141,6 +164,14 @@
       open.href = "efred://" + kind + "/" + encodeURIComponent(id);
       open.textContent = t.open;
       open.hidden = false;
+    }
+    if (web) {
+      // The same path as here: PLAY + /join/CODE.
+      var play = $("play");
+      play.href = PLAY + "/" + kind + "/" + encodeURIComponent(id);
+      play.textContent = web[2];
+      play.hidden = false;
+      open.className = "btn ghost";
     }
     ["ios", "android"].forEach(function (k) {
       var a = document.querySelector('[data-store="' + k + '"]');
